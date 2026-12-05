@@ -182,11 +182,9 @@ impl Message {
         {
             for rec in section {
                 let start = out.len();
-                let mark = comp.mark();
                 rec.write(&mut out, opts.compress.then_some(&mut comp))?;
                 if out.len() > cap {
                     out.truncate(start);
-                    comp.rollback(mark);
                     complete = false;
                     break 'sections;
                 }

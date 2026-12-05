@@ -212,8 +212,7 @@ impl Name {
                 if let Ok(off) = u16::try_from(out.len()).map(|o| o & 0x3fff)
                     && out.len() < 0x4000
                 {
-                    c.map.insert(key.clone(), off);
-                    c.log.push(key);
+                    c.map.insert(key, off);
                 }
             }
             let Some(chunk) = self.wire.get(i..=i + usize::from(l)) else {
@@ -231,20 +230,6 @@ impl Name {
 #[derive(Default)]
 pub(super) struct Compressor {
     map: BTreeMap<Vec<u8>, u16>,
-    log: Vec<Vec<u8>>,
-}
-
-impl Compressor {
-    pub(super) fn mark(&self) -> usize {
-        self.log.len()
-    }
-
-    /// Forget every suffix registered after `mark`, because the bytes it pointed at were cut off.
-    pub(super) fn rollback(&mut self, mark: usize) {
-        for key in self.log.drain(mark..) {
-            self.map.remove(&key);
-        }
-    }
 }
 
 impl PartialEq for Name {
