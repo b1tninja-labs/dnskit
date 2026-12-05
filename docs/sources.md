@@ -48,7 +48,7 @@ of the brief would assume:
 
 | Source | Used for | State |
 |---|---|---|
-| IANA DNS parameters: resource record TYPEs, CLASSes, OPCODEs, RCODEs, EDNS0 option codes, DNS header flags | every number a row leaves out: the BADVERS value, the opcodes that NOTIFY and UPDATE use, header bits that later specifications assigned inside the old Z field | **Not read.** No corpus serves it and no fetch was made. `src.iana`. RFC 6895 (the IANA considerations for DNS) was not read either |
+| IANA DNS parameters: resource record TYPEs, CLASSes, OPCODEs, RCODEs, EDNS0 option codes, DNS header flags | every number a row leaves out: the BADVERS value, the opcodes that NOTIFY and UPDATE use, header bits that later specifications assigned inside the old Z field | **In D:\reference, read 2026-12-05.** `D:\reference\iana\dns-parameters.xml`, fetched 2026-12-05 by another session (`D:\reference\iana\manifest.json`: sha256 `e426c183...2efee3`, registry updated 2026-12-03). Not served by an MCP tool; parsed with a throwaway script outside the repo. An earlier version of this file said this was not found; that was wrong, the store existed and I had not looked. `src.iana`. RFC 6895 was read by a research subagent |
 | Packet capture of a Hyper-V Generation 2 guest's DNS queries during HTTP Boot with a name-based URI | `src.capture`, `int.uefi.capture`, the A-versus-AAAA row | **Not found.** Blocked on the owner's host (owner decisions D6, D7) |
 
 ## Not found

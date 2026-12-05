@@ -11,7 +11,7 @@ sections are listed in `docs/rfc-map.md`.
 | `rfc_*` (RFC Editor corpus, 414 current DNS-subject documents) | **Yes, sufficient for every wire and behaviour row** | Serves status, successors, errata and section text. `rfc_browse(subject='dns')` has subtopics `edns`, `special-use-domain-names`, `dns-update`, `dnssec`, `dns-privacy` |
 | `itu_*`, `nist_*`, `usb_*`, `bluetooth_*`, `iso_*`, `gm_*`, `sae_*`, `fido`, `w3c`, `openspecs` | No | None holds DNS. `openspecs` (Microsoft protocol documents) might hold Windows DNS client behaviour, but the client that matters is UEFI firmware, not Windows; not searched |
 | MCP resources of primarysource | None | `ListMcpResourcesTool` returned nothing for the server |
-| **IANA DNS parameter registries** | **Gap, needed** | RR TYPEs, CLASSes, OPCODEs, RCODEs (BADVERS value), EDNS0 option codes, header flag bits. Not an RFC, not served by any catalog. Row `src.iana`. RFC 6895 (BCP 42, current, obsoletes RFC 6195, updates RFC 3597) is the RFC that governs those registries and is in the corpus; read it first, then ask the owner for a saved copy of the registries or permission to fetch them |
+| **IANA DNS parameter registries** | **Not a gap: on disk** | `D:\reference\iana\dns-parameters.xml` (fetched 2026-12-05, registry updated 2026-12-03, provenance in `manifest.json`) holds RR TYPEs, CLASSes, OPCODEs, RCODEs, EDNS0 option codes, header and EDNS flags, label types, extended DNS error codes and more. No MCP tool serves it; it is read with a script. The same folder holds `dns-svcb.xml`, `dns-sec-alg-numbers.xml`, `dhcpv6-parameters.xml` and `bootp-dhcp-parameters.xml`. Row `src.iana`. I first reported this as a gap because I had not looked in `D:\reference` |
 | **UEFI 2.11 chapter 29 (EFI DNS4/DNS6)** | Gap, **first pass done** | On disk in `D:\reference`, no tool serves it. A research subagent read 29.4, 29.5 and 24.7.8.2: A (DNS4) or AAAA (DNS6) lookups, UDP or TCP selectable, EDNS, TC handling, server failover and default retries not stated. Notes in the shared notes folder (`dnskit-uefi-dns-notes.md`); row `src.uefi-dns` stays open for a second read and a capture |
 | Packet captures (Hyper-V firmware) | Gap, needed | Owner's host. Rows `src.capture`, `int.uefi.capture` |
 
@@ -45,10 +45,28 @@ sections are listed in `docs/rfc-map.md`.
 | RFC 8553, 8552 underscored names | listed | Matter only if SRV or attribute names are served; `dns.name.limits` already accepts `_` |
 | RFC 9460 SVCB/HTTPS RRs | listed | Not built; unknown types are carried opaquely (RFC 3597), which is enough if a firmware ever asks for HTTPS RR |
 
-## Outside the corpus
+## In the workspace: `D:\code\namespy`
 
-Mature open-source DNS servers and their test suites (for example conformance and fuzz corpora) and the DNS-OARC
-tooling are bodies of work an implementer would normally consult, but **no tool in this workspace serves them, and I
-did not fetch or read any**. If the owner wants differential testing against another server, that is a decision
-(D14 in `ROADMAP.md` would be the place) and needs permission to download; this document names the idea and asserts
-nothing about their contents.
+The owner's own project (github.com/b1tninja/namespy, default branch `master`, 181 commits at reading): a pure-Python DNS
+stack with a wire codec, an iterative resolver, a stub, a loopback demo server and its own `docs/rfc-map.md`. Read only
+by listing and sampling; its tests were not read. What it offers dnskit:
+
+- **A differential oracle without any download** (decision D14 resolved cheaply): its stub and server can be run against
+  dnskit's responder and codec in test, and its decoder can parse dnskit's output. It is an implementation, not a
+  specification, so a disagreement is a lead to check against the RFC, never a verdict.
+- **A cross-check on constants**: `namespy/enums.py` (494 lines) says it follows the IANA registries with references per
+  assignment and records the BADVERS/BADSIG renumbering and a registry/RFC 7873 mismatch for BADCOOKIE. Check dnskit's
+  constants against `D:\reference\iana`, not against this file.
+- **Behaviour it already worked out** that is also dnskit's: EDNS in `edns.py`, zones in `zone.py` (787 lines), an
+  authoritative-and-forwarding server in `server.py` (2394 lines), `mqtype.py` (RFC 10029), cookies, DoH.
+- **Where "the root zone" comes from, since you asked**: namespy does **not** download the root zone. It ships root hints
+  inside the package (`namespy/named.root`, header dated 2019-01-07) and `refresh_root_hints()` fetches
+  `https://www.internic.net/domain/named.root`; DNSSEC trust anchors come from
+  `https://data.iana.org/root-anchors/root-anchors.xml`. For dnskit a root zone matters only as a large realistic corpus
+  for the zone loader and codec; **I did not download it or any other file**. Fetching it would be an outbound request
+  to a third party and needs your go-ahead.
+
+## Outside the workspace
+
+Other open-source DNS servers and test suites and DNS-OARC tooling would be consulted by an implementer, but nothing in
+this workspace serves them and I read none; D14 is the place to decide.
