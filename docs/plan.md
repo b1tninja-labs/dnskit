@@ -18,7 +18,7 @@ literals. `pxekit` is the first and only consumer, and only if the owner takes d
 
 - **No other project in the workspace.** The library is standalone and sans-I/O, and takes no dependency beyond `std` in
   v1 (an addition would need its reason in the commit message, `AGENTS.md`).
-- **The IANA DNS registries** (`src.iana`, first-read from `D:eferenceianadns-parameters.xml`) for rows that need an RCODE, opcode or flag value outside the RFC 1035
+- **The IANA DNS registries** (`src.iana`, first-read from `D:eference\iana\dns-parameters.xml`) for rows that need an RCODE, opcode or flag value outside the RFC 1035
   tables (`edns.version`, `resp.opcodes`, `dns.header.codes`). Wire-codec rows that only use RFC 1035, 2181, 3596, 3597 and
   6891 values do not wait.
 - **UEFI chapter 29 DNS text re-read by a second reader** (`src.uefi-dns`, first pass done) before `resp.uefi.a-aaaa`
