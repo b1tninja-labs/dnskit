@@ -4,7 +4,7 @@
 //! prints. Every input is treated as hostile: sizes are capped before anything is allocated from them, and a bad
 //! message is an error message and a non-zero exit status, never a panic.
 //!
-//! Exit status: 0 success, 1 the input was bad (malformed hex, unreadable file, undecodable message), 2 the command
+//! Exit status: 0 success, 1 the input was bad (malformed hex, unreadable file, undecodable message, bad zone file), 2 the command
 //! line was bad.
 
 mod answer;
@@ -30,7 +30,8 @@ dnskit - read-only DNS message tool
 USAGE
     dnskit decode <hex | @file | ->
     dnskit encode-query <name> <type> [--edns SIZE] [--rd] [--id N] [--tcp]
-    dnskit answer --zone FILE            (not implemented yet)
+    dnskit answer --zone FILE <name> <type> [--udp-size N | --edns SIZE] [--tcp] [--rd] [--hex]
+    dnskit answer --zone FILE --check
     dnskit --help | --version
 
 COMMANDS
@@ -44,6 +45,16 @@ COMMANDS
                    --rd        set the recursion-desired flag (clear otherwise)
                    --id N      the message ID, decimal or 0x hex (default 0; this tool never picks one at random)
                    --tcp       prefix the two-octet TCP length (RFC 1035 4.2.2)
+    answer         Load a zone file (master-file subset, at most 1 MiB) and print the reply the responder gives.
+                   <type>      as for encode-query
+                   --udp-size N, --edns SIZE
+                               the query carries an OPT record stating this UDP payload size (512 to 65535);
+                               without it the query has no OPT and a UDP reply is limited to 512 octets
+                   --tcp       answer as over TCP (no truncation to the UDP limit)
+                   --rd        set the recursion-desired flag in the query
+                   --hex       print the reply as hex only, ready for `dnskit decode -`
+                   --check     only load the zone: print its warnings and a summary, exit 0, or exit 1 with the
+                               line number of the first problem
 
 EXIT STATUS
     0 success, 1 bad input (the message does not decode), 2 bad command line
@@ -98,8 +109,6 @@ fn dispatch(args: &[String], stdin: &mut dyn Read) -> Result<String, CliError> {
         "--version" | "-V" => Ok(format!("dnskit {}\n", env!("CARGO_PKG_VERSION"))),
         "decode" => decode(rest, stdin),
         "encode-query" => encode::run(rest),
-        // EXTENSION POINT: `answer --zone FILE` loads a zone and answers a query from it. The zone and the responder
-        // arrive in the library (`dnskit::zone`, `dnskit::server`); wire them up in `answer.rs` only.
         "answer" => answer::run(rest),
         other => Err(CliError::Usage(format!("unknown command `{other}`"))),
     }

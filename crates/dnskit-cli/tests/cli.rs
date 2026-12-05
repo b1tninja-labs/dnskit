@@ -226,13 +226,3 @@ fn bad_command_lines_exit_two() {
         assert!(text(&o.stderr).starts_with("error:"), "{args:?}");
     }
 }
-
-#[test]
-fn answer_is_a_marked_stub() {
-    let o = dnskit(&["answer", "--zone", "z.txt"], None);
-    assert!(
-        text(&o.stderr).contains("not implemented"),
-        "{}",
-        text(&o.stderr)
-    );
-}
