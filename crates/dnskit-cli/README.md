@@ -9,7 +9,8 @@ DNS message in readable form. It opens no socket, writes no file and picks no ra
 ```text
 dnskit decode <hex | @file | ->
 dnskit encode-query <name> <type> [--edns SIZE] [--rd] [--id N] [--tcp]
-dnskit answer --zone FILE            (not implemented yet)
+dnskit answer --zone FILE <name> <type> [--udp-size N | --edns SIZE] [--tcp] [--rd] [--hex]
+dnskit answer --zone FILE --check
 dnskit --help | --version
 ```
 
@@ -50,15 +51,71 @@ including a compression pointer loop, prints `error: malformed DNS message: ...`
 status 1. A bad command line exits with status 2. Success is 0. Nothing in the tool panics on input; the tests feed it
 garbage hex, a 3 MiB file, a pointer to itself and a forward pointer.
 
-## Extension point
+## Answering from a zone file
 
-`dnskit answer --zone FILE` is reserved. It will load a zone and answer a query from it once `dnskit::zone` and
-`dnskit::server` exist. The marked place is `src/answer.rs`; the command currently exits with status 2 and says it is
-not implemented.
+`answer` loads a zone written in a subset of the RFC 1035 master-file format (`$ORIGIN`, `$TTL`, `@`, relative and
+absolute names, blank owner, optional TTL and class `IN`, comments, parenthesised continuation; `SOA`, `NS`, `A`,
+`AAAA`, `CNAME`, `PTR`, `MX` and `TXT`; no `$INCLUDE`, no `$GENERATE`, no other types), builds the query with the
+client codec, runs it through the library's `Responder` and prints the reply. The file is read with a limit of 1 MiB.
+
+```text
+$ cat lab.zone
+$ORIGIN lab.test.
+$TTL 3600
+@       IN SOA ns hostmaster (
+            2026120501 7200 900 1209600 300 )
+        IN NS  ns
+ns              A     192.0.2.53
+a               A     192.0.2.10
+                AAAA  2001:db8::10
+www     600     CNAME a
+note            TXT   "hello world" "say \"hi\""
+
+$ dnskit answer --zone lab.zone www.lab.test A
+;; 62 octets, response
+;; header: id=0x0000 (0) opcode=Query rcode=NoError
+;; flags: qr aa
+;; counts: question=1 answer=2 authority=0 additional=0
+;; QUESTION
+www.lab.test.	IN	A
+;; ANSWER
+www.lab.test.	600	IN	CNAME	a.lab.test.
+a.lab.test.	3600	IN	A	192.0.2.10
+;; AUTHORITY
+;; ADDITIONAL
+
+$ dnskit answer --zone lab.zone nope.lab.test A | head -3     # NXDOMAIN, with the SOA in AUTHORITY
+;; 81 octets, response
+;; header: id=0x0000 (0) opcode=Query rcode=NXDomain
+;; flags: qr aa
+
+$ dnskit answer --zone lab.zone www.example.org A | head -2   # outside the zone: REFUSED
+;; 33 octets, response
+;; header: id=0x0000 (0) opcode=Query rcode=Refused
+
+$ dnskit answer --zone lab.zone a.lab.test A --hex
+0000840000010001000000000161036c616204746573740000010001c00c0001000100000e100004c000020a
+
+$ dnskit answer --zone lab.zone --check
+ok: zone lab.test. with 5 names and 7 records, 0 warning(s)
+```
+
+`--udp-size N` (or `--edns SIZE`, the same thing) puts an OPT record in the query stating that UDP payload size, 512 to
+65535; without it the query has no EDNS and a UDP reply is limited to 512 octets. `--tcp` answers as over TCP, with no
+truncation to the UDP limit. `--rd` sets recursion-desired in the query. `--hex` prints the reply as hex only, for
+`dnskit decode -`. `--check` loads the zone and prints its warnings and a one-line summary; a TTL defaults to the last
+stated one (a `$TTL` or an earlier record's), so a record with no TTL anywhere before it is an error.
+
+A zone file that is outside the subset or breaks a zone rule exits with status 1 and names the line:
+
+```text
+$ dnskit answer --zone bad.zone --check
+error: zone file `bad.zone`: line 5: UnsupportedDirective("$INCLUDE")
+```
 
 ## Changelog
 
-- **Unreleased (0.1.0):** `decode`, `encode-query`, `--help` and `--version`. The `answer` command is a stub. Not
+- **Unreleased (0.1.0):** `decode`, `encode-query`, `answer` (zone text from `dnskit::zone::text`), `--help` and `--version`. Not
   published: `publish = false` in `Cargo.toml` until the crate name is confirmed free.
 
 Minimum supported Rust version: 1.85. Licence: Apache-2.0.

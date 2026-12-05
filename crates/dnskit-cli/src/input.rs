@@ -64,6 +64,21 @@ fn read_capped(r: &mut dyn Read, cap: usize) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Read a whole file of at most `cap` octets. One octet more than `cap` is read to notice an over-long file, so a huge
+/// file or an endless device is never read to the end.
+pub fn read_file_capped(path: &str, cap: usize, what: &str) -> Result<Vec<u8>, CliError> {
+    let mut f =
+        File::open(path).map_err(|e| CliError::Input(format!("cannot open `{path}`: {e}")))?;
+    let bytes = read_capped(&mut f, cap)
+        .map_err(|e| CliError::Input(format!("cannot read `{path}`: {e}")))?;
+    if bytes.len() > cap {
+        return Err(CliError::Input(format!(
+            "{what} `{path}` is larger than {cap} octets"
+        )));
+    }
+    Ok(bytes)
+}
+
 /// Resolve `<hex | @file | ->` to message octets.
 pub fn read_source(spec: &str, stdin: &mut dyn Read) -> Result<Vec<u8>, CliError> {
     if spec == "-" {

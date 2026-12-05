@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::fmt;
 
+pub mod text;
+
 use crate::wire::{Class, MAX_NAME_LEN, Name, Rdata, Soa, Ttl, Type};
 
 /// Writes the ASCII case-folded wire form of `name` into `buf` and returns it. Folding the length octets is harmless:
