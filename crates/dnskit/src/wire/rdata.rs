@@ -1,0 +1,437 @@
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use super::name::Compressor;
+use super::{Class, Error, Name, OptionCode, Type};
+
+/// A TTL as it travels on the wire: an unsigned 32-bit value (RFC 1035 4.1.3, erratum 2130).
+///
+/// Decoding keeps any value, including one with the top bit set. [`Ttl::new`] enforces the emission range of
+/// 0..=2147483647 (RFC 2181 8). A client following RFC 8767 reads the raw value and clamps it with [`Ttl::capped`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct Ttl(u32);
+
+impl Ttl {
+    /// The largest TTL a sender may emit.
+    pub const MAX: u32 = 0x7fff_ffff;
+
+    /// Checked constructor for the emission range.
+    ///
+    /// # Errors
+    /// [`Error::TtlOutOfRange`] for a value with the top bit set.
+    pub const fn new(secs: u32) -> Result<Self, Error> {
+        if secs > Self::MAX {
+            Err(Error::TtlOutOfRange(secs))
+        } else {
+            Ok(Self(secs))
+        }
+    }
+
+    /// Any wire value, unchecked.
+    #[must_use]
+    pub const fn from_wire(raw: u32) -> Self {
+        Self(raw)
+    }
+
+    /// The raw value.
+    #[must_use]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    /// Whether the value is inside the emission range.
+    #[must_use]
+    pub const fn is_valid(self) -> bool {
+        self.0 <= Self::MAX
+    }
+
+    /// The value, never more than `cap` seconds.
+    #[must_use]
+    pub const fn capped(self, cap: u32) -> Self {
+        if self.0 > cap { Self(cap) } else { self }
+    }
+}
+
+/// SOA RDATA (RFC 1035 3.3.13).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Soa {
+    /// Primary name server.
+    pub mname: Name,
+    /// Responsible mailbox.
+    pub rname: Name,
+    /// SERIAL.
+    pub serial: u32,
+    /// REFRESH.
+    pub refresh: u32,
+    /// RETRY.
+    pub retry: u32,
+    /// EXPIRE.
+    pub expire: u32,
+    /// MINIMUM.
+    pub minimum: u32,
+}
+
+/// One EDNS option: code and opaque data (RFC 6891 6.1.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EdnsOption {
+    /// The option code.
+    pub code: OptionCode,
+    /// The option data.
+    pub data: Vec<u8>,
+}
+
+/// Typed RDATA. Types the codec has no structure for are [`Rdata::Unknown`] and are carried bit-exact (RFC 3597).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rdata {
+    /// A, four octets.
+    A(Ipv4Addr),
+    /// AAAA, sixteen octets (RFC 3596).
+    Aaaa(Ipv6Addr),
+    /// NS.
+    Ns(Name),
+    /// CNAME.
+    Cname(Name),
+    /// PTR.
+    Ptr(Name),
+    /// MX.
+    Mx {
+        /// PREFERENCE.
+        preference: u16,
+        /// EXCHANGE.
+        exchange: Name,
+    },
+    /// SOA.
+    Soa(Soa),
+    /// TXT: one or more character-strings.
+    Txt(Vec<Vec<u8>>),
+    /// The other RFC 1035 types made only of names: MD, MF, MB, MG, MR (one name) and MINFO (two). Compressed like NS.
+    Names {
+        /// The record type.
+        rtype: Type,
+        /// The names, in order.
+        names: Vec<Name>,
+    },
+    /// OPT pseudo-record RDATA: the option list.
+    Opt(Vec<EdnsOption>),
+    /// Anything else, opaque.
+    Unknown {
+        /// The record type.
+        rtype: Type,
+        /// The RDATA octets.
+        data: Vec<u8>,
+    },
+}
+
+fn names_arity(t: Type) -> Option<usize> {
+    match t {
+        Type::MD | Type::MF | Type::MB | Type::MG | Type::MR => Some(1),
+        Type::MINFO => Some(2),
+        _ => None,
+    }
+}
+
+fn take<'a>(msg: &'a [u8], pos: &mut usize, end: usize, n: usize) -> Result<&'a [u8], Error> {
+    let stop = pos
+        .checked_add(n)
+        .filter(|&s| s <= end)
+        .ok_or(Error::Truncated)?;
+    let s = msg.get(*pos..stop).ok_or(Error::Truncated)?;
+    *pos = stop;
+    Ok(s)
+}
+
+pub(super) fn read_u16(msg: &[u8], pos: &mut usize, end: usize) -> Result<u16, Error> {
+    let b = take(msg, pos, end, 2)?;
+    Ok(u16::from_be_bytes([b[0], b[1]]))
+}
+
+pub(super) fn read_u32(msg: &[u8], pos: &mut usize, end: usize) -> Result<u32, Error> {
+    let b = take(msg, pos, end, 4)?;
+    Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+}
+
+impl Rdata {
+    /// The record type this RDATA belongs to.
+    #[must_use]
+    pub fn rtype(&self) -> Type {
+        match self {
+            Self::A(_) => Type::A,
+            Self::Aaaa(_) => Type::AAAA,
+            Self::Ns(_) => Type::NS,
+            Self::Cname(_) => Type::CNAME,
+            Self::Ptr(_) => Type::PTR,
+            Self::Mx { .. } => Type::MX,
+            Self::Soa(_) => Type::SOA,
+            Self::Txt(_) => Type::TXT,
+            Self::Opt(_) => Type::OPT,
+            Self::Names { rtype, .. } | Self::Unknown { rtype, .. } => *rtype,
+        }
+    }
+
+    /// Decode the RDATA window `msg[start..start + len]` of a record of type `rtype`. Names inside may point
+    /// anywhere earlier in `msg`.
+    pub(super) fn decode(msg: &[u8], start: usize, len: usize, rtype: Type) -> Result<Self, Error> {
+        let end = start
+            .checked_add(len)
+            .filter(|&e| e <= msg.len())
+            .ok_or(Error::RdataLengthOverrun)?;
+        let mismatch = Error::RdataLengthMismatch { rtype: rtype.0 };
+        let mut pos = start;
+        let name = |pos: &mut usize| -> Result<Name, Error> {
+            let (n, next) = Name::decode(msg, *pos, end)?;
+            *pos = next;
+            Ok(n)
+        };
+        let rd = match rtype {
+            Type::A => {
+                let b = take(msg, &mut pos, end, 4).map_err(|_| mismatch.clone())?;
+                Self::A(Ipv4Addr::new(b[0], b[1], b[2], b[3]))
+            }
+            Type::AAAA => {
+                let b = take(msg, &mut pos, end, 16).map_err(|_| mismatch.clone())?;
+                let mut o = [0u8; 16];
+                o.copy_from_slice(b);
+                Self::Aaaa(Ipv6Addr::from(o))
+            }
+            Type::NS => Self::Ns(name(&mut pos)?),
+            Type::CNAME => Self::Cname(name(&mut pos)?),
+            Type::PTR => Self::Ptr(name(&mut pos)?),
+            Type::MX => {
+                let preference = read_u16(msg, &mut pos, end).map_err(|_| mismatch.clone())?;
+                Self::Mx {
+                    preference,
+                    exchange: name(&mut pos)?,
+                }
+            }
+            Type::SOA => {
+                let mname = name(&mut pos)?;
+                let rname = name(&mut pos)?;
+                let mut v = [0u32; 5];
+                for slot in &mut v {
+                    *slot = read_u32(msg, &mut pos, end).map_err(|_| mismatch.clone())?;
+                }
+                Self::Soa(Soa {
+                    mname,
+                    rname,
+                    serial: v[0],
+                    refresh: v[1],
+                    retry: v[2],
+                    expire: v[3],
+                    minimum: v[4],
+                })
+            }
+            Type::TXT => {
+                let mut strings = Vec::new();
+                while pos < end {
+                    let l = usize::from(*msg.get(pos).ok_or(Error::Truncated)?);
+                    pos += 1;
+                    let s = take(msg, &mut pos, end, l).map_err(|_| mismatch.clone())?;
+                    strings.push(s.to_vec());
+                }
+                if strings.is_empty() {
+                    return Err(Error::EmptyTxt);
+                }
+                Self::Txt(strings)
+            }
+            Type::OPT => {
+                let mut options = Vec::new();
+                while pos < end {
+                    let code = read_u16(msg, &mut pos, end).map_err(|_| Error::OptionOverrun)?;
+                    let l = usize::from(
+                        read_u16(msg, &mut pos, end).map_err(|_| Error::OptionOverrun)?,
+                    );
+                    let data = take(msg, &mut pos, end, l).map_err(|_| Error::OptionOverrun)?;
+                    options.push(EdnsOption {
+                        code: OptionCode(code),
+                        data: data.to_vec(),
+                    });
+                }
+                Self::Opt(options)
+            }
+            t if names_arity(t).is_some() => {
+                let n = names_arity(t).unwrap_or(0);
+                let mut names = Vec::with_capacity(n);
+                for _ in 0..n {
+                    names.push(name(&mut pos)?);
+                }
+                Self::Names { rtype: t, names }
+            }
+            _ => {
+                let data = take(msg, &mut pos, end, len)?.to_vec();
+                Self::Unknown { rtype, data }
+            }
+        };
+        if pos != end {
+            return Err(mismatch);
+        }
+        Ok(rd)
+    }
+
+    /// Append the RDATA octets. Embedded names are compressed only for the types RFC 1035 defines and only when
+    /// `comp` is given (RFC 3597 4).
+    pub(super) fn write(
+        &self,
+        out: &mut Vec<u8>,
+        mut comp: Option<&mut Compressor>,
+    ) -> Result<(), Error> {
+        match self {
+            Self::A(a) => out.extend_from_slice(&a.octets()),
+            Self::Aaaa(a) => out.extend_from_slice(&a.octets()),
+            Self::Ns(n) | Self::Cname(n) | Self::Ptr(n) => n.write(out, comp),
+            Self::Mx {
+                preference,
+                exchange,
+            } => {
+                out.extend_from_slice(&preference.to_be_bytes());
+                exchange.write(out, comp);
+            }
+            Self::Soa(s) => {
+                s.mname.write(out, comp.as_deref_mut());
+                s.rname.write(out, comp);
+                for v in [s.serial, s.refresh, s.retry, s.expire, s.minimum] {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+            }
+            Self::Txt(strings) => {
+                for s in strings {
+                    out.push(u8::try_from(s.len()).map_err(|_| Error::CharStringTooLong)?);
+                    out.extend_from_slice(s);
+                }
+            }
+            Self::Names { names, .. } => {
+                for n in names {
+                    n.write(out, comp.as_deref_mut());
+                }
+            }
+            Self::Opt(options) => {
+                for o in options {
+                    let l = u16::try_from(o.data.len()).map_err(|_| Error::RdataTooLong)?;
+                    out.extend_from_slice(&o.code.0.to_be_bytes());
+                    out.extend_from_slice(&l.to_be_bytes());
+                    out.extend_from_slice(&o.data);
+                }
+            }
+            Self::Unknown { data, .. } => out.extend_from_slice(data),
+        }
+        Ok(())
+    }
+}
+
+/// A resource record (RFC 1035 4.1.3). The type is carried by the RDATA.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    /// Owner name.
+    pub name: Name,
+    /// CLASS. For an OPT record this is the requestor's UDP payload size; see [`Edns`].
+    pub class: Class,
+    /// TTL as on the wire. For an OPT record this is the extended RCODE, version and flags; see [`Edns`].
+    pub ttl: Ttl,
+    /// The typed RDATA.
+    pub rdata: Rdata,
+}
+
+impl Record {
+    /// The record type.
+    #[must_use]
+    pub fn rtype(&self) -> Type {
+        self.rdata.rtype()
+    }
+
+    /// Decode at `*pos`, advancing it past the record.
+    pub(super) fn decode(msg: &[u8], pos: &mut usize) -> Result<Self, Error> {
+        let (name, mut p) = Name::decode(msg, *pos, msg.len())?;
+        let end = msg.len();
+        let rtype = Type(read_u16(msg, &mut p, end)?);
+        let class = Class(read_u16(msg, &mut p, end)?);
+        let ttl = Ttl::from_wire(read_u32(msg, &mut p, end)?);
+        let rdlen = usize::from(read_u16(msg, &mut p, end)?);
+        if p + rdlen > end {
+            return Err(Error::RdataLengthOverrun);
+        }
+        let rdata = Rdata::decode(msg, p, rdlen, rtype)?;
+        *pos = p + rdlen;
+        Ok(Self {
+            name,
+            class,
+            ttl,
+            rdata,
+        })
+    }
+
+    /// Append the record, compressing when `comp` is given.
+    pub(super) fn write(
+        &self,
+        out: &mut Vec<u8>,
+        mut comp: Option<&mut Compressor>,
+    ) -> Result<(), Error> {
+        self.name.write(out, comp.as_deref_mut());
+        out.extend_from_slice(&self.rtype().0.to_be_bytes());
+        out.extend_from_slice(&self.class.0.to_be_bytes());
+        out.extend_from_slice(&self.ttl.get().to_be_bytes());
+        let len_at = out.len();
+        out.extend_from_slice(&[0, 0]);
+        self.rdata.write(out, comp)?;
+        let rdlen = u16::try_from(out.len() - len_at - 2).map_err(|_| Error::RdataTooLong)?;
+        if let Some(slot) = out.get_mut(len_at..len_at + 2) {
+            slot.copy_from_slice(&rdlen.to_be_bytes());
+        }
+        Ok(())
+    }
+}
+
+/// The OPT pseudo-record viewed as EDNS(0) fields (RFC 6891 6.1.2, 6.1.3, 6.1.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edns {
+    /// The sender's UDP payload size (OPT CLASS).
+    pub udp_payload: u16,
+    /// The upper eight bits of the extended RCODE.
+    pub extended_rcode: u8,
+    /// VERSION.
+    pub version: u8,
+    /// The 16 flag bits, DO included, kept raw.
+    pub flags: u16,
+    /// The options, in wire order.
+    pub options: Vec<EdnsOption>,
+}
+
+impl Edns {
+    /// The DO flag (the top bit of the flags field).
+    #[must_use]
+    pub const fn dnssec_ok(&self) -> bool {
+        self.flags & 0x8000 != 0
+    }
+
+    /// Build the OPT record (owner root).
+    #[must_use]
+    pub fn to_record(&self) -> Record {
+        let ttl = (u32::from(self.extended_rcode) << 24)
+            | (u32::from(self.version) << 16)
+            | u32::from(self.flags);
+        Record {
+            name: Name::root(),
+            class: Class(self.udp_payload),
+            ttl: Ttl::from_wire(ttl),
+            rdata: Rdata::Opt(self.options.clone()),
+        }
+    }
+
+    /// View `rec` as EDNS. `Ok(None)` when it is not an OPT record.
+    ///
+    /// # Errors
+    /// [`Error::OptOwnerNotRoot`] when an OPT record has an owner other than the root.
+    pub fn from_record(rec: &Record) -> Result<Option<Self>, Error> {
+        let Rdata::Opt(options) = &rec.rdata else {
+            return Ok(None);
+        };
+        if !rec.name.is_root() {
+            return Err(Error::OptOwnerNotRoot);
+        }
+        let t = rec.ttl.get();
+        Ok(Some(Self {
+            udp_payload: rec.class.0,
+            extended_rcode: u8::try_from(t >> 24).unwrap_or(0),
+            version: u8::try_from((t >> 16) & 0xff).unwrap_or(0),
+            flags: u16::try_from(t & 0xffff).unwrap_or(0),
+            options: options.clone(),
+        }))
+    }
+}
