@@ -10,7 +10,6 @@ readme = "README.md"
 keywords = ["dns", "sans-io", "codec", "nameserver", "protocol"]
 categories = ["network-programming", "parser-implementations"]
 include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
-publish = false # remove once the name is confirmed free: python names.py --crates dnskit
 
 [lints]
 workspace = true
