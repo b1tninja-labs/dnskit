@@ -4,8 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "dnskit: a Rust crate"
-readme = "../../README.md"
+description = "A sans-I/O DNS toolkit: wire codec, TCP stream framing and a static-zone authoritative responder, with no sockets and no clock."
+repository = "https://github.com/b1tninja-labs/dnskit"
+readme = "README.md"
+keywords = ["dns", "sans-io", "codec", "nameserver", "protocol"]
+categories = ["network-programming", "parser-implementations"]
+include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
 publish = false # remove once the name is confirmed free: python names.py --crates dnskit
 
 [lints]
