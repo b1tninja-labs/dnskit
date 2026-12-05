@@ -21,7 +21,8 @@ literals. `pxekit` is the first and only consumer, and only if the owner takes d
 - **The IANA DNS registries** (`src.iana`, first-read from `D:eferenceianadns-parameters.xml`) for rows that need an RCODE, opcode or flag value outside the RFC 1035
   tables (`edns.version`, `resp.opcodes`, `dns.header.codes`). Wire-codec rows that only use RFC 1035, 2181, 3596, 3597 and
   6891 values do not wait.
-- **UEFI chapter 29 DNS text read** (`src.uefi-dns`) before `resp.uefi.a-aaaa` closes.
+- **UEFI chapter 29 DNS text re-read by a second reader** (`src.uefi-dns`, first pass done) before `resp.uefi.a-aaaa`
+  closes.
 - **A Hyper-V DNS capture** (`src.capture`, owner decisions D6 and D7). It blocks `int.uefi.capture` and nothing earlier.
 
 ## Consumed by
