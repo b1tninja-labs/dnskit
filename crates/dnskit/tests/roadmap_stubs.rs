@@ -86,22 +86,13 @@ fn resp_uefi_a_aaaa() {}
 // client.query: built; see ROADMAP.md for the test file.
 // client.match: built; see ROADMAP.md for the test file.
 // client.parse: built; see ROADMAP.md for the test file.
-#[test]
-#[ignore = "sim.udp: not built"]
-fn sim_udp() {}
-
-#[test]
-#[ignore = "sim.tcp: not built"]
-fn sim_tcp() {}
-
+// sim.udp: built; see ROADMAP.md for the test file.
+// sim.tcp: built; see ROADMAP.md for the test file.
 #[test]
 #[ignore = "zone.text: not built"]
 fn zone_text() {}
 
-#[test]
-#[ignore = "hostile.fuzz: not built"]
-fn hostile_fuzz() {}
-
+// hostile.fuzz: built; see ROADMAP.md for the test file.
 #[test]
 #[ignore = "int.pxeserve: not built"]
 fn int_pxeserve() {}
