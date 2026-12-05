@@ -44,7 +44,14 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 | RFC 9018 | Interoperable DNS Server Cookies | Proposed Standard, current; updates RFC 7873 | not built |
 | RFC 9471 | DNS Glue Requirements in Referral Responses | Proposed Standard, current; updates RFC 1034 | no delegations in v1 |
 | RFC 8767 | Serving Stale Data | Proposed Standard, current; updates RFC 1034, 1035, 2181 | no caching; its abstract matters for the TTL high-bit question (D9) |
-| RFC 8906 | A Common Operational Problem in DNS Servers: Failure to Communicate | Best Current Practice (BCP 231), current | referenced by RFC 9619 4; **not read**; worth reading before `resp.*` closes (what an authoritative server must answer for odd queries) |
+| RFC 8906 | A Common Operational Problem in DNS Servers: Failure to Communicate | Best Current Practice (BCP 231), current; 1 verified erratum (not read) | **read in part** (outline, 3.2.1, 7): the response-code selection and the test battery (`resp.rcode-select`, `conf.rfc8906`); the 8.x test bodies are not read. It has no BCP 14 keywords; it is operational guidance |
+| RFC 9210 (BCP 235) | DNS Transport over TCP - Operational Requirements | Best Current Practice, current; updates RFC 1123, 1536 | status only; aligns with RFC 7766 |
+| RFC 6895 (BCP 42) | DNS IANA Considerations | Best Current Practice, current; obsoletes RFC 6195; updates RFC 1183, 2845, 2930, 3597 | status only; governs the registries `src.iana` must read |
+| RFC 2606 (BCP 32) | Reserved Top Level DNS Names | Best Current Practice, current; updated by RFC 6761 | `.test`, `.example`, `.invalid`, `.localhost` (2); `zone.lab-domain` |
+| RFC 6761 | Special-Use Domain Names | Proposed Standard, current; updates RFC 1918, 2606 | 6.2 `test.`: authoritative servers answer negatively by default unless configured otherwise |
+| RFC 8914 | Extended DNS Errors | Proposed Standard, current | status only; not built |
+| RFC 10029 | DNS Multiple QTYPEs | Proposed Standard (2026-07) | status only; interacts with QDCOUNT (RFC 9619) |
+| RFC 10001 (BCP 91) | DNS Transport in Mixed IPv4/IPv6 Environments | Best Current Practice (2026-08), obsoletes RFC 3901 | status only |
 | RFC 1123 (STD 3) | Requirements for Internet Hosts | Internet Standard, current; updated by RFC 2181, 7766 and others | status only; RFC 7766 5 updates its 6.1.3.2 |
 
 ## Obsolete: do not cite
@@ -86,4 +93,5 @@ DoH and zone-transfer behaviours are listed above for status only.
 `rfc_search` was not used to look for DNS extensions beyond the documents above, for example the later documents that
 assign the AD and CD header bits, name-error handling for empty non-terminals beyond RFC 4592 2.2.2, or documents that
 update RFC 9619; none was found by the documents read, and none is claimed absent. RFC 6895 (DNS IANA considerations),
-RFC 8906 and the SOA MINIMUM text of RFC 2308 are the three reads most likely to change a row before it closes.
+the 8.x test bodies of RFC 8906 and the SOA MINIMUM text of RFC 2308 are the three reads most likely to change a row
+before it closes.
