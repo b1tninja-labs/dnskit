@@ -1,0 +1,133 @@
+//! Reading a message from the command line, a file, or standard input, with every size capped before it is used.
+
+use std::fs::File;
+use std::io::Read;
+
+use crate::CliError;
+
+/// The most octets a DNS message can have: a 16-bit TCP length cannot say more (RFC 1035 4.2.2).
+pub const MAX_MESSAGE: usize = 65_535;
+
+/// The most hex text accepted: two digits per octet plus generous whitespace.
+pub const MAX_HEX_TEXT: usize = 4 * MAX_MESSAGE;
+
+/// Decode hex text. ASCII whitespace between digits is ignored; anything else that is not a hex digit is an error.
+pub fn parse_hex(text: &str) -> Result<Vec<u8>, CliError> {
+    if text.len() > MAX_HEX_TEXT {
+        return Err(CliError::Input(format!(
+            "hex input is {} characters; the limit is {MAX_HEX_TEXT}",
+            text.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let mut high: Option<u8> = None;
+    for (i, b) in text.bytes().enumerate() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        let Some(d) = char::from(b)
+            .to_digit(16)
+            .and_then(|d| u8::try_from(d).ok())
+        else {
+            return Err(CliError::Input(format!(
+                "not a hex digit at character {}",
+                i + 1
+            )));
+        };
+        match high.take() {
+            None => high = Some(d),
+            Some(h) => out.push((h << 4) | d),
+        }
+    }
+    if high.is_some() {
+        return Err(CliError::Input("odd number of hex digits".into()));
+    }
+    check_len(out.len())?;
+    Ok(out)
+}
+
+fn check_len(n: usize) -> Result<(), CliError> {
+    if n > MAX_MESSAGE {
+        Err(CliError::Input(format!(
+            "input is {n} octets; a DNS message is at most {MAX_MESSAGE}"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+/// Read at most `cap + 1` octets from `r`, so that an over-long source is noticed without being read to the end.
+fn read_capped(r: &mut dyn Read, cap: usize) -> std::io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    let limit = u64::try_from(cap).unwrap_or(u64::MAX).saturating_add(1);
+    r.take(limit).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
+/// Resolve `<hex | @file | ->` to message octets.
+pub fn read_source(spec: &str, stdin: &mut dyn Read) -> Result<Vec<u8>, CliError> {
+    if spec == "-" {
+        let raw = read_capped(stdin, MAX_HEX_TEXT)
+            .map_err(|e| CliError::Input(format!("cannot read standard input: {e}")))?;
+        let text = String::from_utf8(raw)
+            .map_err(|_| CliError::Input("standard input is not hex text".into()))?;
+        return parse_hex(&text);
+    }
+    if let Some(path) = spec.strip_prefix('@') {
+        let mut f =
+            File::open(path).map_err(|e| CliError::Input(format!("cannot open `{path}`: {e}")))?;
+        let bytes = read_capped(&mut f, MAX_MESSAGE)
+            .map_err(|e| CliError::Input(format!("cannot read `{path}`: {e}")))?;
+        check_len(bytes.len())?;
+        return Ok(bytes);
+    }
+    parse_hex(spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_accepts_case_and_whitespace() {
+        assert_eq!(
+            parse_hex("0aFf 10\n\t01").unwrap(),
+            [0x0a, 0xff, 0x10, 0x01]
+        );
+        assert_eq!(parse_hex("").unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn hex_rejects_garbage() {
+        for bad in ["zz", "123", "12 3", "0x12", "12,34", "é1", "12\u{0}0"] {
+            assert!(
+                matches!(parse_hex(bad), Err(CliError::Input(_))),
+                "{bad:?} accepted"
+            );
+        }
+    }
+
+    #[test]
+    fn hex_is_capped() {
+        let ok = "00".repeat(MAX_MESSAGE);
+        assert_eq!(parse_hex(&ok).unwrap().len(), MAX_MESSAGE);
+        let too_many = "00".repeat(MAX_MESSAGE + 1);
+        assert!(parse_hex(&too_many).is_err());
+        let too_long_text = " ".repeat(MAX_HEX_TEXT + 1);
+        assert!(parse_hex(&too_long_text).is_err());
+    }
+
+    #[test]
+    fn capped_reader_stops_early() {
+        let mut src = std::io::repeat(0).take(10_000_000);
+        let got = read_capped(&mut src, 100).unwrap();
+        assert_eq!(got.len(), 101);
+    }
+
+    #[test]
+    fn missing_file_is_input_error() {
+        let mut empty: &[u8] = b"";
+        let e = read_source("@/no/such/file/anywhere", &mut empty).unwrap_err();
+        assert!(matches!(e, CliError::Input(_)));
+    }
+}

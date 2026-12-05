@@ -1,0 +1,22 @@
+[package]
+name = "dnskit-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "A read-only command-line front end for dnskit: decode a DNS message from hex or a file, and encode a query."
+repository = "https://github.com/b1tninja-labs/dnskit"
+readme = "README.md"
+keywords = ["dns", "cli", "decoder"]
+categories = ["command-line-utilities", "network-programming"]
+publish = false # remove once the name is confirmed free: python names.py --crates dnskit-cli
+
+[[bin]]
+name = "dnskit"
+path = "src/main.rs"
+
+[dependencies]
+dnskit = { version = "0.1.0", path = "../dnskit" }
+
+[lints]
+workspace = true
