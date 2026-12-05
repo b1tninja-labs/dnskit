@@ -1,1 +1,661 @@
-//! server: filled in by the ROADMAP milestones (see ROADMAP.md).
+//! The static-zone authoritative responder (rows `resp.*`, `edns.*`, `size.*`, `hostile.reflect`, `hostile.amplify`).
+//!
+//! [`Responder::handle`] is a pure function of the loaded zones, the [`Config`], the request octets and the
+//! [`RequestContext`]: no clock, no randomness, no sockets, no recursion. The caller owns the sockets and passes
+//! each request (for TCP, one message with the two-octet length already removed by [`crate::stream`]) and sends back
+//! whatever [`Reply`] says.
+//!
+//! # Defaults taken for the owner decisions in `ROADMAP.md`
+//!
+//! - **D5, UDP cap:** [`Config::udp_cap`] defaults to 1232 and is also the payload size the responder advertises in
+//!   its OPT. The effective UDP limit is the smallest of 512 (no OPT), the requestor's payload size (floor 512)
+//!   and the cap. The cap itself is floored at 512 (RFC 1035 4.2.1).
+//! - **D4, amplification:** [`Config::amplification_multiple`] defaults to 4. It is a design cap, not an RFC rule,
+//!   and applies to UDP only: a reply longer than `request_len * multiple + minimal_len` is replaced by the minimal
+//!   reply with TC set, so the client retries over TCP. TCP is not bounded this way (the peer proved its address).
+//! - **D11, QDCOUNT 0 with OPCODE 0:** FORMERR (as is QDCOUNT above 1, RFC 9619 4).
+//! - **D12, ANY:** one synthesised HINFO (RFC 8482 4.2) by default, or a single `RRset` with
+//!   [`AnyPolicy::SingleRrset`]; the same on UDP and TCP and TC is never set for it.
+//! - **D9, TTL:** only 0 to 2147483647 is ever emitted (the zone loader refuses anything else).
+//! - **D10, wildcards:** not in v1 (see [`crate::zone`]). **D13:** zones come from the Rust API only.
+//!
+//! # Other rules recorded here
+//!
+//! - A QCLASS other than IN is REFUSED, as is a name below no loaded zone, and AXFR and IXFR. REFUSED never says
+//!   which zones exist.
+//! - OPCODE other than 0 is NOTIMP with the question echoed when it is one parseable question, whatever the body
+//!   (RFC 8906 7). A query type the zone does not hold is NODATA (or NXDOMAIN for a missing name). The query-only
+//!   and meta types OPT, TKEY, TSIG, MAILB and MAILA are NOTIMP once the name is inside a loaded zone.
+//! - A request of one or two octets is dropped (there is no flags octet to tell a query from a response, and a
+//!   12-octet reply to two octets would be an amplifier); a request of 3 to 11 octets that is not a response gets a
+//!   header-only FORMERR.
+//! - A malformed message that is a query gets the minimal FORMERR (header, a re-encoded question if it parses, and
+//!   an OPT if one can be found). The offending bytes are never echoed.
+//! - A CNAME chain is followed inside the loaded zones for at most [`MAX_CNAME_HOPS`] links and stops at a repeat.
+//! - Flags: ID, OPCODE and RD are copied; QR set; AA set for answers from a loaded zone; RA, the reserved bit, AD and
+//!   CD are always clear.
+
+use crate::wire::{
+    Class, Counts, Edns, EncodeOptions, Header, Message, Name, Opcode, Question, Rcode, Rdata,
+    Record, Ttl, Type,
+};
+use crate::zone::{Lookup, Node, RrSet, Zone, ZoneSet};
+
+/// The most CNAME links followed for one question.
+pub const MAX_CNAME_HOPS: usize = 8;
+
+/// TKEY, a meta type (RFC 6895 3.1; IANA registry).
+const TKEY: Type = Type(249);
+/// The smallest legal UDP limit (RFC 1035 2.3.4, 4.2.1; RFC 6891 6.2.3).
+const MIN_UDP: usize = 512;
+/// The largest DNS message over TCP (a two-octet length, RFC 1035 4.2.2).
+const MAX_TCP: usize = 65535;
+
+/// How QTYPE ANY is answered (RFC 8482 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AnyPolicy {
+    /// A synthesised HINFO with CPU `RFC8482` and an empty OS (RFC 8482 4.2). The default.
+    #[default]
+    Hinfo,
+    /// One `RRset` of the node: the CNAME if there is one, else the lowest type number.
+    SingleRrset,
+}
+
+/// Responder settings. See the module documentation for the defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Config {
+    /// The UDP size cap, also advertised in the reply's OPT. Values under 512 act as 512. Default 1232.
+    pub udp_cap: u16,
+    /// Reply size over UDP is limited to `request_len * multiple` plus the minimal reply. Values under 1 act as 1.
+    /// Default 4.
+    pub amplification_multiple: usize,
+    /// How ANY is answered.
+    pub any: AnyPolicy,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            udp_cap: 1232,
+            amplification_multiple: 4,
+            any: AnyPolicy::Hinfo,
+        }
+    }
+}
+
+/// The transport a request arrived on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// A datagram: the size rules and the amplification cap apply.
+    Udp,
+    /// A stream: the reply may be up to 65535 octets.
+    Tcp,
+}
+
+/// What the caller knows about a request besides its octets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestContext {
+    /// How the request arrived and how the reply will leave.
+    pub transport: Transport,
+    /// Whether the peer address is unicast. A reply to anything else is a [`Reply::Drop`] (`hostile.reflect`).
+    pub peer_is_unicast: bool,
+}
+
+impl RequestContext {
+    /// A UDP request from a unicast peer.
+    #[must_use]
+    pub const fn udp() -> Self {
+        Self {
+            transport: Transport::Udp,
+            peer_is_unicast: true,
+        }
+    }
+
+    /// A TCP request from a unicast peer.
+    #[must_use]
+    pub const fn tcp() -> Self {
+        Self {
+            transport: Transport::Tcp,
+            peer_is_unicast: true,
+        }
+    }
+}
+
+/// Why nothing is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropReason {
+    /// The peer address is not unicast.
+    NonUnicastPeer,
+    /// Fewer than three octets: no flags octet, so a query cannot be told from a response.
+    TooShort,
+    /// QR is set: a reply to a response is never sent.
+    IsResponse,
+}
+
+/// What to do with a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    /// Send these octets back to the peer, on the transport the request came on, unframed.
+    Send(Vec<u8>),
+    /// Send nothing.
+    Drop(DropReason),
+}
+
+/// The authoritative responder.
+#[derive(Debug, Clone)]
+pub struct Responder {
+    zones: ZoneSet,
+    config: Config,
+}
+
+/// What a reply is built around.
+struct Frame {
+    id: u16,
+    opcode: Opcode,
+    rd: bool,
+    question: Option<Question>,
+    /// Whether the reply carries an OPT (the request had one).
+    opt: bool,
+    /// The requestor's payload size when its OPT parsed, else 0.
+    requestor_payload: u16,
+}
+
+/// The records of a reply, grouped by `RRset` so a cut never splits one.
+#[derive(Default)]
+struct Body {
+    rcode: u16,
+    aa: bool,
+    answers: Vec<Vec<Record>>,
+    authority: Vec<Vec<Record>>,
+    additional: Vec<Vec<Record>>,
+}
+
+impl Body {
+    fn rcode(rcode: Rcode) -> Self {
+        Self {
+            rcode: rcode.0,
+            ..Self::default()
+        }
+    }
+}
+
+impl Responder {
+    /// A responder for `zones`. The config is normalised (cap at least 512, multiple at least 1).
+    #[must_use]
+    pub fn new(zones: ZoneSet, config: Config) -> Self {
+        let config = Config {
+            udp_cap: config.udp_cap.max(512),
+            amplification_multiple: config.amplification_multiple.max(1),
+            ..config
+        };
+        Self { zones, config }
+    }
+
+    /// The zones served.
+    #[must_use]
+    pub const fn zones(&self) -> &ZoneSet {
+        &self.zones
+    }
+
+    /// The effective configuration.
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// Answer one request.
+    #[must_use]
+    pub fn handle(&self, request: &[u8], ctx: &RequestContext) -> Reply {
+        if !ctx.peer_is_unicast {
+            return Reply::Drop(DropReason::NonUnicastPeer);
+        }
+        let Some(&flags) = request.get(2) else {
+            return Reply::Drop(DropReason::TooShort);
+        };
+        if flags & 0x80 != 0 {
+            return Reply::Drop(DropReason::IsResponse);
+        }
+        let bytes = match Message::decode(request) {
+            Ok(msg) => self.answer(&msg, request.len(), *ctx),
+            Err(_) => self.malformed(request, flags, *ctx),
+        };
+        Reply::Send(bytes)
+    }
+
+    /// A message that does not decode: NOTIMP for an unknown opcode, else FORMERR, never echoing the bytes.
+    fn malformed(&self, request: &[u8], flags: u8, ctx: RequestContext) -> Vec<u8> {
+        let id = u16::from_be_bytes([
+            request.first().copied().unwrap_or(0),
+            request.get(1).copied().unwrap_or(0),
+        ]);
+        let opcode = Opcode((flags >> 3) & 0x0f);
+        let frame = Frame {
+            id,
+            opcode,
+            rd: flags & 1 != 0,
+            question: peek_question(request),
+            opt: scan_for_opt(request),
+            requestor_payload: 0,
+        };
+        let rcode = if opcode == Opcode::QUERY {
+            Rcode::FORMERR
+        } else {
+            Rcode::NOTIMP
+        };
+        self.render(&frame, Body::rcode(rcode), ctx, request.len())
+    }
+
+    fn answer(&self, msg: &Message, req_len: usize, ctx: RequestContext) -> Vec<u8> {
+        let h = &msg.header;
+        let edns = msg.edns();
+        let opt = msg
+            .additional
+            .iter()
+            .any(|r| matches!(r.rdata, Rdata::Opt(_)));
+        let mut frame = Frame {
+            id: h.id,
+            opcode: h.opcode,
+            rd: h.rd,
+            question: match msg.questions.as_slice() {
+                [q] => Some(q.clone()),
+                _ => None,
+            },
+            opt,
+            requestor_payload: edns
+                .as_ref()
+                .ok()
+                .and_then(Option::as_ref)
+                .map_or(0, |e| e.udp_payload),
+        };
+        // RFC 8906 7: an opcode this server does not implement is NOTIMP, body unprocessed.
+        if h.opcode != Opcode::QUERY {
+            return self.render(&frame, Body::rcode(Rcode::NOTIMP), ctx, req_len);
+        }
+        // RFC 9619 4 (QDCOUNT above one) and decision D11 (zero).
+        let Some(q) = frame.question.clone() else {
+            return self.render(&frame, Body::rcode(Rcode::FORMERR), ctx, req_len);
+        };
+        // RFC 6891 7: a problem inside the OPT is FORMERR with an OPT; 6.1.3: a higher version is BADVERS.
+        match edns {
+            Err(_) => {
+                frame.opt = true;
+                return self.render(&frame, Body::rcode(Rcode::FORMERR), ctx, req_len);
+            }
+            Ok(Some(e)) if e.version > 0 => {
+                return self.render(&frame, Body::rcode(Rcode::BADVERS), ctx, req_len);
+            }
+            Ok(_) => {}
+        }
+        let body = self.resolve(&q);
+        self.render(&frame, body, ctx, req_len)
+    }
+
+    /// Everything after the message is known to be a well-formed standard query for `q`.
+    fn resolve(&self, q: &Question) -> Body {
+        let refused = || Body::rcode(Rcode::REFUSED);
+        if matches!(q.qtype, Type::AXFR | Type::IXFR) || q.qclass != Class::IN {
+            return refused();
+        }
+        let Some(zone) = self.zones.find_zone(&q.name) else {
+            return refused();
+        };
+        if matches!(
+            q.qtype,
+            Type::OPT | Type::TSIG | Type::MAILA | Type::MAILB | TKEY
+        ) {
+            return Body::rcode(Rcode::NOTIMP);
+        }
+        if q.qtype == Type::ANY {
+            return self.any_body(zone, &q.name);
+        }
+        self.chase(q)
+    }
+
+    /// RFC 8482: a single `RRset` or HINFO instead of the node's contents.
+    fn any_body(&self, zone: &Zone, qname: &Name) -> Body {
+        let mut body = Body {
+            aa: true,
+            ..Body::default()
+        };
+        let Some(node) = zone.node(qname) else {
+            body.rcode = Rcode::NXDOMAIN.0;
+            body.authority.push(vec![soa_record(zone)]);
+            return body;
+        };
+        let group = match self.config.any {
+            AnyPolicy::Hinfo => node.rrsets().next().map(|_| {
+                vec![Record {
+                    name: qname.clone(),
+                    class: Class::IN,
+                    ttl: zone.negative_ttl(),
+                    rdata: hinfo_rfc8482(),
+                }]
+            }),
+            AnyPolicy::SingleRrset => single_rrset(node).map(|s| records(qname, s)),
+        };
+        match group {
+            Some(g) => body.answers.push(g),
+            None => body.authority.push(vec![soa_record(zone)]),
+        }
+        body
+    }
+
+    /// RFC 1034 4.3.2 steps 3a and 3c for an ordinary type, following CNAMEs inside the loaded zones.
+    fn chase(&self, q: &Question) -> Body {
+        let mut body = Body {
+            aa: true,
+            ..Body::default()
+        };
+        // The first owner is written in the case of the query; later owners as the zone stores them.
+        let mut owner = q.name.clone();
+        let mut seen: Vec<Name> = vec![q.name.clone()];
+        for _ in 0..=MAX_CNAME_HOPS {
+            match self.zones.lookup(&owner, q.qtype, Class::IN) {
+                Lookup::Answer { rrset, .. } => {
+                    body.answers.push(records(&owner, rrset));
+                    self.additional_for(rrset, &mut body);
+                    return body;
+                }
+                Lookup::Cname { rrset, .. } => {
+                    body.answers.push(records(&owner, rrset));
+                    let Some(Rdata::Cname(target)) = rrset.rdata().first() else {
+                        return body;
+                    };
+                    if seen.contains(target) || self.zones.find_zone(target).is_none() {
+                        return body;
+                    }
+                    seen.push(target.clone());
+                    owner = target.clone();
+                }
+                Lookup::NoData(zone) => {
+                    body.authority.push(vec![soa_record(zone)]);
+                    return body;
+                }
+                Lookup::NxDomain(zone) => {
+                    body.rcode = Rcode::NXDOMAIN.0;
+                    body.authority.push(vec![soa_record(zone)]);
+                    return body;
+                }
+                Lookup::OutOfZone => return body,
+            }
+        }
+        body
+    }
+
+    /// RFC 1034 4.3.2 step 6: A and AAAA of the targets of NS and MX answers, when they are loaded.
+    fn additional_for(&self, rrset: &RrSet, body: &mut Body) {
+        if !matches!(rrset.rtype(), Type::NS | Type::MX) {
+            return;
+        }
+        let mut done: Vec<&Name> = Vec::new();
+        for rd in rrset.rdata() {
+            let (Rdata::Ns(target)
+            | Rdata::Mx {
+                exchange: target, ..
+            }) = rd
+            else {
+                continue;
+            };
+            if done.contains(&target) {
+                continue;
+            }
+            done.push(target);
+            let Some(node) = self.zones.find_zone(target).and_then(|z| z.node(target)) else {
+                continue;
+            };
+            for t in [Type::A, Type::AAAA] {
+                if let Some(set) = node.rrset(t) {
+                    body.additional.push(records(target, set));
+                }
+            }
+        }
+    }
+
+    /// The effective size limit for a reply.
+    fn limit(&self, frame: &Frame, ctx: RequestContext) -> usize {
+        match ctx.transport {
+            Transport::Tcp => MAX_TCP,
+            Transport::Udp => {
+                let requested = if frame.opt {
+                    usize::from(frame.requestor_payload).max(MIN_UDP)
+                } else {
+                    MIN_UDP
+                };
+                requested.min(usize::from(self.config.udp_cap))
+            }
+        }
+    }
+
+    fn message(&self, frame: &Frame, body: &Body, tc: bool) -> Message {
+        let mut additional: Vec<Record> = body.additional.iter().flatten().cloned().collect();
+        if frame.opt {
+            additional.push(self.opt_record(body.rcode));
+        }
+        Message {
+            header: header_for(frame, body, tc),
+            questions: frame.question.iter().cloned().collect(),
+            answers: body.answers.iter().flatten().cloned().collect(),
+            authority: body.authority.iter().flatten().cloned().collect(),
+            additional,
+        }
+    }
+
+    fn opt_record(&self, rcode: u16) -> Record {
+        Edns {
+            udp_payload: self.config.udp_cap,
+            extended_rcode: u8::try_from(rcode >> 4).unwrap_or(0),
+            version: 0,
+            flags: 0,
+            options: Vec::new(),
+        }
+        .to_record()
+    }
+
+    /// Encode `body` within the size rules: whole `RRsets` only, TC when a required `RRset` was cut (RFC 2181 9), an
+    /// additional `RRset` that does not fit dropped without TC, and on UDP the amplification cap.
+    fn render(
+        &self,
+        frame: &Frame,
+        mut body: Body,
+        ctx: RequestContext,
+        req_len: usize,
+    ) -> Vec<u8> {
+        let limit = self.limit(frame, ctx);
+        let opts = EncodeOptions {
+            compress: true,
+            max_size: Some(limit),
+        };
+        let mut additional = std::mem::take(&mut body.additional);
+        let mut tc = false;
+        // Required part: answer, authority and the OPT. Shed whole RRsets from the end until it fits.
+        let mut kept = loop {
+            let enc = self.message(frame, &body, tc).encode(&opts);
+            match enc {
+                Ok(e) if e.complete => break e.bytes,
+                _ => {
+                    tc = true;
+                    if body.authority.pop().is_none() && body.answers.pop().is_none() {
+                        break Self::bare(frame, &body);
+                    }
+                }
+            }
+        };
+        // Optional part: additional RRsets, each whole or not at all, TC unaffected.
+        if !tc {
+            let mut accepted: Vec<Vec<Record>> = Vec::new();
+            for group in additional.drain(..) {
+                body.additional.clone_from(&accepted);
+                body.additional.push(group);
+                match self.message(frame, &body, false).encode(&opts) {
+                    Ok(e) if e.complete => {
+                        accepted.clone_from(&body.additional);
+                        kept = e.bytes;
+                    }
+                    _ => break,
+                }
+            }
+            body.additional = accepted;
+        }
+        if ctx.transport == Transport::Udp {
+            let minimal = self.minimal(frame, &body, false);
+            let allowed = req_len
+                .saturating_mul(self.config.amplification_multiple)
+                .saturating_add(minimal.len());
+            if kept.len() > allowed {
+                return self.minimal(frame, &body, true);
+            }
+        }
+        kept
+    }
+
+    /// The smallest legal reply: header, question and the OPT if the request had one (`size.minimal`).
+    fn minimal(&self, frame: &Frame, body: &Body, tc: bool) -> Vec<u8> {
+        let empty = Body {
+            rcode: body.rcode,
+            aa: body.aa,
+            ..Body::default()
+        };
+        match self
+            .message(frame, &empty, tc)
+            .encode(&EncodeOptions::default())
+        {
+            Ok(e) => e.bytes,
+            Err(_) => Self::bare(frame, body),
+        }
+    }
+
+    /// A bare 12-octet header: the last resort when even the minimal reply cannot be encoded.
+    fn bare(frame: &Frame, body: &Body) -> Vec<u8> {
+        let rcode = if body.rcode > 0x0f {
+            Rcode::SERVFAIL.0
+        } else {
+            body.rcode
+        };
+        let body = Body {
+            rcode,
+            aa: false,
+            ..Body::default()
+        };
+        header_for(frame, &body, false)
+            .encode(Counts {
+                qd: 0,
+                an: 0,
+                ns: 0,
+                ar: 0,
+            })
+            .to_vec()
+    }
+}
+
+fn header_for(frame: &Frame, body: &Body, tc: bool) -> Header {
+    Header {
+        id: frame.id,
+        qr: true,
+        opcode: frame.opcode,
+        aa: body.aa,
+        tc,
+        rd: frame.rd,
+        ra: false,
+        z: false,
+        ad: false,
+        cd: false,
+        rcode: Rcode(body.rcode & 0x0f),
+    }
+}
+
+/// The SOA for the authority section of a negative answer, at the smaller of its TTL and MINIMUM (RFC 2308 3, 5).
+fn soa_record(zone: &Zone) -> Record {
+    let (soa, _) = zone.soa();
+    Record {
+        name: zone.origin().clone(),
+        class: Class::IN,
+        ttl: zone.negative_ttl(),
+        rdata: Rdata::Soa(soa.clone()),
+    }
+}
+
+/// The records of `set` at `owner`, each with the set's one TTL.
+fn records(owner: &Name, set: &RrSet) -> Vec<Record> {
+    set.rdata()
+        .iter()
+        .map(|rd| Record {
+            name: owner.clone(),
+            class: Class::IN,
+            ttl: Ttl::from_wire(set.ttl().get()),
+            rdata: rd.clone(),
+        })
+        .collect()
+}
+
+fn single_rrset(node: &Node) -> Option<&RrSet> {
+    node.rrset(Type::CNAME).or_else(|| node.rrsets().next())
+}
+
+/// HINFO with CPU `RFC8482` and an empty OS (RFC 8482 4.2).
+fn hinfo_rfc8482() -> Rdata {
+    let mut data = vec![7];
+    data.extend_from_slice(b"RFC8482");
+    data.push(0);
+    Rdata::Unknown {
+        rtype: Type::HINFO,
+        data,
+    }
+}
+
+fn be16(buf: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_be_bytes([*buf.get(at)?, *buf.get(at + 1)?]))
+}
+
+/// The single question of a message that failed to decode, if QDCOUNT is 1 and the question itself parses. The
+/// result is a fresh value, not a slice of the request.
+fn peek_question(req: &[u8]) -> Option<Question> {
+    if be16(req, 4)? != 1 {
+        return None;
+    }
+    let (name, mut p) = Name::decode(req, 12, req.len()).ok()?;
+    let qtype = Type(be16(req, p)?);
+    p += 2;
+    let qclass = Class(be16(req, p)?);
+    Some(Question {
+        name,
+        qtype,
+        qclass,
+    })
+}
+
+/// Whether a message that failed to decode still shows an OPT record in its additional section, found by walking
+/// the record framing only (names, fixed fields, RDLENGTH).
+fn scan_for_opt(req: &[u8]) -> bool {
+    let (Some(qd), Some(an), Some(ns), Some(ar)) =
+        (be16(req, 4), be16(req, 6), be16(req, 8), be16(req, 10))
+    else {
+        return false;
+    };
+    let mut pos = 12usize;
+    for _ in 0..qd {
+        let Ok((_, end)) = Name::decode(req, pos, req.len()) else {
+            return false;
+        };
+        pos = end + 4;
+        if pos > req.len() {
+            return false;
+        }
+    }
+    let before_additional = usize::from(an) + usize::from(ns);
+    for i in 0..before_additional + usize::from(ar) {
+        let Ok((_, fixed)) = Name::decode(req, pos, req.len()) else {
+            return false;
+        };
+        let (Some(rtype), Some(rdlen)) = (be16(req, fixed), be16(req, fixed + 8)) else {
+            return false;
+        };
+        if i >= before_additional && Type(rtype) == Type::OPT {
+            return true;
+        }
+        pos = fixed + 10 + usize::from(rdlen);
+        if pos > req.len() {
+            return false;
+        }
+    }
+    false
+}
