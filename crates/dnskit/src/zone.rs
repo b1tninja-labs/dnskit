@@ -1,1 +1,598 @@
-//! zone: filled in by the ROADMAP milestones (see ROADMAP.md).
+//! Static zones: the model, load-time validation and the pure lookup (rows `zone.model`, `zone.validate`,
+//! `zone.ttl.rrset`, `zone.ent`, `zone.lookup`, `zone.lab-domain`).
+//!
+//! A [`Zone`] is built once with a [`ZoneBuilder`] and is immutable afterwards. Owner names are held in an ordered map
+//! keyed on the ASCII case-folded wire form (RFC 4343) beside the name in the case it was loaded with, so a lookup
+//! compares folded bytes and allocates nothing. A [`ZoneSet`] picks the loaded zone whose origin is the nearest
+//! ancestor of the query name (RFC 1034 4.3.2 step 2) and [`ZoneSet::lookup`] is a pure function from
+//! `(zones, QNAME, QTYPE, QCLASS)` to a [`Lookup`].
+//!
+//! Scope of v1: class IN only, one SOA at the apex, no delegation (an NS `RRset` below the apex is refused), and no
+//! wildcard synthesis (owner decision D10): a `*` label is an ordinary label and earns a [`ZoneWarningKind::WildcardLabel`].
+//! Zone text is not parsed here (owner decision D13: Rust API only).
+//!
+//! Lab names live under the reserved `.test` TLD (RFC 2606 2; RFC 6761 6.2). That is a convention enforced as a
+//! warning only: [`ZoneWarningKind::OriginOutsideTestTld`], silenced by [`ZoneBuilder::allow_non_test_origin`], which
+//! takes the reason so it is recorded in the code that configures the zone.
+
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::fmt;
+
+use crate::wire::{Class, MAX_NAME_LEN, Name, Rdata, Soa, Ttl, Type};
+
+/// Writes the ASCII case-folded wire form of `name` into `buf` and returns it. Folding the length octets is harmless:
+/// they are at most 63, below `A`.
+pub(crate) fn fold<'a>(name: &Name, buf: &'a mut [u8; MAX_NAME_LEN]) -> &'a [u8] {
+    let wire = name.as_wire();
+    match buf.get_mut(..wire.len()) {
+        Some(dst) => {
+            dst.copy_from_slice(wire);
+            dst.make_ascii_lowercase();
+            dst
+        }
+        None => &[],
+    }
+}
+
+/// Offsets in a folded wire name at which a label (or the root octet) starts.
+fn label_starts(wire: &[u8]) -> impl Iterator<Item = usize> + '_ {
+    let mut pos = Some(0usize);
+    core::iter::from_fn(move || {
+        let p = pos?;
+        let len = *wire.get(p)?;
+        pos = if len == 0 {
+            None
+        } else {
+            Some(p + 1 + usize::from(len))
+        };
+        Some(p)
+    })
+}
+
+/// Whether the folded name `wire` is `suffix` or lies below it, compared on label boundaries.
+fn is_at_or_below(wire: &[u8], suffix: &[u8]) -> bool {
+    label_starts(wire).any(|p| wire.get(p..) == Some(suffix))
+}
+
+/// Whether `name` is the TLD `test` or lies below it (RFC 2606 2).
+#[must_use]
+pub fn under_test_tld(name: &Name) -> bool {
+    name.labels()
+        .last()
+        .is_some_and(|l| l.eq_ignore_ascii_case(b"test"))
+}
+
+/// One `RRset`: records of one type at one owner, all with one TTL (RFC 2181 5.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RrSet {
+    rtype: Type,
+    ttl: Ttl,
+    rdata: Vec<Rdata>,
+}
+
+impl RrSet {
+    /// The record type.
+    #[must_use]
+    pub const fn rtype(&self) -> Type {
+        self.rtype
+    }
+
+    /// The one TTL every record of the set carries.
+    #[must_use]
+    pub const fn ttl(&self) -> Ttl {
+        self.ttl
+    }
+
+    /// The RDATA of each record, in load order.
+    #[must_use]
+    pub fn rdata(&self) -> &[Rdata] {
+        &self.rdata
+    }
+}
+
+/// A name that exists in the zone: it owns records, or it is an empty non-terminal (RFC 4592 2.2.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Node {
+    name: Name,
+    sets: BTreeMap<Type, RrSet>,
+}
+
+impl Node {
+    /// The owner name in the case it was loaded with.
+    #[must_use]
+    pub const fn name(&self) -> &Name {
+        &self.name
+    }
+
+    /// The `RRset` of `rtype`, if any.
+    #[must_use]
+    pub fn rrset(&self, rtype: Type) -> Option<&RrSet> {
+        self.sets.get(&rtype)
+    }
+
+    /// All `RRsets` in ascending type order. Empty for an empty non-terminal.
+    pub fn rrsets(&self) -> impl Iterator<Item = &RrSet> {
+        self.sets.values()
+    }
+}
+
+/// An immutable, validated zone.
+#[derive(Debug, Clone)]
+pub struct Zone {
+    origin: Name,
+    soa: Soa,
+    soa_ttl: Ttl,
+    nodes: BTreeMap<Vec<u8>, Node>,
+    warnings: Vec<ZoneWarning>,
+}
+
+impl Zone {
+    /// Start building a zone with the given origin.
+    #[must_use]
+    pub fn builder(origin: Name) -> ZoneBuilder {
+        ZoneBuilder::new(origin)
+    }
+
+    /// The origin, in the case it was given.
+    #[must_use]
+    pub const fn origin(&self) -> &Name {
+        &self.origin
+    }
+
+    /// The SOA RDATA and its TTL.
+    #[must_use]
+    pub const fn soa(&self) -> (&Soa, Ttl) {
+        (&self.soa, self.soa_ttl)
+    }
+
+    /// The TTL for the SOA record of a negative answer: the smaller of the SOA's own TTL and its MINIMUM field
+    /// (RFC 2308 3, 5).
+    #[must_use]
+    pub fn negative_ttl(&self) -> Ttl {
+        Ttl::from_wire(self.soa_ttl.get().min(self.soa.minimum))
+    }
+
+    /// The node for `name`, if the name exists in this zone (it owns data or has a name beneath it).
+    #[must_use]
+    pub fn node(&self, name: &Name) -> Option<&Node> {
+        let mut buf = [0u8; MAX_NAME_LEN];
+        self.nodes.get(fold(name, &mut buf))
+    }
+
+    /// Every existing name, in folded wire order.
+    pub fn nodes(&self) -> impl Iterator<Item = &Node> {
+        self.nodes.values()
+    }
+
+    /// Findings that do not stop the load.
+    #[must_use]
+    pub fn warnings(&self) -> &[ZoneWarning] {
+        &self.warnings
+    }
+}
+
+/// Why a zone failed to load. It always names the owner and the type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneError {
+    /// The owner name involved.
+    pub owner: Name,
+    /// The record type involved.
+    pub rtype: Type,
+    /// What is wrong.
+    pub kind: ZoneErrorKind,
+}
+
+/// What is wrong with a zone (`zone.validate`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZoneErrorKind {
+    /// The apex has no SOA.
+    MissingSoa,
+    /// The apex has more than one SOA.
+    MultipleSoa,
+    /// An SOA record below the apex.
+    SoaNotAtApex,
+    /// A CNAME beside another record at the same name (RFC 2181 10.1).
+    CnameWithOtherData,
+    /// More than one CNAME at one name (RFC 2181 10.1).
+    MultipleCname,
+    /// The owner is not at or below the origin.
+    OutOfZone,
+    /// An NS `RRset` below the apex: delegation is not served in v1.
+    DelegationNotSupported,
+    /// A TTL above 2147483647 (RFC 2181 8).
+    TtlOutOfRange(u32),
+    /// Two records of one `RRset` carry different TTLs (RFC 2181 5.2).
+    TtlMismatch {
+        /// The TTL the `RRset` already had.
+        existing: u32,
+        /// The conflicting TTL.
+        found: u32,
+    },
+    /// Two equal records.
+    DuplicateRecord,
+    /// A type that cannot be stored: OPT, a meta type or query-only type, or an opaque RDATA for a type the codec
+    /// structures.
+    InvalidType,
+}
+
+impl fmt::Display for ZoneError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let t = self
+            .rtype
+            .mnemonic()
+            .map_or_else(|| format!("TYPE{}", self.rtype.0), str::to_owned);
+        write!(f, "{} {t}: {:?}", self.owner, self.kind)
+    }
+}
+
+impl std::error::Error for ZoneError {}
+
+/// A finding that does not stop the load.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ZoneWarning {
+    /// The owner name concerned.
+    pub owner: Name,
+    /// What was found.
+    pub kind: ZoneWarningKind,
+}
+
+/// The warnings a load can raise.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ZoneWarningKind {
+    /// A label with an octet outside letters, digits, `-` and `_`. Legal (RFC 2181 11), so only a warning.
+    UnusualLabel,
+    /// A `*` label: wildcards are not synthesised in v1 (decision D10), the label is an ordinary one.
+    WildcardLabel,
+    /// The origin is not under `.test` and [`ZoneBuilder::allow_non_test_origin`] was not called (`zone.lab-domain`).
+    OriginOutsideTestTld,
+}
+
+/// Builds a [`Zone`]. Records are validated together in [`ZoneBuilder::build`].
+#[derive(Debug, Clone)]
+pub struct ZoneBuilder {
+    origin: Name,
+    records: Vec<(Name, u32, Rdata)>,
+    non_test_reason: Option<String>,
+}
+
+impl ZoneBuilder {
+    /// A builder for the zone at `origin`.
+    #[must_use]
+    pub const fn new(origin: Name) -> Self {
+        Self {
+            origin,
+            records: Vec::new(),
+            non_test_reason: None,
+        }
+    }
+
+    /// Add a record of class IN. The TTL is a plain number so that an out-of-range value is reported by `build`
+    /// with the owner and type attached.
+    #[must_use]
+    pub fn add(mut self, owner: Name, ttl: u32, rdata: Rdata) -> Self {
+        self.records.push((owner, ttl, rdata));
+        self
+    }
+
+    /// Declare that this zone is deliberately outside `.test`, with the reason (kept in the builder only so the
+    /// call site has to state it). Silences [`ZoneWarningKind::OriginOutsideTestTld`].
+    #[must_use]
+    pub fn allow_non_test_origin(mut self, reason: &str) -> Self {
+        self.non_test_reason = Some(reason.to_owned());
+        self
+    }
+
+    /// Validate and freeze the zone.
+    ///
+    /// # Errors
+    /// The first [`ZoneError`] found, in record order, then the whole-zone checks (apex SOA, CNAME conflicts).
+    pub fn build(self) -> Result<Zone, ZoneError> {
+        let Self {
+            origin,
+            records,
+            non_test_reason,
+        } = self;
+        let mut obuf = [0u8; MAX_NAME_LEN];
+        let origin_key = fold(&origin, &mut obuf).to_vec();
+        let mut nodes: BTreeMap<Vec<u8>, Node> = BTreeMap::new();
+        let mut owners: Vec<Name> = Vec::new();
+        for (owner, ttl, rdata) in records {
+            let rtype = rdata.rtype();
+            let err = |kind| ZoneError {
+                owner: owner.clone(),
+                rtype,
+                kind,
+            };
+            let ttl = Ttl::new(ttl).map_err(|_| err(ZoneErrorKind::TtlOutOfRange(ttl)))?;
+            if !storable(&rdata) {
+                return Err(err(ZoneErrorKind::InvalidType));
+            }
+            let mut kbuf = [0u8; MAX_NAME_LEN];
+            let key = fold(&owner, &mut kbuf).to_vec();
+            if !is_at_or_below(&key, &origin_key) {
+                return Err(err(ZoneErrorKind::OutOfZone));
+            }
+            let apex = key == origin_key;
+            if rtype == Type::SOA && !apex {
+                return Err(err(ZoneErrorKind::SoaNotAtApex));
+            }
+            if rtype == Type::NS && !apex {
+                return Err(err(ZoneErrorKind::DelegationNotSupported));
+            }
+            if !nodes.contains_key(&key) {
+                owners.push(owner.clone());
+            }
+            let node = nodes.entry(key).or_insert_with(|| Node {
+                name: owner.clone(),
+                sets: BTreeMap::new(),
+            });
+            match node.sets.entry(rtype) {
+                Entry::Vacant(v) => {
+                    v.insert(RrSet {
+                        rtype,
+                        ttl,
+                        rdata: vec![rdata],
+                    });
+                }
+                Entry::Occupied(mut o) => {
+                    let set = o.get_mut();
+                    if rtype == Type::SOA {
+                        return Err(err(ZoneErrorKind::MultipleSoa));
+                    }
+                    if set.rdata.contains(&rdata) {
+                        return Err(err(ZoneErrorKind::DuplicateRecord));
+                    }
+                    if set.ttl != ttl {
+                        return Err(err(ZoneErrorKind::TtlMismatch {
+                            existing: set.ttl.get(),
+                            found: ttl.get(),
+                        }));
+                    }
+                    if rtype == Type::CNAME {
+                        return Err(err(ZoneErrorKind::MultipleCname));
+                    }
+                    set.rdata.push(rdata);
+                }
+            }
+        }
+        let soa_rr = nodes
+            .get(&origin_key)
+            .and_then(|n| n.sets.get(&Type::SOA))
+            .and_then(|s| match s.rdata.first() {
+                Some(Rdata::Soa(soa)) => Some((soa.clone(), s.ttl)),
+                _ => None,
+            });
+        let Some((soa, soa_ttl)) = soa_rr else {
+            return Err(ZoneError {
+                owner: origin,
+                rtype: Type::SOA,
+                kind: ZoneErrorKind::MissingSoa,
+            });
+        };
+        for node in nodes.values() {
+            if node.sets.contains_key(&Type::CNAME) && node.sets.len() > 1 {
+                return Err(ZoneError {
+                    owner: node.name.clone(),
+                    rtype: Type::CNAME,
+                    kind: ZoneErrorKind::CnameWithOtherData,
+                });
+            }
+        }
+        add_empty_non_terminals(&origin, &owners, &mut nodes);
+        let warnings = collect_warnings(&origin, &owners, non_test_reason.is_some());
+        Ok(Zone {
+            origin,
+            soa,
+            soa_ttl,
+            nodes,
+            warnings,
+        })
+    }
+}
+
+/// Whether a record may be stored in a zone.
+fn storable(rdata: &Rdata) -> bool {
+    match rdata {
+        Rdata::Opt(_) => false,
+        Rdata::Unknown { rtype, .. } => {
+            // 249 is TKEY; 250 to 255 are TSIG, IXFR, AXFR, MAILB, MAILA and ANY (RFC 6895 3.1: query and meta types).
+            let meta = rtype.0 == Type::OPT.0 || (249..=255).contains(&rtype.0);
+            let structured = matches!(
+                *rtype,
+                Type::A
+                    | Type::AAAA
+                    | Type::NS
+                    | Type::CNAME
+                    | Type::PTR
+                    | Type::MX
+                    | Type::SOA
+                    | Type::TXT
+                    | Type::MD
+                    | Type::MF
+                    | Type::MB
+                    | Type::MG
+                    | Type::MR
+                    | Type::MINFO
+            );
+            !meta && !structured
+        }
+        Rdata::Names { rtype, .. } => !(249..=255).contains(&rtype.0),
+        _ => true,
+    }
+}
+
+/// Every ancestor of a loaded name, up to but excluding the origin, exists (RFC 4592 2.2.2).
+fn add_empty_non_terminals(origin: &Name, owners: &[Name], nodes: &mut BTreeMap<Vec<u8>, Node>) {
+    let depth = origin.labels().count();
+    for owner in owners {
+        let labels: Vec<&[u8]> = owner.labels().collect();
+        for skip in 1..labels.len().saturating_sub(depth) {
+            let Some(rest) = labels.get(skip..) else {
+                break;
+            };
+            let Ok(ancestor) = Name::from_labels(rest) else {
+                break;
+            };
+            let mut buf = [0u8; MAX_NAME_LEN];
+            let key = fold(&ancestor, &mut buf).to_vec();
+            nodes.entry(key).or_insert_with(|| Node {
+                name: ancestor,
+                sets: BTreeMap::new(),
+            });
+        }
+    }
+}
+
+fn collect_warnings(origin: &Name, owners: &[Name], non_test_allowed: bool) -> Vec<ZoneWarning> {
+    let mut out = Vec::new();
+    if !non_test_allowed && !under_test_tld(origin) {
+        out.push(ZoneWarning {
+            owner: origin.clone(),
+            kind: ZoneWarningKind::OriginOutsideTestTld,
+        });
+    }
+    for owner in owners {
+        let mut wildcard = false;
+        let mut unusual = false;
+        for label in owner.labels() {
+            if label == b"*" {
+                wildcard = true;
+            } else if !label
+                .iter()
+                .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+            {
+                unusual = true;
+            }
+        }
+        if wildcard {
+            out.push(ZoneWarning {
+                owner: owner.clone(),
+                kind: ZoneWarningKind::WildcardLabel,
+            });
+        }
+        if unusual {
+            out.push(ZoneWarning {
+                owner: owner.clone(),
+                kind: ZoneWarningKind::UnusualLabel,
+            });
+        }
+    }
+    out
+}
+
+/// The loaded zones, keyed on the folded origin.
+#[derive(Debug, Clone, Default)]
+pub struct ZoneSet {
+    zones: BTreeMap<Vec<u8>, Zone>,
+}
+
+/// Two zones with one origin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateOrigin(pub Name);
+
+impl fmt::Display for DuplicateOrigin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "zone {} is loaded twice", self.0)
+    }
+}
+
+impl std::error::Error for DuplicateOrigin {}
+
+/// The result of [`ZoneSet::lookup`] (`zone.lookup`). It borrows from the set and allocates nothing.
+#[derive(Debug, Clone, Copy)]
+pub enum Lookup<'a> {
+    /// No loaded zone of this class holds the name.
+    OutOfZone,
+    /// The name does not exist in `zone`.
+    NxDomain(&'a Zone),
+    /// The name exists (possibly as an empty non-terminal) but has no `RRset` of the type and no CNAME.
+    NoData(&'a Zone),
+    /// The `RRset` of the asked type.
+    Answer {
+        /// The zone that holds it.
+        zone: &'a Zone,
+        /// The `RRset`.
+        rrset: &'a RrSet,
+    },
+    /// The name holds a CNAME and the asked type is not CNAME: the caller adds it and continues at its target.
+    Cname {
+        /// The zone that holds it.
+        zone: &'a Zone,
+        /// The CNAME `RRset`.
+        rrset: &'a RrSet,
+    },
+}
+
+impl ZoneSet {
+    /// An empty set.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Add a zone.
+    ///
+    /// # Errors
+    /// [`DuplicateOrigin`] when a zone with the same origin (case-insensitively) is already loaded.
+    pub fn insert(&mut self, zone: Zone) -> Result<(), DuplicateOrigin> {
+        let mut buf = [0u8; MAX_NAME_LEN];
+        let key = fold(zone.origin(), &mut buf).to_vec();
+        match self.zones.entry(key) {
+            Entry::Occupied(_) => Err(DuplicateOrigin(zone.origin)),
+            Entry::Vacant(v) => {
+                v.insert(zone);
+                Ok(())
+            }
+        }
+    }
+
+    /// Number of zones.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.zones.len()
+    }
+
+    /// Whether no zone is loaded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.zones.is_empty()
+    }
+
+    /// The loaded zones, in folded origin order.
+    pub fn zones(&self) -> impl Iterator<Item = &Zone> {
+        self.zones.values()
+    }
+
+    /// The zone whose origin is the nearest ancestor of `name` (or the name itself).
+    #[must_use]
+    pub fn find_zone(&self, name: &Name) -> Option<&Zone> {
+        let mut buf = [0u8; MAX_NAME_LEN];
+        let folded = fold(name, &mut buf);
+        label_starts(folded).find_map(|p| self.zones.get(folded.get(p..)?))
+    }
+
+    /// RFC 1034 4.3.2 steps 2 and 3 for one name: no recursion, no CNAME following, no wildcards.
+    ///
+    /// Only class IN is loaded, so any other `qclass` is [`Lookup::OutOfZone`]. `qtype` is matched literally: the
+    /// meta types ANY and the transfer types match nothing here, and the responder handles them before it gets here.
+    #[must_use]
+    pub fn lookup(&self, qname: &Name, qtype: Type, qclass: Class) -> Lookup<'_> {
+        if qclass != Class::IN {
+            return Lookup::OutOfZone;
+        }
+        let Some(zone) = self.find_zone(qname) else {
+            return Lookup::OutOfZone;
+        };
+        let Some(node) = zone.node(qname) else {
+            return Lookup::NxDomain(zone);
+        };
+        if let Some(rrset) = node.sets.get(&qtype) {
+            return Lookup::Answer { zone, rrset };
+        }
+        match node.sets.get(&Type::CNAME) {
+            Some(rrset) => Lookup::Cname { zone, rrset },
+            None => Lookup::NoData(zone),
+        }
+    }
+}

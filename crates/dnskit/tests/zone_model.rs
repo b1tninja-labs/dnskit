@@ -1,0 +1,420 @@
+//! Rows zone.model, zone.validate, zone.ttl.rrset, zone.ent, zone.lookup, zone.lab-domain (no I/O; the zone API only).
+
+#[path = "lab/mod.rs"]
+mod common;
+
+use common::{lab_zone, n, soa};
+use dnskit::wire::{Class, Rdata, Ttl, Type};
+use dnskit::zone::{
+    Lookup, Zone, ZoneError, ZoneErrorKind, ZoneSet, ZoneWarningKind, under_test_tld,
+};
+use std::net::Ipv4Addr;
+
+fn a(o: u8) -> Rdata {
+    Rdata::A(Ipv4Addr::new(192, 0, 2, o))
+}
+
+fn base() -> dnskit::zone::ZoneBuilder {
+    Zone::builder(n("lab.test")).add(n("lab.test"), 3600, soa(300))
+}
+
+fn err(b: dnskit::zone::ZoneBuilder) -> ZoneError {
+    b.build().expect_err("zone must be refused")
+}
+
+fn set() -> ZoneSet {
+    let mut s = ZoneSet::new();
+    s.insert(lab_zone()).unwrap();
+    s
+}
+
+#[test]
+fn zone_model() {
+    // RFC 4343 4.2 / RFC 1034 4.3.2: names compare case-insensitively, the loaded case is kept.
+    let z = lab_zone();
+    let node = z.node(&n("mixedcase.LAB.test")).expect("folded lookup");
+    assert_eq!(node.name().as_wire(), n("MixedCase.lab.test").as_wire());
+    assert!(
+        node.name().exact_eq(&n("MixedCase.lab.test")),
+        "original case kept"
+    );
+    assert_eq!(z.origin().to_string(), "lab.test.");
+    let (soa, ttl) = z.soa();
+    assert_eq!((soa.minimum, ttl.get()), (300, 3600));
+    // An RRset holds its records in load order under one TTL.
+    let multi = z
+        .node(&n("multi.lab.test"))
+        .unwrap()
+        .rrset(Type::A)
+        .unwrap();
+    assert_eq!(multi.rdata(), &[a(11), a(12), a(13)]);
+    assert_eq!(multi.ttl(), Ttl::new(120).unwrap());
+    assert_eq!(multi.rtype(), Type::A);
+    // The model is immutable: the only way in is the builder, and a built Zone exposes only shared references.
+    assert!(z.node(&n("nowhere.lab.test")).is_none());
+}
+
+#[test]
+fn zone_model_nearest_zone_wins() {
+    // RFC 1034 4.3.2 step 2: the zone whose origin is the nearest ancestor of QNAME.
+    let child = Zone::builder(n("sub.lab.test"))
+        .add(n("sub.lab.test"), 60, soa(60))
+        .add(n("h.sub.lab.test"), 60, a(1))
+        .build()
+        .unwrap();
+    let mut s = set();
+    s.insert(child).unwrap();
+    assert_eq!(
+        s.find_zone(&n("h.SUB.lab.test"))
+            .unwrap()
+            .origin()
+            .to_string(),
+        "sub.lab.test."
+    );
+    assert_eq!(
+        s.find_zone(&n("a-only.lab.test"))
+            .unwrap()
+            .origin()
+            .to_string(),
+        "lab.test."
+    );
+    assert!(s.find_zone(&n("lab.example")).is_none());
+    assert!(s.find_zone(&n("test")).is_none());
+    assert!(
+        s.find_zone(&n("xlab.test")).is_none(),
+        "label boundary, not suffix bytes"
+    );
+    // The same origin twice, in another case, is refused.
+    let dup = Zone::builder(n("LAB.test"))
+        .add(n("LAB.test"), 1, soa(1))
+        .build()
+        .unwrap();
+    assert_eq!(s.insert(dup).unwrap_err().0.to_string(), "LAB.test.");
+    assert_eq!(s.len(), 2);
+}
+
+#[test]
+fn zone_validate() {
+    // Each refusal names the owner and the type (zone.validate).
+    let no_soa = err(Zone::builder(n("lab.test")).add(n("x.lab.test"), 1, a(1)));
+    assert_eq!(
+        (no_soa.owner.to_string(), no_soa.rtype, no_soa.kind),
+        ("lab.test.".into(), Type::SOA, ZoneErrorKind::MissingSoa)
+    );
+
+    let two_soa = err(base().add(n("lab.test"), 3600, soa(301)));
+    assert_eq!(
+        (two_soa.owner.to_string(), two_soa.rtype, two_soa.kind),
+        ("lab.test.".into(), Type::SOA, ZoneErrorKind::MultipleSoa)
+    );
+
+    let soa_below = err(base().add(n("x.lab.test"), 3600, soa(1)));
+    assert_eq!(
+        (soa_below.owner.to_string(), soa_below.kind),
+        ("x.lab.test.".into(), ZoneErrorKind::SoaNotAtApex)
+    );
+
+    let cname_mix = err(base()
+        .add(n("c.lab.test"), 60, Rdata::Cname(n("a.lab.test")))
+        .add(n("c.lab.test"), 60, a(1)));
+    assert_eq!(
+        (
+            cname_mix.owner.to_string(),
+            cname_mix.rtype,
+            cname_mix.kind.clone()
+        ),
+        (
+            "c.lab.test.".into(),
+            Type::CNAME,
+            ZoneErrorKind::CnameWithOtherData
+        )
+    );
+    // Order must not matter.
+    let cname_mix2 = err(base().add(n("c.lab.test"), 60, a(1)).add(
+        n("c.lab.test"),
+        60,
+        Rdata::Cname(n("a.lab.test")),
+    ));
+    assert_eq!(cname_mix2.kind, ZoneErrorKind::CnameWithOtherData);
+    // The message names owner and type.
+    assert!(cname_mix.to_string().contains("c.lab.test."));
+    assert!(cname_mix.to_string().contains("CNAME"));
+
+    let two_cname = err(base()
+        .add(n("c.lab.test"), 60, Rdata::Cname(n("a.lab.test")))
+        .add(n("c.lab.test"), 60, Rdata::Cname(n("b.lab.test"))));
+    assert_eq!(
+        (two_cname.rtype, two_cname.kind),
+        (Type::CNAME, ZoneErrorKind::MultipleCname)
+    );
+
+    let outside = err(base().add(n("x.other.test"), 60, a(1)));
+    assert_eq!(
+        (outside.owner.to_string(), outside.rtype, outside.kind),
+        ("x.other.test.".into(), Type::A, ZoneErrorKind::OutOfZone)
+    );
+    // A name that merely ends in the same octets as the origin is outside it.
+    assert_eq!(
+        err(base().add(n("xlab.test"), 60, a(1))).kind,
+        ZoneErrorKind::OutOfZone
+    );
+
+    // A single label whose octets spell the origin's wire form ends with the same bytes but is not below it.
+    let sneaky = dnskit::wire::Name::from_labels([&b"labtest"[..]]).unwrap();
+    assert_eq!(
+        err(base().add(sneaky.clone(), 60, a(1))).kind,
+        ZoneErrorKind::OutOfZone
+    );
+    let mut s = set();
+    assert!(s.find_zone(&sneaky).is_none());
+    s.insert(
+        Zone::builder(n("other.test"))
+            .add(n("other.test"), 1, soa(1))
+            .build()
+            .unwrap(),
+    )
+    .unwrap();
+
+    let deleg = err(base().add(n("child.lab.test"), 60, Rdata::Ns(n("ns.child.lab.test"))));
+    assert_eq!(
+        (deleg.owner.to_string(), deleg.rtype, deleg.kind),
+        (
+            "child.lab.test.".into(),
+            Type::NS,
+            ZoneErrorKind::DelegationNotSupported
+        )
+    );
+
+    let dup = err(base()
+        .add(n("h.lab.test"), 60, a(1))
+        .add(n("H.lab.test"), 60, a(1)));
+    assert_eq!(
+        (dup.rtype, dup.kind),
+        (Type::A, ZoneErrorKind::DuplicateRecord)
+    );
+
+    // RFC 2181 8: a TTL with the top bit set is refused, 2147483647 is the last good value.
+    let big = err(base().add(n("h.lab.test"), 0x8000_0000, a(1)));
+    assert_eq!(big.kind, ZoneErrorKind::TtlOutOfRange(0x8000_0000));
+    assert!(
+        base()
+            .add(n("h.lab.test"), 0x7fff_ffff, a(1))
+            .build()
+            .is_ok()
+    );
+}
+
+#[test]
+fn zone_validate_unstorable_types() {
+    // OPT and meta types cannot be stored.
+    let opt = err(base().add(n("h.lab.test"), 1, Rdata::Opt(vec![])));
+    assert_eq!(
+        (opt.rtype, opt.kind),
+        (Type::OPT, ZoneErrorKind::InvalidType)
+    );
+    let axfr = err(base().add(
+        n("h.lab.test"),
+        1,
+        Rdata::Unknown {
+            rtype: Type::AXFR,
+            data: vec![],
+        },
+    ));
+    assert_eq!(axfr.kind, ZoneErrorKind::InvalidType);
+    // An opaque payload for a type the codec structures would bypass the checks above.
+    let sneaky = err(base().add(
+        n("h.lab.test"),
+        1,
+        Rdata::Unknown {
+            rtype: Type::SOA,
+            data: vec![0],
+        },
+    ));
+    assert_eq!(sneaky.kind, ZoneErrorKind::InvalidType);
+}
+
+#[test]
+fn zone_validate_warnings_are_not_errors() {
+    // RFC 2181 11: unusual labels are legal, so they warn and the zone loads.
+    let z = base()
+        .add(n("*.lab.test"), 60, a(1))
+        .add(
+            dnskit::wire::Name::from_labels([&b"sp ace"[..], b"lab", b"test"]).unwrap(),
+            60,
+            a(2),
+        )
+        .add(n("_dmarc.lab.test"), 60, a(3))
+        .build()
+        .unwrap();
+    let kinds: Vec<_> = z
+        .warnings()
+        .iter()
+        .map(|w| (w.owner.to_string(), w.kind.clone()))
+        .collect();
+    assert!(kinds.contains(&("*.lab.test.".into(), ZoneWarningKind::WildcardLabel)));
+    assert!(kinds.contains(&("sp\\032ace.lab.test.".into(), ZoneWarningKind::UnusualLabel)));
+    assert_eq!(
+        kinds.len(),
+        2,
+        "underscore and hyphen are ordinary: {kinds:?}"
+    );
+    // D10: the wildcard is an ordinary label, nothing is synthesised.
+    let s = {
+        let mut s = ZoneSet::new();
+        s.insert(z).unwrap();
+        s
+    };
+    assert!(matches!(
+        s.lookup(&n("other.lab.test"), Type::A, Class::IN),
+        Lookup::NxDomain(_)
+    ));
+}
+
+#[test]
+fn zone_ttl_rrset() {
+    // RFC 2181 5.2: differing TTLs inside one RRset are refused, never minimised.
+    let e = err(base()
+        .add(n("h.lab.test"), 60, a(1))
+        .add(n("h.lab.test"), 61, a(2)));
+    assert_eq!(
+        (e.owner.to_string(), e.rtype, e.kind),
+        (
+            "h.lab.test.".into(),
+            Type::A,
+            ZoneErrorKind::TtlMismatch {
+                existing: 60,
+                found: 61
+            }
+        )
+    );
+    // Different types at one name may differ.
+    assert!(
+        base()
+            .add(n("h.lab.test"), 60, a(1))
+            .add(n("h.lab.test"), 61, Rdata::Txt(vec![b"x".to_vec()]))
+            .build()
+            .is_ok()
+    );
+}
+
+#[test]
+fn zone_ent() {
+    // RFC 4592 2.2.2: a.b.c.lab.test is loaded, so b.c.lab.test and c.lab.test exist without owning data.
+    let s = set();
+    let z = s.find_zone(&n("c.lab.test")).unwrap();
+    for ent in ["c.lab.test", "b.c.lab.test", "a.b.c.lab.test"] {
+        let node = z
+            .node(&n(ent))
+            .unwrap_or_else(|| panic!("{ent} must exist"));
+        assert_eq!(node.rrsets().count(), 0, "{ent} is empty");
+        assert!(matches!(
+            s.lookup(&n(ent), Type::A, Class::IN),
+            Lookup::NoData(_)
+        ));
+    }
+    // A name beside them that is not an ancestor still does not exist; nor does one below a leaf.
+    assert!(matches!(
+        s.lookup(&n("d.c.lab.test"), Type::A, Class::IN),
+        Lookup::NxDomain(_)
+    ));
+    assert!(matches!(
+        s.lookup(&n("x.leaf.a.b.c.lab.test"), Type::A, Class::IN),
+        Lookup::NxDomain(_)
+    ));
+    // The origin is never an empty non-terminal: it holds the SOA.
+    assert!(z.node(&n("lab.test")).unwrap().rrset(Type::SOA).is_some());
+}
+
+#[test]
+fn zone_lookup() {
+    let s = set();
+    let q = |name: &str, t: Type| s.lookup(&n(name), t, Class::IN);
+    assert!(matches!(
+        q("A-ONLY.lab.test", Type::A),
+        Lookup::Answer { rrset, .. } if rrset.rdata() == [a(10)]
+    ));
+    assert!(matches!(
+        q("a-only.lab.test", Type::AAAA),
+        Lookup::NoData(_)
+    ));
+    assert!(
+        matches!(q("nope.lab.test", Type::A), Lookup::NxDomain(z) if z.origin().to_string() == "lab.test.")
+    );
+    assert!(matches!(
+        q("a-only.example.test", Type::A),
+        Lookup::OutOfZone
+    ));
+    assert!(matches!(q("alias.lab.test", Type::A), Lookup::Cname { .. }));
+    // Asking for the CNAME itself is an answer, not a redirect.
+    assert!(matches!(
+        q("alias.lab.test", Type::CNAME),
+        Lookup::Answer { .. }
+    ));
+    // The apex answers SOA and NS.
+    assert!(matches!(q("lab.test", Type::SOA), Lookup::Answer { .. }));
+    assert!(matches!(q("LAB.TEST", Type::NS), Lookup::Answer { .. }));
+    // Only class IN is loaded.
+    assert!(matches!(
+        s.lookup(&n("a-only.lab.test"), Type::A, Class::CH),
+        Lookup::OutOfZone
+    ));
+    // Pure: the same inputs give the same variant twice.
+    assert!(matches!(q("nope.lab.test", Type::A), Lookup::NxDomain(_)));
+}
+
+#[test]
+fn zone_negative_ttl_is_the_smaller_of_soa_ttl_and_minimum() {
+    let low_ttl = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 60, soa(900))
+        .build()
+        .unwrap();
+    assert_eq!(low_ttl.negative_ttl().get(), 60);
+    let low_min = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 3600, soa(300))
+        .build()
+        .unwrap();
+    assert_eq!(low_min.negative_ttl().get(), 300);
+    // A MINIMUM with the top bit set cannot push the emitted TTL out of range.
+    let huge = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 3600, soa(u32::MAX))
+        .build()
+        .unwrap();
+    assert_eq!(huge.negative_ttl().get(), 3600);
+}
+
+#[test]
+fn zone_lab_domain() {
+    // RFC 2606 2 / RFC 6761 6.2: the lab zones used here live under .test and raise no warning.
+    assert!(under_test_tld(&n("lab.test")));
+    assert!(under_test_tld(&n("A.B.TEST")));
+    assert!(under_test_tld(&n("test")));
+    assert!(!under_test_tld(&n("lab.example")));
+    assert!(!under_test_tld(&n("test.example")));
+    assert!(!under_test_tld(&n("contest")));
+    assert!(!under_test_tld(&dnskit::wire::Name::root()));
+    let z = lab_zone();
+    assert!(z.warnings().is_empty(), "{:?}", z.warnings());
+    for node in z.nodes() {
+        assert!(
+            under_test_tld(node.name()),
+            "{} is not under .test",
+            node.name()
+        );
+    }
+    // Outside .test is a warning, not an error, and an explicit reason silences it.
+    let real = Zone::builder(n("lab.example"))
+        .add(n("lab.example"), 60, soa(60))
+        .build()
+        .unwrap();
+    assert_eq!(real.warnings().len(), 1);
+    assert_eq!(
+        real.warnings()[0].kind,
+        ZoneWarningKind::OriginOutsideTestTld
+    );
+    let ok = Zone::builder(n("lab.example"))
+        .add(n("lab.example"), 60, soa(60))
+        .allow_non_test_origin("the lab owns this name")
+        .build()
+        .unwrap();
+    assert_eq!(ok.warnings().len(), 0);
+}
