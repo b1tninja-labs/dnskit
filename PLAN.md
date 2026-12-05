@@ -1,0 +1,162 @@
+# dnskit plan
+
+Written 2026-12-05. `dnskit` is a minimal, sans-I/O DNS toolkit in Rust: a wire codec for DNS messages with name
+compression, a client-side query builder and response parser, and a **static-zone authoritative responder** that turns
+the bytes of one query into the bytes of one answer, under UDP and TCP semantics, without owning a socket. It exists so
+that a lab network-boot server (`D:\code\pxekit`, the `pxeserve` binary) can serve name-based UEFI HTTP Boot URIs.
+`pxekit` v1 deliberately has no DNS and uses IP literals (its `PLAN.md`, "What is deliberately not built"); this project
+is what would let that change, and nothing in `pxekit` changes until the owner decides it (decision D8).
+`ROADMAP.md` holds the rows, `docs/sources.md` the sources, `docs/rfc-map.md` the RFC spine with status checked through
+the `rfc_*` tools, `docs/plan.md` the portfolio position.
+
+This is a planning document. **No code exists yet** beyond the scaffold; every row in `ROADMAP.md` is `[open]`.
+
+## Why a lab needs DNS at all
+
+What UEFI 2.11 says about where DNS enters HTTP Boot (from `pxekit/docs/research/uefi-network-boot-notes.md`, a raw read
+of chapters 24 and 29; paraphrase only):
+
+- The boot URI arrives in the DHCP `file` field or option 67. If it is written with an IP address the client needs no
+  name resolution. If it carries a registered name (`http://reg-name:port/boot/image`) the client needs a name server and
+  performs a DNS exchange; several addresses may come back and the driver chooses (UEFI 24.7.8, 24.7.8.2).
+- The name server comes from DHCP. The offer-selection rules prefer an offer whose URI uses an IP address over one whose
+  URI uses a domain name, and a name-based URI needs an offer that also supplies a name server (UEFI 24.7.5 to 24.7.8).
+  So **a name-based boot URI works only if the lab DHCP side also hands out a DNS server** (DHCP option 6, RFC 2132 3.8,
+  which is `dhcp4.options.core` and `httpboot.options` in `pxekit`'s matrix).
+- A DNS node is added to the boot option's device path only when name servers are known (UEFI 24.7.3.1).
+
+Consequence for scope: dnskit must answer exactly what a firmware stub resolver asks for a handful of lab names, and must
+fail closed on everything else. What the Hyper-V Generation 2 firmware actually sends (A only, or A and AAAA; EDNS or
+not; UDP only or TCP fallback; 0x20 case randomisation or not) is **not specified** in what has been read and needs a
+capture (`ROADMAP.md` rows `src.uefi-dns`, `src.capture`, owner decision D6). The design below does not depend on the
+answer: it handles all of those cases.
+
+## Scope
+
+- **Wire codec** (`dnskit::wire`): the 12-octet header, question, resource record, the name encoding with **name
+  compression on read and on write**, RDATA for the types a lab zone uses (A, AAAA, NS, CNAME, SOA, PTR, MX, TXT) and
+  opaque RDATA for every other type (RFC 3597). EDNS(0) OPT pseudo-record (RFC 6891): UDP payload size, extended RCODE,
+  version, DO flag, option list kept as raw option-code/data pairs and otherwise ignored.
+- **Message layer** (`dnskit::message`): query and response as typed values with checked invariants; a query builder and a
+  response parser that a test (or `pxeserve`'s self-check) can use as a client. This is a **stub-client codec, not a
+  resolver**: it builds a query and matches a response to it (ID, QNAME, QCLASS, QTYPE); it never chooses servers, retries
+  or caches.
+- **Static zone** (`dnskit::zone`): an in-memory set of zones built from a Rust API (and, optionally and later, a small
+  subset of the RFC 1035 master-file format), validated at load: one SOA at the apex, no CNAME beside other data, one TTL
+  per RRset, no data outside the zone, no delegation (zone cuts are rejected in v1), empty non-terminals understood.
+- **Responder** (`dnskit::server`): a pure function from `(transport facts, request bytes)` to a decision, `Reply(bytes)`
+  or `Drop(reason)`, implementing the authoritative side of RFC 1034 4.3.2 for the loaded zones: positive answers, CNAME
+  chains inside the zone, NXDOMAIN and NODATA with the SOA in the authority section, REFUSED for names outside every
+  loaded zone, NOTIMP for opcodes and QTYPEs it does not serve, FORMERR for malformed requests, UDP size limits with the
+  TC bit, EDNS(0) negotiation.
+- **TCP framing** (`dnskit::stream`): a bounded incremental reassembler for the two-octet length prefix and the matching
+  writer, so a caller's byte stream becomes whole messages without the codec seeing a socket. Connection policy (idle
+  timeout, connection cap) is data the caller's transport enforces; the core reports what it needs (`srv.limits`-style
+  caps in `pxeserve`).
+- **Simulated client harness** (test support): drives the responder with the client codec over a fake UDP and a fake TCP
+  stream, so a UEFI-shaped exchange runs end to end in CI without a network.
+
+## Boundaries
+
+- Sans-I/O: bytes in, bytes and decisions out. No sockets, files, clocks or randomness in the library. That includes the
+  default hasher of `std::collections::HashMap`, which draws randomness, so zone and compression tables use ordered maps
+  (`hostile.noio`). Query IDs are supplied by the caller. Time (TTL expiry, idle timers, rate windows) is the caller's.
+- `pxeserve` (in `pxekit`) owns the sockets, UDP and TCP port 53 binding (RFC 1035 4.2), the per-peer rate limiting, the
+  connection cap and the log. dnskit never binds, never sleeps, never reads the file system.
+- dnskit has **no binary in v1** (owner decision D2). The workspace consumer is `pxeserve`; a standalone `dnsserve`
+  would be a second socket layer to maintain for a lab that already has one.
+- The responder is authoritative-only. RA is always clear; a query with RD set is answered or refused from local data and
+  never recursed (RFC 1035 4.1.1: recursive query support is optional).
+
+## What is deliberately not built, and what would justify it
+
+| Not built | Why not | Would be justified by |
+|---|---|---|
+| **Recursion, forwarding, caching** (RFC 1034 4.3.2 step 5, RFC 2308 caching, RFC 8767 serve-stale) | A recursive resolver is the largest part of a DNS implementation and an open resolver is the classic amplification platform; the lab's names are all local | The owner wanting lab guests to resolve *external* names through the lab server. That is a forwarder, not a codec feature, and needs its own plan (decision D3) |
+| **DNSSEC** (RFC 4035 family) | No signing, no validation; every zone is unsigned. A query with DO=1 is answered as an unsigned zone would be (the DO flag itself is parsed, RFC 6891 6.1.4) | A firmware that insists on validated answers: nothing read says UEFI HTTP Boot does |
+| **Zone transfer and zone maintenance**: AXFR (RFC 5936), IXFR (RFC 1995), NOTIFY (RFC 1996), UPDATE (RFC 2136) | A static zone has one copy. AXFR is answered REFUSED (RFC 1035 4.1.1 names zone transfer as a policy refusal); NOTIFY, UPDATE and IQUERY opcodes get NOTIMP | A second authoritative server. Not in a lab |
+| **DoT, DoH, DSO** (RFC 7858, RFC 8484, RFC 8490) | They need TLS or HTTP with TLS, which `pxekit` refuses on principle (`http.tls.refused`); firmware boot-time resolvers have no certificate store to anchor them. RFC 8490 DSO needs persistent stateful sessions this server does not keep | Never for the boot path. A *different* consumer (a dev machine using the lab server) could justify it, and would also justify TLS in `pxekit` first |
+| **DNS Cookies** (RFC 7873, updated by RFC 9018) | Cookie support protects a server exposed to spoofed sources; the lab server is on a lab segment. The amplification stance below (small replies, TC to TCP) is cheaper | The server being reachable from an untrusted network (decision D4). The OPT parser keeps unknown options raw so cookies could be added without a wire change |
+| **Dynamic, signed or generated answers** (views, geo, round robin, SRV synthesis, wildcard expansion beyond RFC 4592 rules) | A static map is auditable | Per-guest answers (for example name resolves to the host the guest was told about) can be done by building a zone per boot profile in the caller |
+| **Delegation and referrals** (RFC 1034 4.3.2 step 3b, RFC 9471 glue and TC) | One flat lab domain needs no zone cut. Loading a zone with a non-apex NS is an error | A lab with a delegated subdomain. If built, RFC 9471 (glue that does not fit sets TC) comes with it |
+| **mDNS, LLMNR, DNS-SD** | Different protocols with different ports and framing; no UEFI HTTP Boot text read mentions them | An owner request |
+| **IDN, punycode, name policy** | RFC 2181 11: the DNS itself restricts only label and name length; any binary label is legal. The codec keeps arbitrary label bytes; the zone loader may warn, and refuses nothing by default | None needed |
+
+## Hostile-input stance
+
+The responder is reachable by every guest on the lab segment, and UDP source addresses can be forged. Every parser takes
+bytes from the network and must return an error or a shorter reading, never panic, never size an allocation from an
+unchecked field, never loop on a field it has not bounded, and never reply with more than a bounded multiple of the
+request.
+
+**Compression loops and bad pointers.** RFC 1035 4.1.4 defines a pointer as the two-bit `11` prefix and a 14-bit offset
+from the start of the message "to a prior occurance of the same name", with `10` and `01` reserved; RFC 6891 5 deprecates
+the binary-label extension that used `01` (`MUST NOT generate or pass`). RFC 9267 2 (Informational) documents how
+parsers that follow pointers blindly are exploited: an offset outside the message, a pointer to itself, two names
+pointing at each other, unbounded jump chains overrunning a 255-octet buffer. The decoder therefore:
+
+1. rejects label types `10` and `01`;
+2. accepts a pointer only if its target offset is **strictly less than the offset of the pointer itself** and not inside
+   the 12-octet header, which makes every chain strictly decreasing, so a loop is impossible by construction rather
+   than by counting; a hard jump cap is kept as a second line of defence and as an explicit test;
+3. counts the *expanded* length of the name as it goes and stops at 255 octets (RFC 1035 2.3.4; RFC 2181 11), and checks
+   each label length against 63;
+4. never reads past the end of the datagram, and measures RDLENGTH against the compressed length (RFC 1035 4.1.4,
+   paragraph on length fields).
+
+The "strictly earlier" rule is a design decision from the RFC 1035 phrase "prior occurrence"; RFC 1035 does not state a
+loop rule, which is exactly what RFC 9267 says. It is pinned by tests (`hostile.loops`).
+
+**Oversize.** Header counts are checked against the bytes that remain before anything is allocated: a question needs at
+least five octets and a resource record at least eleven (name of one octet, TYPE, CLASS, TTL, RDLENGTH; RFC 1035 4.1.2,
+4.1.3), so a count that cannot fit is a FORMERR, not a `Vec::with_capacity(65535)`. A TCP length prefix is bounded by the
+configured maximum message size before any buffer grows, and the reassembler holds at most one partial message
+(RFC 7766 8: a server must not close merely because the first read is partial, so the reassembler has to be incremental).
+QDCOUNT above one on a standard query is FORMERR (RFC 9619 4).
+
+**Amplification and reflection.**
+
+- UDP replies are capped at the smaller of the requestor's advertised EDNS payload (values below 512 are treated as 512,
+  RFC 6891 6.2.3), the 512-octet limit when there is no OPT (RFC 1035 4.2.1), and a configured server cap whose default is
+  an owner decision (D5): RFC 9715 recommends composing UDP responses that fit the minimum of the requestor's size, the
+  interface MTU and **1400**, and cites 1232 as the DNS Flag Day 2020 figure (RFC 9715 3.1 R3, Appendix A).
+- An answer that does not fit sets TC (RFC 1035 4.2.1; the TC rules of RFC 2181 9: TC only when a required RRset did not
+  fit, never because additional data did not). A truncated or minimal reply is the header, the question and, if the
+  request had an OPT, an OPT (RFC 6891 7).
+- QTYPE ANY gets one small RRset or a synthesised HINFO, not the whole node (RFC 8482 4, optional behaviour,
+  `resp.any`). RFC 8482 7: the TC bit should not be set for that reduction.
+- A message with QR=1 is never answered (no reply to a reply, so two servers cannot ping-pong), a message too short to
+  have an ID is dropped silently, and the caller is told the peer class (unicast or not) so no reply goes to a broadcast
+  or multicast source (`hostile.reflect`). A response is also never larger than a stated multiple of the request on UDP
+  without TC being set, a design cap (`hostile.amplify`, D4) not taken from an RFC. Per-source rate limiting is the
+  caller's (`srv.limits` in `pxeserve`) because it needs a clock.
+- TCP is the escape hatch RFC 7766 requires (an authoritative server MUST support TCP; responses go back on the transport
+  and connection the query arrived on, RFC 7766 5), and the cost is bounded by the caller's connection cap and idle
+  timer (RFC 7766 6.2.2, 6.2.3: reset the idle timer on a full message, not on any segment).
+
+## Layering
+
+| Module | Holds | Depends on |
+|---|---|---|
+| `wire` | header, name (with compression), question, RR, RDATA, OPT | nothing |
+| `message` | typed query and response, builder, response matcher | `wire` |
+| `zone` | zone model, validation, lookup (exact, CNAME, wildcard, empty non-terminal) | `wire` |
+| `server` | the responder: policy, size limits, TC, EDNS negotiation | `message`, `zone` |
+| `stream` | TCP length-prefix reassembler and writer | `wire` |
+
+One crate, `dnskit`, with these modules (owner decision D1). The names are the project's own and not yet checked against
+crates.io; `publish = false` stays until they are.
+
+## Name
+
+`dnskit` is not yet checked for crates.io (the README says so). It is not registered in `D:\code\PORTFOLIO.md`; see
+`docs/plan.md`.
+
+## Ladder
+
+M0 read the sources, say plainly which are not read, write `docs/sources.md`, `docs/rfc-map.md`, `ROADMAP.md` (this
+pass). M1 the wire codec: header, names with compression, question, RR, known and unknown RDATA, TCP framing, the hostile
+baseline. M2 EDNS(0) and size handling. M3 zones and the responder, including NXDOMAIN versus NODATA and empty
+non-terminals. M4 the client codec and the simulated harness; optional master-file subset. M5 integration with `pxeserve`
+and captured firmware exchanges. The order inside a milestone follows the sources: rows that wait for IANA registry
+reads or for captures come last.

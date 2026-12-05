@@ -1,0 +1,89 @@
+# Where every RFC claim in this repository comes from
+
+Every row was read through the `primarysource` `rfc_*` tools (`rfc_info`, `rfc_outline`, `rfc_read`, `rfc_grep`,
+`rfc_errata`) on 2026-12-05. No number, section or status here is from memory. Specifications outside the RFC series are
+in [sources.md](sources.md). "Read" in the last column names the sections whose text was read; "status only" means
+`rfc_info` was read (status, obsoletes and updates graph, abstract, errata count) and the body was not. "Errata" counts
+are as the tool reported them; the verified ones that touch a row are listed in "Errata that matter".
+
+## The spine
+
+| Document | Title | Status | Published | Errata (at reading) | Used for |
+|---|---|---|---|---|---|
+| RFC 1034 (STD 13) | Domain names - concepts and facilities | Internet Standard, current; updated by RFC 1101, 1183, 1348, 1876, 1982, 2181, 2308, 2535, 4033, 4034, 4035, 4343, 4592, 5936, 8020, 8482, 8767, 9471 | 1987-11 | 10 verified | the server algorithm (4.3.2) for `zone.lookup`, `resp.cname`, `resp.additional`; read 4.3.2 only, 4.3.3 wildcards not read |
+| RFC 1035 (STD 13) | Domain names - implementation and specification | Internet Standard, current; obsoletes RFC 882, 883, 973; updated by RFC 1101, 1183, 1348, 1876, 1982, 1995, 1996, 2065, 2136, 2137, 2181, 2308, 2535, 2673, 2845, 3425, 3658, 4033, 4034, 4035, 4343, 5936, 5966, 6604, 7766, 8482, 8490, 8767, 9619 | 1987-11 | 12 verified | header, question, RR, compression, UDP and TCP transport, size limits, RDATA layouts: 2.3.4, 3.2.2, 3.3.13, 3.3.14, 3.4.1, 4.1.1 to 4.1.4, 4.2, 4.2.1, 4.2.2 read |
+| RFC 2181 | Clarifications to the DNS Specification | Proposed Standard, current; updates RFC 1034, 1035, 1123; updated by RFC 2535, 4033, 4034, 4035, 4343, 5452, 8767 | 1997-07 | 0 verified (1 on file) | UDP source address (4.1), TTLs of an RRset (5.2), TC bit (9), CNAME exclusivity (10.1), name syntax (11); 8 (TTL) not read |
+| RFC 2308 | Negative Caching of DNS Queries | Proposed Standard, current; updates RFC 1034, 1035; updated by RFC 4033, 4034, 4035, 6604, 8020, 8499, 9499, 9520 | 1998-03 | 3 verified, all editorial | what a name error and a no-data response look like (2.1, 2.1.1, 2.2); the tool shows the body unnumbered (anchors by printed heading); the SOA MINIMUM use in negative answers is **not read** |
+| RFC 4343 | DNS Case Insensitivity Clarification | Proposed Standard, current; updates RFC 1034, 1035, 2181; updated by RFC 5890 | 2006-01 | 1 verified, editorial | ASCII case folding for lookup (3), case preserved on output (4) |
+| RFC 4592 | The Role of Wildcards in the DNS | Proposed Standard, current; updates RFC 1034, RFC 2672 | 2006-07 | 0 verified (2 on file) | existence rules and empty non-terminals (2.2, 2.2.1, 2.2.2); 2.3, 3, 4 not read |
+| RFC 3596 (STD 88) | DNS Extensions to Support IP Version 6 | Internet Standard (published as Draft Standard), current; obsoletes RFC 1886, 3152 | 2003-10 | none | AAAA is type 28, 128-bit network order (2.1, 2.2) |
+| RFC 3597 | Handling of Unknown DNS RR Types | Proposed Standard, current; updated by RFC 4033, 4034, 4035, 5395, 6195, 6895 | 2003-09 | 1 verified, technical (section 7, DNSSEC canonical form) | opaque RDATA, no compression outside RFC 1035 types, no additional processing for unknown types (3, 4, 6, 8) |
+| RFC 6891 (STD 75) | Extension Mechanisms for DNS (EDNS(0)) | Internet Standard, current; obsoletes RFC 2671, 2673 | 2013-04 | 1 verified, editorial | OPT record, flags, version, payload size, behaviour, transport (5, 6.1.1 to 6.1.4, 6.2.1 to 6.2.6, 7) |
+| RFC 7766 | DNS Transport over TCP - Implementation Requirements | Proposed Standard, current; obsoletes RFC 5966; updates RFC 1035, 1123; updated by RFC 8490, 9103 | 2016-03 | none | TCP required of authoritative servers, same-transport reply, connection handling, length field, pipelining (5, 6.2.1 to 6.2.4, 7, 8) |
+| RFC 8482 | Minimal-Sized Responses to QTYPE=ANY | Proposed Standard, current; updates RFC 1034, 1035 | 2019-01 | none | ANY handling (4.1, 4.2, 4.4, 7); the behaviour is optional (7) |
+| RFC 9619 | In the DNS, QDCOUNT Is (Usually) One | Proposed Standard, current; updates RFC 1035 | 2024-07 | 1 verified, technical (a parameter name in section 1) | QDCOUNT above one is FORMERR (4) |
+| RFC 9715 | IP Fragmentation Avoidance in DNS over UDP | **Informational**, current | 2025-01 | none | UDP payload recommendations: R1 to R7 and Appendix A (1232, 1400 figures) |
+| RFC 9267 | Common Implementation Anti-Patterns Related to DNS RR Processing | **Informational** (independent stream), current | 2022-07 | none | how blind compression-pointer following is exploited (2); the rule "strictly earlier" is dnskit's design, not an RFC requirement |
+| RFC 2132 | DHCP Options and BOOTP Vendor Extensions | Draft Standard, current | 1997-03 | 2 verified | option 6, the DNS server list (3.8), for `int.dhcp-option6`; the same document as in `pxekit/docs/rfc-map.md` |
+| RFC 5452 | Measures for Making DNS More Resilient against Forged Answers | Proposed Standard, current; updates RFC 2181 | 2009-01 | none | status only; matching a response to its query (`client.match`) |
+| RFC 8020 | NXDOMAIN: There Really Is Nothing Underneath | Proposed Standard, current; updates RFC 1034, 2308 | 2016-11 | 0 verified (1 on file) | status and abstract only; names under an NXDOMAIN name are also NXDOMAIN |
+| RFC 9499 (BCP 219) | DNS Terminology | Best Current Practice, current; obsoletes RFC 8499; updates RFC 2308 | 2024-03 | 0 verified (1 on file) | status only; the vocabulary |
+
+## Documents checked for status and **not built** (see `PLAN.md`)
+
+| Document | Title | Status | Why listed |
+|---|---|---|---|
+| RFC 4035 | Protocol Modifications for DNSSEC | Proposed Standard, current; obsoletes RFC 2535 and others; updated by RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824 | DNSSEC is not built; DO is parsed only. RFC 9715 Appendix A quotes it for the 1220-octet minimum |
+| RFC 5936 | DNS Zone Transfer Protocol (AXFR) | Proposed Standard, current; updates RFC 1034, 1035; updated by RFC 9103 | AXFR is REFUSED |
+| RFC 1996 | DNS NOTIFY | Proposed Standard, current; updates RFC 1035 | NOTIFY opcode is NOTIMP |
+| RFC 2136 | DNS UPDATE | Proposed Standard, current; updates RFC 1035; updated by RFC 3007, 4033 to 4035 | UPDATE opcode is NOTIMP |
+| RFC 7858 | DNS over TLS | Proposed Standard, current; updated by RFC 8310 | not built |
+| RFC 8484 | DNS Queries over HTTPS | Proposed Standard, current | not built |
+| RFC 8490 | DNS Stateful Operations | Proposed Standard, current; updates RFC 1035, 7766 | not built; defines a new opcode |
+| RFC 7873 | DNS Cookies | Proposed Standard, current; updated by RFC 9018 | not built (decision D4); its section 5.2 was read to see what a server owes a cookie-bearing client |
+| RFC 9018 | Interoperable DNS Server Cookies | Proposed Standard, current; updates RFC 7873 | not built |
+| RFC 9471 | DNS Glue Requirements in Referral Responses | Proposed Standard, current; updates RFC 1034 | no delegations in v1 |
+| RFC 8767 | Serving Stale Data | Proposed Standard, current; updates RFC 1034, 1035, 2181 | no caching; its abstract matters for the TTL high-bit question (D9) |
+| RFC 8906 | A Common Operational Problem in DNS Servers: Failure to Communicate | Best Current Practice (BCP 231), current | referenced by RFC 9619 4; **not read**; worth reading before `resp.*` closes (what an authoritative server must answer for odd queries) |
+| RFC 1123 (STD 3) | Requirements for Internet Hosts | Internet Standard, current; updated by RFC 2181, 7766 and others | status only; RFC 7766 5 updates its 6.1.3.2 |
+
+## Obsolete: do not cite
+
+| Document | Status | Replaced by |
+|---|---|---|
+| RFC 2671 (EDNS0) | obsolete | RFC 6891 (per its `obsoletes` list) |
+| RFC 2673 (binary labels) | obsolete | RFC 6891 obsoletes it and deprecates binary labels |
+| RFC 5966 (DNS over TCP) | obsolete | RFC 7766 |
+| RFC 8499 (DNS terminology) | obsolete | RFC 9499 |
+| RFC 1886, RFC 3152 (IPv6 DNS) | obsolete | RFC 3596 |
+| RFC 882, 883, 973 | obsolete | RFC 1034, 1035 |
+| RFC 2535 (DNSSEC) | obsolete | RFC 4035 and siblings |
+
+## Errata that matter
+
+| Document | Erratum | Section | Effect on this repository |
+|---|---|---|---|
+| RFC 1035 | 2130, verified, technical | 3.2.1 | 3.2.1 says the TTL is a signed 32-bit integer, 4.1.3 says unsigned, and 2.3.4 says "positive values of signed 32 bit number"; the erratum chooses unsigned. `dns.ttl` carries unsigned on the wire and caps the loader (decision D9) |
+| RFC 1035 | 562, verified, technical | 6.4.2 | the IQUERY example has the wrong header; irrelevant to a server that answers IQUERY with NOTIMP |
+| RFC 1035 | 6601, verified, technical | 7.1 | the absolute-time wording applies to caches, not zones; no row (no caching) |
+| RFC 1035 | 563, 5728, 6264, 6463, 6464, 6465, 6466, 7424, 7587, verified, editorial | various | spelling and grammar; `4.1.4` "occurance" and 4.1.1 "copied the corresponding reply" are among them |
+| RFC 1034 | 4740, verified, technical | 4.3.2 | step 6 says "additional section of the query"; it is the response (`resp.additional`) |
+| RFC 1034 | 564, verified, technical | 3.3 | spelling inside a mail-mapping sentence; no effect |
+| RFC 3597 | 1063, verified, technical | 7 | a list of types in the DNSSEC canonical-form note omits RRSIG and NSEC compared with RFC 4034; no row (no DNSSEC) |
+| RFC 9619 | 8426, verified, technical | 1 | the parameter name is QDCOUNT, not "QDCODE"; no behaviour change |
+| RFC 2308 | 461, 4489, 8188, verified, editorial | 7.2, 1 | wording only |
+| RFC 4343 | 2647, verified, editorial | 2.1 | wording only |
+| RFC 6891 | 3604, verified, editorial | 9.1 | IANA registry name; no behaviour change |
+
+## Not in the RFC series
+
+The IANA DNS parameter registries (RR types, CLASSes, OPCODEs, RCODEs, EDNS0 option codes, header flags) are not an RFC and
+were not read: `src.iana`. UEFI 2.11 is on disk but not served by a tool; see [sources.md](sources.md). DNS cookie, DoT,
+DoH and zone-transfer behaviours are listed above for status only.
+
+## Not read
+
+`rfc_search` was not used to look for DNS extensions beyond the documents above, for example the later documents that
+assign the AD and CD header bits, name-error handling for empty non-terminals beyond RFC 4592 2.2.2, or documents that
+update RFC 9619; none was found by the documents read, and none is claimed absent. RFC 6895 (DNS IANA considerations),
+RFC 8906 and the SOA MINIMUM text of RFC 2308 are the three reads most likely to change a row before it closes.
