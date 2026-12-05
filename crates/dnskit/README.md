@@ -6,9 +6,22 @@ and no source of randomness.
 
 ## Status
 
-**0.1.0, in progress: wire codec, static-zone responder.** Today the crate has `dnskit::stream` (the TCP framer and
-an incremental reassembler) and a source lint that keeps the library free of I/O. The `wire`, `zone`, `server` and
-`client` modules are declared but empty. The crate is not published yet, and the API will change until 0.1.0 ships.
+**0.1.0 candidate, not yet published.** What exists and is tested (see `ROADMAP.md` for the row-by-row matrix):
+
+- `dnskit::wire`: header, names with compression on read and write (a pointer must target a strictly earlier offset),
+  questions, resource records, typed RDATA for A, AAAA, NS, CNAME, PTR, MX, SOA, TXT and opaque RDATA for every
+  other type, and the EDNS(0) OPT record.
+- `dnskit::stream`: the TCP length-prefix framer and an incremental `Reassembler`.
+- `dnskit::zone` (with `zone::text`): a validated static zone set and a master-file subset parser.
+- `dnskit::server`: the authoritative `Responder`: NXDOMAIN, NODATA and empty non-terminals, CNAME chains, REFUSED
+  outside the zone, EDNS negotiation, UDP size limits with TC, an amplification cap, and the RFC 8906 test battery.
+- `dnskit::client`: a query builder, response matcher (ID, question and peer) and response parser.
+- Hostile-input tests: deterministic mutation corpora over every parser and the responder, and a source lint that fails
+  the build if library code touches a socket, file, clock, thread, environment, randomness, hash map or `unsafe`.
+
+Not yet done: the firmware-side checks (`src.uefi-dns`, `src.capture`, `resp.uefi.a-aaaa`) wait for a packet capture
+from a Hyper-V guest, wildcards are not built, and integration with `pxeserve` (`int.*`) has not started. The crate is
+not published (`publish = false`) and the API may still change before 0.1.0 ships.
 
 ## What it is
 
@@ -24,6 +37,41 @@ NOTIFY and UPDATE; DoT, DoH and DSO; DNS Cookies; delegation; mDNS and LLMNR; dy
 
 ## Usage
 
-The API example lands with the codec. Until then there is nothing to call beyond `dnskit::stream`.
+```rust
+use dnskit::client::Query;
+use dnskit::server::{Config, Reply, RequestContext, Responder};
+use dnskit::wire::{Message, Name, Rdata, Type};
+use dnskit::zone::{text, ZoneSet};
+
+// A lab zone under the reserved `.test` TLD, written as master-file text.
+let zone_text = r"$ORIGIN lab.test.
+$TTL 300
+@ IN SOA ns hostmaster ( 1 7200 900 1209600 300 )
+@ IN NS ns
+ns A 192.0.2.53
+boot A 192.0.2.10
+";
+let zone = text::parse(zone_text.as_bytes()).expect("a valid zone");
+let mut zones = ZoneSet::new();
+zones.insert(zone).expect("one zone");
+let responder = Responder::new(zones, Config::default());
+
+// The client side builds the question; the caller owns the ID (there is no randomness in the library).
+let query = Query::new(0x2a, Name::from_dotted("boot.lab.test").unwrap(), Type::A)
+    .unwrap()
+    .recursion_desired(true);
+let request = query.encode().unwrap();
+
+// The responder is a pure function from bytes to bytes; the caller owns the sockets.
+let Reply::Send(reply) = responder.handle(&request, &RequestContext::udp()) else {
+    panic!("a unicast query is answered");
+};
+let message = Message::decode(&reply).unwrap();
+assert!(message.header.aa);
+assert!(matches!(message.answers[0].rdata, Rdata::A(a) if a.to_string() == "192.0.2.10"));
+```
+
+The command-line tool `dnskit-cli` (binary `dnskit`) decodes messages, encodes queries and runs the same
+responder over a zone file: `dnskit answer --zone lab.zone boot.lab.test A`.
 
 Minimum supported Rust version: 1.85. Licence: Apache-2.0. Repository: <https://github.com/b1tninja-labs/dnskit>.

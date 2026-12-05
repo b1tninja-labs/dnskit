@@ -9,6 +9,7 @@ repository = "https://github.com/b1tninja-labs/dnskit"
 readme = "README.md"
 keywords = ["dns", "cli", "decoder"]
 categories = ["command-line-utilities", "network-programming"]
+include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
 publish = false # remove once the name is confirmed free: python names.py --crates dnskit-cli
 
 [[bin]]

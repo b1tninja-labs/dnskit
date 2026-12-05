@@ -20,10 +20,7 @@ fn src_capture() {}
 // dns.name.compress-read: built; see ROADMAP.md for the test file.
 // dns.name.compress-write: built; see ROADMAP.md for the test file.
 // dns.name.case: built; see ROADMAP.md for the test file.
-#[test]
-#[ignore = "dns.question: not built"]
-fn dns_question() {}
-
+// dns.question: built; see ROADMAP.md for the test file.
 // dns.rr: built; see ROADMAP.md for the test file.
 // dns.ttl: built; see ROADMAP.md for the test file.
 // dns.rdata.known: built; see ROADMAP.md for the test file.
@@ -88,10 +85,7 @@ fn resp_uefi_a_aaaa() {}
 // client.parse: built; see ROADMAP.md for the test file.
 // sim.udp: built; see ROADMAP.md for the test file.
 // sim.tcp: built; see ROADMAP.md for the test file.
-#[test]
-#[ignore = "zone.text: not built"]
-fn zone_text() {}
-
+// zone.text: built; see ROADMAP.md for the test file.
 // hostile.fuzz: built; see ROADMAP.md for the test file.
 #[test]
 #[ignore = "int.pxeserve: not built"]
