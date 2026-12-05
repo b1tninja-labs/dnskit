@@ -42,7 +42,7 @@ of the brief would assume:
 | Source | Used for | State |
 |---|---|---|
 | UEFI 2.11 chapter 24, `24_Network_Protocols_SNP_PXE_BIS.html`: 24.7 HTTP Boot (24.7.3.1 device path, 24.7.5 to 24.7.8 offer selection, 24.7.8.2 DNS query) | why DNS is in scope: the name-based boot URI, the name server from DHCP, the choice among several addresses | **Second-hand**: read through `pxekit/docs/research/uefi-network-boot-notes.md` sections 3, 5 and 8, which paraphrase a raw read of 2026-12-05. 24.7.8.2 itself was not re-read for this project (`src.uefi-dns`) |
-| UEFI 2.11 chapter 29, `29_Network_Protocols_ARP_and_DHCP.html`: the EFI DNS4 and DNS6 protocols | what the firmware's DNS client can send (QTYPEs, retry, transport, server selection) | **Present on disk and not read.** A search for the protocol names found 86 matches in this file (and 1 in chapter 24, 2 in chapter 2, 18 in the index). `pxekit`'s notes read 29.2, 29.3 and 29.6 only. `src.uefi-dns` is the row that reads it |
+| UEFI 2.11 chapter 29, `29_Network_Protocols_ARP_and_DHCP.html`: the EFI DNS4 and DNS6 protocols | what the firmware's DNS client can send (QTYPEs, retry, transport, server selection) | **First pass read 2026-12-05 by a research subagent (29.4, 29.5, 24.7.8.2); notes in the shared notes folder, `dnskit-uefi-dns-notes.md`; not yet re-read by a second reader.** Superseded text follows, kept for the record: it was on disk and unread. A search for the protocol names found 86 matches in this file (and 1 in chapter 24, 2 in chapter 2, 18 in the index). `pxekit`'s notes read 29.2, 29.3 and 29.6 only. `src.uefi-dns` is the row that reads it |
 
 ## Registries and captures (not in any corpus)
 

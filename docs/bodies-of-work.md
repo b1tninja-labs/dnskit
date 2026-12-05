@@ -12,7 +12,7 @@ sections are listed in `docs/rfc-map.md`.
 | `itu_*`, `nist_*`, `usb_*`, `bluetooth_*`, `iso_*`, `gm_*`, `sae_*`, `fido`, `w3c`, `openspecs` | No | None holds DNS. `openspecs` (Microsoft protocol documents) might hold Windows DNS client behaviour, but the client that matters is UEFI firmware, not Windows; not searched |
 | MCP resources of primarysource | None | `ListMcpResourcesTool` returned nothing for the server |
 | **IANA DNS parameter registries** | **Gap, needed** | RR TYPEs, CLASSes, OPCODEs, RCODEs (BADVERS value), EDNS0 option codes, header flag bits. Not an RFC, not served by any catalog. Row `src.iana`. RFC 6895 (BCP 42, current, obsoletes RFC 6195, updates RFC 3597) is the RFC that governs those registries and is in the corpus; read it first, then ask the owner for a saved copy of the registries or permission to fetch them |
-| **UEFI 2.11 chapter 29 (EFI DNS4/DNS6)** | **Gap, needed** | On disk in `D:\reference`, no tool serves it. Row `src.uefi-dns`. This is the only source for what the firmware client asks |
+| **UEFI 2.11 chapter 29 (EFI DNS4/DNS6)** | Gap, **first pass done** | On disk in `D:\reference`, no tool serves it. A research subagent read 29.4, 29.5 and 24.7.8.2: A (DNS4) or AAAA (DNS6) lookups, UDP or TCP selectable, EDNS, TC handling, server failover and default retries not stated. Notes in the shared notes folder (`dnskit-uefi-dns-notes.md`); row `src.uefi-dns` stays open for a second read and a capture |
 | Packet captures (Hyper-V firmware) | Gap, needed | Owner's host. Rows `src.capture`, `int.uefi.capture` |
 
 ## Standards worth building on, in the order they pay off
@@ -39,7 +39,7 @@ sections are listed in `docs/rfc-map.md`.
 |---|---|---|
 | RFC 8914 Extended DNS Errors | Proposed Standard | Could explain REFUSED and NOTIMP to a debugging human; an EDNS option, so addable later without a wire change. Not built; not read |
 | RFC 8427 (DNS messages in JSON, Informational) and RFC 8618 (C-DNS, Proposed Standard) | status only | Candidate **fixture formats** for `src.capture`. Hex fixtures stay the default because they are what the parsers eat; decide when captures exist |
-| RFC 10029 DNS Multiple QTYPEs (2026-07, Proposed Standard) | status only | A new way to put several QTYPEs in one query. Not built. Worth noticing because RFC 9619 and RFC 10029 interact on QDCOUNT; read both before D11 is closed |
+| RFC 10029 DNS Multiple QTYPEs (2026-07, Proposed Standard) | normative sentences read | An **EDNS option** (query and response forms), not a QDCOUNT change; RFC 9619's QDCOUNT rule is unchanged. A server that does not implement it ignores the option (RFC 6891) and never sends the response form. Not built. (An earlier version of this document said it interacted with QDCOUNT; that was wrong) |
 | RFC 10001 (BCP 91, obsoletes RFC 3901) | status only | Mixed IPv4/IPv6 operation of authoritative servers and stubs. Relevant if the lab serves both families; not read |
 | RFC 9199 large authoritative operators, RFC 9520 negative caching of failures, RFC 9859 generalized notifications, RFC 9567 error reporting | listed in the DNS subject browse | Not relevant to a static lab zone |
 | RFC 8553, 8552 underscored names | listed | Matter only if SRV or attribute names are served; `dns.name.limits` already accepts `_` |
