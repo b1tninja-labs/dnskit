@@ -1,0 +1,12 @@
+[package]
+name = "dnskit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "dnskit: a Rust crate"
+readme = "../../README.md"
+publish = false # remove once the name is confirmed free: python names.py --crates dnskit
+
+[lints]
+workspace = true
