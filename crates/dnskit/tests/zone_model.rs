@@ -158,6 +158,22 @@ fn zone_validate() {
         ZoneErrorKind::OutOfZone
     );
 
+    // A single label whose octets spell the origin's wire form ends with the same bytes but is not below it.
+    let sneaky = dnskit::wire::Name::from_labels([&b"labtest"[..]]).unwrap();
+    assert_eq!(
+        err(base().add(sneaky.clone(), 60, a(1))).kind,
+        ZoneErrorKind::OutOfZone
+    );
+    let mut s = set();
+    assert!(s.find_zone(&sneaky).is_none());
+    s.insert(
+        Zone::builder(n("other.test"))
+            .add(n("other.test"), 1, soa(1))
+            .build()
+            .unwrap(),
+    )
+    .unwrap();
+
     let deleg = err(base().add(n("child.lab.test"), 60, Rdata::Ns(n("ns.child.lab.test"))));
     assert_eq!(
         (deleg.owner.to_string(), deleg.rtype, deleg.kind),
