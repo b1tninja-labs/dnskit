@@ -638,7 +638,8 @@ fn generic_rdata_over_65535_octets_is_refused() {
         parse(t.as_bytes()).unwrap_err().kind,
         TextErrorKind::GenericTooLong
     );
-    // exactly 65535 octets loads, bit for bit.
+    // exactly 65535 octets is within the parser's own limit, but the zone model refuses an RRset that cannot be sent
+    // whole over TCP (`MAX_RRSET_WIRE_LEN`), so the layers disagree on purpose and the zone's refusal wins.
     let mut t = String::from(HEAD);
     t.push_str("x TYPE731 \\# 65535 (\n");
     for _ in 0..32 {
@@ -646,12 +647,24 @@ fn generic_rdata_over_65535_octets_is_refused() {
     }
     let _ = writeln!(t, "{}", "cd".repeat(65535 - 64_000));
     t.push_str(")\n");
+    assert!(matches!(
+        parse(t.as_bytes()).unwrap_err().kind,
+        TextErrorKind::Zone(ref ze) if ze.kind == ZoneErrorKind::RrsetTooLarge
+    ));
+    // a large RDATA that fits the zone's limit loads, bit for bit.
+    let mut t = String::from(HEAD);
+    t.push_str("x TYPE731 \\# 60000 (\n");
+    for _ in 0..29 {
+        let _ = writeln!(t, "{big}");
+    }
+    let _ = writeln!(t, "{}", "cd".repeat(60_000 - 58_000));
+    t.push_str(")\n");
     let Rdata::Unknown { data, .. } = generic_one_text(&t) else {
         panic!("not unknown")
     };
-    assert_eq!(data.len(), 65535);
-    assert_eq!(data[63_999], 0xab);
-    assert_eq!(data[64_000], 0xcd);
+    assert_eq!(data.len(), 60_000);
+    assert_eq!(data[57_999], 0xab);
+    assert_eq!(data[58_000], 0xcd);
 }
 
 fn generic_one_text(t: &str) -> Rdata {
