@@ -195,22 +195,152 @@ fn compress_read_chain_cannot_loop_even_with_each_pointer_lowering() {
     assert_eq!(Name::decode(&m, 25, m.len()), Err(Error::PointerLoop));
 }
 
-#[test]
-fn compress_read_hop_cap_exists() {
-    // 200 pointers each aimed at the one before: 12: "a",0 ; then ptr->12, ptr->prev ...
+/// A message whose name "a" sits at 12 and is followed by `count` pointers, each aimed at the one before it (the
+/// first at the name). Returns the message and the offset of pointer number `k` (1-based): decoding from there takes
+/// exactly `k` hops, because hops run downward through the chain.
+fn pointer_chain(count: usize) -> (Vec<u8>, impl Fn(usize) -> usize) {
     let mut m = vec![0u8; 12];
     m.extend_from_slice(&[1, b'a', 0]); // 12..15
     let mut prev = 12u16;
-    let mut last = 0usize;
-    for _ in 0..200 {
-        last = m.len();
+    for _ in 0..count {
+        let at = m.len();
         m.extend_from_slice(&(0xC000 | prev).to_be_bytes());
-        prev = u16::try_from(last).unwrap();
+        prev = u16::try_from(at).unwrap();
     }
-    assert_eq!(Name::decode(&m, last, m.len()), Err(Error::TooManyPointers));
-    // A short chain is fine.
-    let short = m.len() - 2 * 195;
-    assert!(Name::decode(&m, short, m.len()).is_ok());
+    (m, |k| 15 + 2 * (k - 1))
+}
+
+#[test]
+fn compress_read_hop_cap_is_exactly_127() {
+    // The decoder's cap is 127 hops (the most a legitimate name can need: at most 127 labels). 127 hops decode,
+    // 128 are refused; a larger cap (or none) fails the second assertion.
+    let (m, at) = pointer_chain(130);
+    for k in [1, 2, 64, 126, 127] {
+        let (name, next) = Name::decode(&m, at(k), m.len()).unwrap();
+        assert_eq!(name.to_string(), "a.", "{k} hops");
+        assert_eq!(next, at(k) + 2);
+    }
+    for k in [128, 129, 130] {
+        assert_eq!(
+            Name::decode(&m, at(k), m.len()),
+            Err(Error::TooManyPointers),
+            "{k} hops"
+        );
+    }
+}
+
+/// Raw wire bytes of a name made of labels filled with the given letters, each `len` octets, terminated by zero.
+fn labels_of(parts: &[(u8, usize)]) -> Vec<u8> {
+    let mut v = Vec::new();
+    for &(c, len) in parts {
+        v.push(u8::try_from(len).unwrap());
+        v.extend(std::iter::repeat_n(c, len));
+    }
+    v
+}
+
+#[test]
+fn limits_decode_255_ok_256_rejected_direct() {
+    // RFC 1035 2.3.4: 255 octets of wire form (length octets and the terminating zero included) is the longest name.
+    let mut m = vec![0u8; 12];
+    m.extend(labels_of(&[(b'a', 63), (b'b', 63), (b'c', 63), (b'd', 61)]));
+    m.push(0);
+    let (name, next) = Name::decode(&m, 12, m.len()).unwrap();
+    assert_eq!(name.wire_len(), 255);
+    assert_eq!(next, m.len());
+    // A whole message carrying it also decodes.
+    let mut q = vec![0u8; 12];
+    q[5] = 1;
+    q.extend_from_slice(&m[12..]);
+    q.extend_from_slice(&[0, 1, 0, 1]);
+    assert_eq!(
+        Message::decode(&q).unwrap().questions[0].name.wire_len(),
+        255
+    );
+    // One more octet in the last label: 256.
+    let mut m = vec![0u8; 12];
+    m.extend(labels_of(&[(b'a', 63), (b'b', 63), (b'c', 63), (b'd', 62)]));
+    m.push(0);
+    assert_eq!(Name::decode(&m, 12, m.len()), Err(Error::NameTooLong));
+    q.truncate(12);
+    q.extend_from_slice(&m[12..]);
+    q.extend_from_slice(&[0, 1, 0, 1]);
+    assert_eq!(Message::decode(&q), Err(Error::NameTooLong));
+}
+
+#[test]
+fn limits_decode_255_ok_256_rejected_through_compression() {
+    // The limit applies to the expanded name. Tail at 12: two 63-octet labels (129 octets). "mid" adds one label and a
+    // pointer (193 expanded). A last label of 61 gives exactly 255, one of 62 gives 256.
+    let mut m = vec![0u8; 12];
+    m.extend(labels_of(&[(b'a', 63), (b'b', 63)]));
+    m.push(0);
+    let mid = m.len();
+    m.extend(labels_of(&[(b'c', 63)]));
+    m.extend_from_slice(&(0xC000 | 0x000Cu16).to_be_bytes());
+    let ok = m.len();
+    m.extend(labels_of(&[(b'd', 61)]));
+    m.extend_from_slice(&(0xC000 | u16::try_from(mid).unwrap()).to_be_bytes());
+    let bad = m.len();
+    m.extend(labels_of(&[(b'd', 62)]));
+    m.extend_from_slice(&(0xC000 | u16::try_from(mid).unwrap()).to_be_bytes());
+    assert_eq!(Name::decode(&m, mid, m.len()).unwrap().0.wire_len(), 193);
+    let (name, next) = Name::decode(&m, ok, m.len()).unwrap();
+    assert_eq!(name.wire_len(), 255);
+    assert_eq!(next, ok + 62 + 2);
+    assert_eq!(Name::decode(&m, bad, m.len()), Err(Error::NameTooLong));
+}
+
+#[test]
+fn compress_write_never_points_past_14_bits() {
+    // Names first written at offset >= 16384 get no pointer entry. With the first "far.test" at exactly 0x3fff the
+    // second is a pointer to it; at 0x4000 and 0x4001 the offset does not fit in 14 bits, so it is written in full.
+    // (Offset 0x4000 masked to 14 bits is 0, a pointer into the header, which the decoder refuses.)
+    let record_len = 10 + 10 + 4; // owner "far.test" (10), type/class/ttl/rdlen (10), RDATA (4)
+    for (first, pointer) in [
+        (0x3ffeusize, true),
+        (0x3fff, true),
+        (0x4000, false),
+        (0x4001, false),
+    ] {
+        // Header (12) + filler owner root (1) + fixed fields (10) + data = `first`.
+        let data_len = first - 23;
+        let filler = Record {
+            name: Name::root(),
+            class: Class::IN,
+            ttl: Ttl::new(1).unwrap(),
+            rdata: Rdata::Unknown {
+                rtype: Type(65280),
+                data: vec![0; data_len],
+            },
+        };
+        let probe = || Record {
+            name: n("far.test"),
+            class: Class::IN,
+            ttl: Ttl::new(1).unwrap(),
+            rdata: Rdata::A([1, 2, 3, 4].into()),
+        };
+        let m = Message {
+            answers: vec![filler, probe(), probe()],
+            ..Message::default()
+        };
+        let bytes = m.encode(&EncodeOptions::default()).unwrap().bytes;
+        let full = b"\x03far\x04test\x00";
+        assert_eq!(&bytes[first..first + 10], full, "first copy at {first:#x}");
+        let second = first + record_len;
+        if pointer {
+            let want = (0xC000u16 | u16::try_from(first).unwrap()).to_be_bytes();
+            assert_eq!(&bytes[second..second + 2], &want, "pointer at {first:#x}");
+            assert_eq!(bytes.len(), second + 2 + 14);
+        } else {
+            assert_eq!(&bytes[second..second + 10], full, "full copy at {first:#x}");
+            assert_eq!(bytes.len(), second + 10 + 14);
+        }
+        let back = Message::decode(&bytes).unwrap();
+        assert_eq!(back.answers[1].name, n("far.test"));
+        assert_eq!(back.answers[2].name, n("far.test"));
+        assert_eq!(back, m, "round trip at {first:#x}");
+    }
 }
 
 #[test]
@@ -263,7 +393,7 @@ fn compress_write_points_at_first_occurrence() {
 }
 
 #[test]
-fn compress_write_never_points_past_14_bits() {
+fn compress_write_far_names_are_written_in_full() {
     // Names first written at offset >= 16384 get no pointer entry. Fill with TXT records to push offsets past 0x4000.
     let filler = Record {
         name: Name::root(),
@@ -291,4 +421,75 @@ fn compress_write_never_points_past_14_bits() {
     let full = b"\x03far\x04test\x00";
     let hits = bytes.windows(full.len()).filter(|w| *w == full).count();
     assert_eq!(hits, 2);
+}
+
+#[test]
+fn case_is_preserved_byte_for_byte_uncompressed_and_adopted_when_compressed() {
+    // Uncompressed: every name keeps its own case, on the wire and after decode.
+    let rec = |owner: &str, rdata| Record {
+        name: n(owner),
+        class: Class::IN,
+        ttl: Ttl::new(60).unwrap(),
+        rdata,
+    };
+    let m = Message {
+        questions: vec![Question {
+            name: n("www.example.test"),
+            qtype: Type::A,
+            qclass: Class::IN,
+        }],
+        answers: vec![
+            rec("WWW.EXAMPLE.TEST", Rdata::Ns(n("NS.Example.TEST"))),
+            rec("Www.Example.Test", Rdata::A([1, 2, 3, 4].into())),
+        ],
+        ..Message::default()
+    };
+    let off = m
+        .encode(&EncodeOptions {
+            compress: false,
+            max_size: None,
+        })
+        .unwrap()
+        .bytes;
+    for needle in [
+        &b"\x03WWW\x07EXAMPLE\x04TEST\x00"[..],
+        b"\x03Www\x07Example\x04Test\x00",
+        b"\x02NS\x07Example\x04TEST\x00",
+        b"\x03www\x07example\x04test\x00",
+    ] {
+        assert!(off.windows(needle.len()).any(|w| w == needle), "{needle:?}");
+    }
+    let back = Message::decode(&off).unwrap();
+    assert!(back.questions[0].name.exact_eq(&m.questions[0].name));
+    assert!(back.answers[0].name.exact_eq(&m.answers[0].name));
+    assert!(back.answers[1].name.exact_eq(&m.answers[1].name));
+    let Rdata::Ns(ns) = &back.answers[0].rdata else {
+        panic!("not NS");
+    };
+    assert!(ns.exact_eq(&n("NS.Example.TEST")));
+
+    // Compressed: a later name equal to an earlier one except for case is written as a pointer, so decoding gives it
+    // the earlier occurrence's case (documented, dns.name.compress-write); the first occurrence keeps its own.
+    let on = m.encode(&EncodeOptions::default()).unwrap().bytes;
+    assert_eq!(&on[34..36], &[0xC0, 0x0C]);
+    assert!(!on.windows(3).any(|w| w == b"WWW" || w == b"Www"));
+    let back = Message::decode(&on).unwrap();
+    assert!(back.questions[0].name.exact_eq(&n("www.example.test")));
+    assert!(back.answers[0].name.exact_eq(&n("www.example.test")));
+    assert!(!back.answers[0].name.exact_eq(&m.answers[0].name));
+    assert!(back.answers[1].name.exact_eq(&n("www.example.test")));
+    // The first occurrence is never rewritten: a differently-cased question keeps its case and the answer adopts it.
+    let m2 = Message {
+        questions: vec![Question {
+            name: n("WWW.Example.TEST"),
+            qtype: Type::A,
+            qclass: Class::IN,
+        }],
+        answers: vec![rec("www.example.test", Rdata::A([1, 2, 3, 4].into()))],
+        ..Message::default()
+    };
+    let bytes = m2.encode(&EncodeOptions::default()).unwrap().bytes;
+    let back = Message::decode(&bytes).unwrap();
+    assert!(back.questions[0].name.exact_eq(&n("WWW.Example.TEST")));
+    assert!(back.answers[0].name.exact_eq(&n("WWW.Example.TEST")));
 }

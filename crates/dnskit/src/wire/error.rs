@@ -64,8 +64,58 @@ pub enum Error {
 }
 
 impl fmt::Display for Error {
+    /// A readable sentence, then the variant in brackets so a log line can still be matched against the code.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{self:?}")
+        self.describe(f)?;
+        write!(f, " [{self:?}]")
+    }
+}
+
+impl Error {
+    fn describe(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::ShortHeader { id: Some(id) } => {
+                write!(f, "message shorter than the 12-octet header (id {id})")
+            }
+            Self::ShortHeader { id: None } => {
+                f.write_str("message shorter than the 12-octet header")
+            }
+            Self::Truncated => {
+                f.write_str("field runs past the end of the message or RDATA window")
+            }
+            Self::ExtendedLabelType => f.write_str("deprecated extended label type (01)"),
+            Self::ReservedLabelType => f.write_str("reserved label type (10)"),
+            Self::LabelTooLong => f.write_str("label longer than 63 octets"),
+            Self::EmptyLabel => f.write_str("zero-length label inside a name"),
+            Self::NameTooLong => f.write_str("name longer than 255 octets in wire form"),
+            Self::PointerSelf => f.write_str("compression pointer to its own position"),
+            Self::PointerForward => f.write_str("compression pointer to a later offset"),
+            Self::PointerIntoHeader => f.write_str("compression pointer into the header"),
+            Self::PointerOutOfBounds => {
+                f.write_str("compression pointer at or past the end of the message")
+            }
+            Self::PointerLoop => f.write_str("compression pointers form a loop"),
+            Self::TooManyPointers => f.write_str("too many compression pointer hops"),
+            Self::CountsExceedMessage => {
+                f.write_str("header counts cannot fit in the remaining octets")
+            }
+            Self::RdataLengthOverrun => f.write_str("RDLENGTH runs past the end of the message"),
+            Self::RdataLengthMismatch { rtype } => {
+                write!(f, "RDATA of type {rtype} has the wrong length or shape")
+            }
+            Self::EmptyTxt => f.write_str("TXT record with no character-strings"),
+            Self::CharStringTooLong => f.write_str("character-string longer than 255 octets"),
+            Self::RdataTooLong => f.write_str("RDATA longer than 65535 octets"),
+            Self::OptOwnerNotRoot => f.write_str("OPT record whose owner is not the root name"),
+            Self::MultipleOpt => f.write_str("more than one OPT record"),
+            Self::OptionOverrun => f.write_str("EDNS option length runs past RDLENGTH"),
+            Self::TtlOutOfRange(ttl) => write!(f, "TTL {ttl} is outside 0..=2147483647"),
+            Self::TrailingData => f.write_str("bytes remain after the declared records"),
+            Self::CapTooSmall => f.write_str("size cap cannot hold the header and questions"),
+            Self::TooManyRecords => {
+                f.write_str("more than 65535 records or questions in a section")
+            }
+        }
     }
 }
 

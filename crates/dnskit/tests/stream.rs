@@ -237,3 +237,22 @@ fn reassembler_clamps_its_maximum() {
     assert_eq!(Reassembler::new(1 << 20).max_message(), 65_535);
     assert_eq!(Reassembler::default().max_message(), 65_535);
 }
+
+#[test]
+fn frame_with_max_clamps_silently_by_design() {
+    // `max` is not validated; it is clamped into 12..=65535 like `Reassembler::new` (documented on the function).
+    assert_eq!(dnskit::stream::HEADER_LEN, dnskit::wire::HEADER_LEN);
+    assert!(frame_with_max(&[0; 12], 0).is_ok());
+    assert_eq!(
+        frame_with_max(&[0; 13], 5),
+        Err(StreamError::TooLong { len: 13, max: 12 })
+    );
+    assert!(frame_with_max(&vec![0; 65_535], usize::MAX).is_ok());
+    assert_eq!(
+        frame_with_max(&vec![0; 65_536], usize::MAX),
+        Err(StreamError::TooLong {
+            len: 65_536,
+            max: 65_535
+        })
+    );
+}

@@ -17,8 +17,9 @@
 
 use core::fmt;
 
-/// The size of a DNS header in octets; no valid message is shorter (RFC 1035 4.1.1).
-pub const HEADER_LEN: usize = 12;
+/// The size of a DNS header in octets; no valid message is shorter (RFC 1035 4.1.1). One definition, in
+/// [`crate::wire`], re-exported here.
+pub use crate::wire::HEADER_LEN;
 
 /// The largest message a two-octet length can describe.
 pub const MAX_MESSAGE_LEN: usize = 65_535;
@@ -97,7 +98,11 @@ pub fn frame(message: &[u8]) -> Result<Vec<u8>, StreamError> {
     frame_with_max(message, MAX_MESSAGE_LEN)
 }
 
-/// Like [`frame`] with a configured maximum message length (clamped to 12..=65535).
+/// Like [`frame`] with a configured maximum message length.
+///
+/// `max` is not validated: it is silently clamped into 12..=65535, the same as [`Reassembler::new`]. A `max` below 12
+/// therefore behaves as 12 (a 12-octet message is accepted) and one above 65535 behaves as 65535 (the two-octet
+/// length cannot say more). Callers that need a stricter bound must check it themselves.
 ///
 /// The check happens before the output buffer is allocated.
 ///

@@ -544,3 +544,172 @@ fn encode_size_cap_cuts_at_record_boundary_and_reports() {
         Err(Error::CapTooSmall)
     );
 }
+
+#[test]
+fn encode_refuses_values_decode_would_reject() {
+    // Message::encode refuses what decode would reject instead of emitting bytes that fail on the other side.
+    let one = |rdata| Message {
+        answers: vec![rec("example.test", 1, rdata)],
+        ..Message::default()
+    };
+    let enc = |m: &Message| m.encode(&EncodeOptions::default());
+    // Empty TXT.
+    assert_eq!(enc(&one(Rdata::Txt(vec![]))), Err(Error::EmptyTxt));
+    // Opaque data under a structured type with the wrong length.
+    for (t, len) in [(Type::A, 3), (Type::AAAA, 4), (Type::NS, 3), (Type::TXT, 0)] {
+        let r = enc(&one(Rdata::Unknown {
+            rtype: t,
+            data: vec![1; len],
+        }));
+        assert!(r.is_err(), "{t:?} with {len} octets");
+    }
+    assert_eq!(
+        enc(&one(Rdata::Unknown {
+            rtype: Type::A,
+            data: vec![1; 3]
+        })),
+        Err(Error::RdataLengthMismatch { rtype: Type::A.0 })
+    );
+    // Wrong arity: MINFO needs two names, MR one; a non-names type has no arity at all.
+    for (t, count) in [
+        (Type::MINFO, 1),
+        (Type::MINFO, 3),
+        (Type::MR, 0),
+        (Type::MR, 2),
+        (Type::A, 1),
+    ] {
+        let r = enc(&one(Rdata::Names {
+            rtype: t,
+            names: vec![n("a.test"); count],
+        }));
+        assert_eq!(
+            r,
+            Err(Error::RdataLengthMismatch { rtype: t.0 }),
+            "{t:?} x{count}"
+        );
+    }
+    // Controls that must still encode.
+    let good = Message {
+        answers: vec![
+            rec("example.test", 1, Rdata::Txt(vec![vec![]])),
+            rec(
+                "example.test",
+                1,
+                Rdata::Unknown {
+                    rtype: Type::A,
+                    data: vec![1, 2, 3, 4],
+                },
+            ),
+            rec(
+                "example.test",
+                1,
+                Rdata::Unknown {
+                    rtype: Type(65280),
+                    data: vec![],
+                },
+            ),
+            rec(
+                "example.test",
+                1,
+                Rdata::Names {
+                    rtype: Type::MINFO,
+                    names: vec![n("a.test"), n("b.test")],
+                },
+            ),
+            rec(
+                "example.test",
+                1,
+                Rdata::Names {
+                    rtype: Type::MR,
+                    names: vec![n("a.test")],
+                },
+            ),
+        ],
+        ..Message::default()
+    };
+    let bytes = enc(&good).unwrap().bytes;
+    // Unknown{A} decodes to the typed form, so compare wire forms after a second pass.
+    let back = Message::decode(&bytes).unwrap();
+    assert_eq!(enc(&back).unwrap().bytes, bytes);
+}
+
+#[test]
+fn error_display_is_a_distinct_readable_message_per_variant() {
+    let all = [
+        Error::ShortHeader { id: Some(7) },
+        Error::ShortHeader { id: None },
+        Error::Truncated,
+        Error::ExtendedLabelType,
+        Error::ReservedLabelType,
+        Error::LabelTooLong,
+        Error::EmptyLabel,
+        Error::NameTooLong,
+        Error::PointerSelf,
+        Error::PointerForward,
+        Error::PointerIntoHeader,
+        Error::PointerOutOfBounds,
+        Error::PointerLoop,
+        Error::TooManyPointers,
+        Error::CountsExceedMessage,
+        Error::RdataLengthOverrun,
+        Error::RdataLengthMismatch { rtype: 1 },
+        Error::EmptyTxt,
+        Error::CharStringTooLong,
+        Error::RdataTooLong,
+        Error::OptOwnerNotRoot,
+        Error::MultipleOpt,
+        Error::OptionOverrun,
+        Error::TtlOutOfRange(0x8000_0000),
+        Error::TrailingData,
+        Error::CapTooSmall,
+        Error::TooManyRecords,
+    ];
+    // Exhaustive without a wildcard: a new variant fails to compile here until it is listed above.
+    let covered = |e: &Error| match e {
+        Error::ShortHeader { .. }
+        | Error::Truncated
+        | Error::ExtendedLabelType
+        | Error::ReservedLabelType
+        | Error::LabelTooLong
+        | Error::EmptyLabel
+        | Error::NameTooLong
+        | Error::PointerSelf
+        | Error::PointerForward
+        | Error::PointerIntoHeader
+        | Error::PointerOutOfBounds
+        | Error::PointerLoop
+        | Error::TooManyPointers
+        | Error::CountsExceedMessage
+        | Error::RdataLengthOverrun
+        | Error::RdataLengthMismatch { .. }
+        | Error::EmptyTxt
+        | Error::CharStringTooLong
+        | Error::RdataTooLong
+        | Error::OptOwnerNotRoot
+        | Error::MultipleOpt
+        | Error::OptionOverrun
+        | Error::TtlOutOfRange(_)
+        | Error::TrailingData
+        | Error::CapTooSmall
+        | Error::TooManyRecords => (),
+    };
+    all.iter().for_each(covered);
+    let mut seen = std::collections::BTreeSet::new();
+    for e in &all {
+        let text = e.to_string();
+        assert!(!text.is_empty(), "{e:?}");
+        assert_ne!(text, format!("{e:?}"), "Display is not Debug: {e:?}");
+        assert!(seen.insert(text.clone()), "duplicate message {text:?}");
+    }
+    // Data-carrying variants show their data.
+    assert!(
+        Error::TtlOutOfRange(0x8000_0000)
+            .to_string()
+            .contains("2147483648")
+    );
+    assert!(
+        Error::RdataLengthMismatch { rtype: 15 }
+            .to_string()
+            .contains("15")
+    );
+}
