@@ -160,20 +160,23 @@ caller logs this list at startup"; `pxeserve` does not today).
 
 - dnskit is std-only: `crates/dnskit/Cargo.toml` has no `[dependencies]`. It owns no socket, clock, thread, file or
   randomness; `crates/dnskit/tests/lint.rs` (`hostile.noio`) fails the build if library code names one.
-- The line pxekit asked for is `dnskit = { version = "0.1.0" }`. Two caveats. (a) dnskit `README.md` still says "not yet
-  published", and HEAD `6c1a15d` removed `publish = false` on the owner's decision of 2026-12-05; whether 0.1.0 is on
-  crates.io was **not checked** (no network here). (b) pxekit's convention for its siblings is a path dependency
+- The line pxekit asked for is `dnskit = { version = "0.1.0" }`. Two caveats. (a) `publish = false` was removed in commit
+  `6c1a15d` on the owner's decision of 2026-12-05 and the publishing manager's log records 0.1.0 of `dnskit` and
+  `dnskit-cli` as published and verified that day; that log was read, crates.io itself was **not** queried here. The
+  published 0.1.0 predates later fixes (an MSRV build failure on Rust 1.85, a zone-text `$TTL` default bug); depend on
+  `0.1.1` or later once it exists, not on 0.1.0. (b) pxekit's convention for its siblings is a path dependency
   (`docs/layout.md`, "Sibling crates"; a checkout of `pxekit` alone does not build). Until dnskit is on crates.io, use
   `dnskit = { path = "../../../dnskit/crates/dnskit" }` from `crates/pxeserve/Cargo.toml`, and switch to the version
-  line when it resolves. Pin exactly (`=0.1.0`) while the API may change: dnskit `README.md` says it "may still change
-  before 0.1.0 ships".
+  line when it resolves. Pin exactly (for example `=0.1.1`) while the API may change: dnskit `README.md` says it "may
+  still change before 1.0".
 - Only `pxeserve` depends on it. `pxekit`'s `boot.hostile.noio` lint scans every crate under `crates/` except
   `pxeserve` (`ROADMAP.md` row text), so no lint change is needed; dnskit scans itself.
 - **pxeserve owns port 53, UDP and TCP.** dnskit never binds. The socket layer follows the pattern of
   `crates/pxeserve/src/server.rs` (`bind_udp`, `TcpListener`, one thread per service, `Gate`, `RateLimiter`); a new
   `crates/pxeserve/src/server/dns.rs` beside `dhcp.rs`, `tftp.rs` and `http.rs`.
-- **The call sequence** (from `crates/dnskit/src/server.rs` and `stream.rs`; there is no `docs/integration.md` and no
-  `examples/serve.rs` in this repository, see "Gaps in dnskit"):
+- **The call sequence** (from `crates/dnskit/src/server.rs` and `stream.rs`; the verified, longer form with defaults and
+  caveats is `docs/integration.md`, and `crates/dnskit/examples/serve.rs` is a std-only loopback server that follows
+  it, with real-socket tests in `crates/dnskit/tests/socket_interop.rs`):
   - Once: `ZoneSet::new()`, `insert(zone)`, `Responder::new(zones, Config::default())`. The `Responder` is `Clone` and
     immutable; a zone change is a restart.
   - UDP datagram: `responder.handle(&datagram, &RequestContext { transport: Transport::Udp, peer_is_unicast })`.
@@ -184,7 +187,9 @@ caller logs this list at startup"; `pxeserve` does not today).
     `handle` with `RequestContext::tcp()`; write `stream::frame(&reply)` (the reply is **unframed**). `Err` from the
     reassembler is sticky: close the connection.
   - Time never enters dnskit; idle, total time and rate are pxeserve's.
-- **Privilege and firewall.** Nothing verified exists for port 53. dnskit has no such note (no `docs/integration.md`).
+- **Privilege and firewall.** Nothing verified exists for port 53: `docs/integration.md` records that Windows `nslookup`
+  and `Resolve-DnsName` could not be pointed at a non-53 port here and that a Windows service already held port 53, so
+  port 53 itself was not exercised.
   pxekit's `docs/running.md` says of its own ports: "Whether binding 67 and 69 needs elevation on Windows was not
   tested", the firewall commands there were "None of them ... run, and none ... checked against Microsoft's pages", and
   ICS is "reported, unconfirmed" as a holder of DHCP ports. A DNS section would add UDP and TCP 53 to that table and
@@ -288,23 +293,18 @@ the fixture rows are blocked on the capture. dnskit rows that then close: `int.p
 What this proposal needs that dnskit lacks or documents wrongly today. None are invented API; each is a missing piece
 or a stale statement found while writing.
 
-1. **No `docs/integration.md` and no `crates/dnskit/examples/serve.rs`.** The task context and the row `int.pxeserve`
-   expect "the contract ... as the single call sequence a socket layer needs". Only the README example exists. Section 3
-   reconstructs the sequence from the code; it should become a dnskit document with a loopback example. This also
-   means no privilege or firewall note exists to cite.
+1. *(Closed after this proposal was drafted.)* `docs/integration.md`, `crates/dnskit/examples/serve.rs` and
+   `crates/dnskit/tests/socket_interop.rs` now exist; the draft was written from a stale checkout that lacked them.
+   Port 53 privilege and firewall behaviour is still unverified (see section 3).
 2. **No structured outcome for logging.** `Reply` is `Send(Vec<u8>)` or `Drop(DropReason)`. pxeserve's `srv.log` wants
    QNAME, QTYPE and RCODE; today it must decode the request and the reply itself. A small `Outcome` or accessor would
    avoid a second parse. Optional; the workaround is `Message::decode`.
 3. **No helper that checks a zone against a list of names and addresses.** pxeserve builds the section 2.4 cross-check
    from `ZoneSet::lookup`. Fine, but a shared function would stop each consumer re-deriving it.
-4. **Stale documentation.** `PLAN.md` says "No code exists yet" and "`publish = false` stays", `README.md` says
-   `publish = false` and not published although HEAD removed it, and the module docs of `zone.rs` and `server.rs` say
-   "Zone text is not parsed here" and "D13: zones come from the Rust API only" although `zone::text` exists and
-   `ROADMAP.md` marks `zone.text` `[ok]`. The pxekit sessions will read these first.
-5. **`Send + Sync` is not asserted.** A grep of `crates/dnskit/src` finds no `Rc`, `Cell`, `RefCell` or `Mutex`, so
-   `Responder` should be shareable between threads, but no test pins it. pxeserve would share one `Responder` across the
-   UDP and TCP threads (`Arc<Responder>`); a compile-time assertion in dnskit would make that a contract.
-6. **The `[ok]` rows carry file-level test pointers only** (`ROADMAP.md` "Status"), so pxekit cannot cite a function
-   per behaviour the way its own rows do.
+4. *(Closed.)* The stale statements about "no code", `publish = false` and "Rust API only" in `PLAN.md`, `README.md` and the
+   `zone.rs` module docs have been updated.
+5. *(Closed.)* `crates/dnskit/tests/send_sync.rs` asserts at compile time that `Responder`, `ZoneSet` and `Zone` are `Send + Sync`,
+   so pxeserve can share one `Arc<Responder>` across its UDP and TCP threads.
+6. *(Closed.)* The `[ok]` rows in `ROADMAP.md` carry `file::function` test pointers.
 7. **Everything about the firmware is open** (section 5): `src.uefi-dns`, `src.capture`, `resp.uefi.a-aaaa`,
    `int.uefi.capture`. dnskit cannot close them alone.

@@ -20,8 +20,8 @@ and no source of randomness.
   the build if library code touches a socket, file, clock, thread, environment, randomness, hash map or `unsafe`.
 
 Not yet done: the firmware-side checks (`src.uefi-dns`, `src.capture`, `resp.uefi.a-aaaa`) wait for a packet capture
-from a Hyper-V guest, wildcards are not built, and integration with `pxeserve` (`int.*`) has not started. The crate is
-not published (`publish = false`) and the API may still change before 0.1.0 ships.
+from a Hyper-V guest, and integration with `pxeserve` (`int.*`) has not started. Wildcard synthesis (RFC 4592) exists
+but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may still change before 1.0.
 
 ## What it is
 

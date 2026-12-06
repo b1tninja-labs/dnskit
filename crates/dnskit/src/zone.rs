@@ -10,7 +10,7 @@
 //! Scope of v1: class IN only, one SOA at the apex, no delegation (an NS `RRset` below the apex is refused), and
 //! wildcard synthesis only on request (owner decision D10, row `zone.wildcard`, RFC 4592): without
 //! [`ZoneBuilder::enable_wildcards`] a `*` label is an ordinary label and earns a [`ZoneWarningKind::WildcardLabel`].
-//! Zone text is not parsed here (owner decision D13: Rust API only).
+//! Master-file text is parsed by [`text`] (a subset, owner decision D13); wildcards are reachable only from the builder.
 //!
 //! Lab names live under the reserved `.test` TLD (RFC 2606 2; RFC 6761 6.2). That is a convention enforced as a
 //! warning only: [`ZoneWarningKind::OriginOutsideTestTld`], silenced by [`ZoneBuilder::allow_non_test_origin`], which

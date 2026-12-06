@@ -9,7 +9,10 @@ is what would let that change, and nothing in `pxekit` changes until the owner d
 `ROADMAP.md` holds the rows, `docs/sources.md` the sources, `docs/rfc-map.md` the RFC spine with status checked through
 the `rfc_*` tools, `docs/plan.md` the portfolio position.
 
-This is a planning document. **No code exists yet** beyond the scaffold; every row in `ROADMAP.md` is `[open]`.
+This began as a planning document. **Status (2026-12-06):** the codec, responder, client, zone text loader and CLI exist and
+`ROADMAP.md` records which rows are `[ok]` and which are still `[open]`; `publish = false` was removed by the publishing
+manager and 0.1.0 is published (see `docs/pxekit-adoption.md` and the release notes in `CHANGELOG.md` for what has changed
+since).
 
 ## Why a lab needs DNS at all
 
@@ -145,7 +148,7 @@ QDCOUNT above one on a standard query is FORMERR (RFC 9619 4).
 | `stream` | TCP length-prefix reassembler and writer | `wire` |
 
 One crate, `dnskit`, with these modules (owner decision D1). The names are the project's own and not yet checked against
-crates.io; `publish = false` stays until they are.
+crates.io (they were free when 0.1.0 was published).
 
 ## Name
 
