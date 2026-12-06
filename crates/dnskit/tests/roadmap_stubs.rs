@@ -45,10 +45,7 @@ fn src_capture() {}
 // zone.validate: built; see ROADMAP.md for the test file.
 // zone.ttl.rrset: built; see ROADMAP.md for the test file.
 // zone.ent: built; see ROADMAP.md for the test file.
-#[test]
-#[ignore = "zone.wildcard: not built"]
-fn zone_wildcard() {}
-
+// zone.wildcard: built; see ROADMAP.md for the test file.
 // zone.lookup: built; see ROADMAP.md for the test file.
 // resp.flags: built; see ROADMAP.md for the test file.
 // resp.question.echo: built; see ROADMAP.md for the test file.

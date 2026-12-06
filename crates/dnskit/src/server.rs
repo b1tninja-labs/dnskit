@@ -17,7 +17,8 @@
 //! - **D12, ANY:** one synthesised HINFO (RFC 8482 4.2) by default, or a single `RRset` with
 //!   [`AnyPolicy::SingleRrset`]; the same on UDP and TCP and TC is never set for it.
 //! - **D9, TTL:** only 0 to 2147483647 is ever emitted (the zone loader refuses anything else).
-//! - **D10, wildcards:** not in v1 (see [`crate::zone`]). **D13:** zones come from the Rust API only.
+//! - **D10, wildcards:** opt-in per zone (see [`crate::zone`]); off by default. **D13:** zones come from the Rust API
+//!   only.
 //!
 //! # Other rules recorded here
 //!
@@ -321,7 +322,7 @@ impl Responder {
             aa: true,
             ..Body::default()
         };
-        let Some(node) = zone.node(qname) else {
+        let Some(node) = zone.node(qname).or_else(|| zone.source_of_synthesis(qname)) else {
             body.rcode = Rcode::NXDOMAIN.0;
             body.authority.push(vec![soa_record(zone)]);
             return body;
@@ -350,7 +351,8 @@ impl Responder {
             aa: true,
             ..Body::default()
         };
-        // The first owner is written in the case of the query; later owners as the zone stores them.
+        // The first owner is written in the case of the query; later owners as the zone stores them. A synthesised
+        // answer is owned by the name asked for, never by the wildcard node (RFC 4592 3.3.3).
         let mut owner = q.name.clone();
         let mut seen: Vec<Name> = vec![q.name.clone()];
         for _ in 0..MAX_CNAME_HOPS {
