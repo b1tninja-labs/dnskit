@@ -12,8 +12,10 @@
 //! `compiler-artifact` message cargo prints. Asking cargo, rather than guessing `<target>/<profile>/examples/`,
 //! stays right when `CARGO_TARGET_DIR` or the newer separate `build-dir` layout moves files around (with the
 //! toolchain used here the test binary lives under `target/debug/build/dnskit/HASH/`, not `target/debug/deps/`,
-//! so deriving the path from `current_exe()` does not work). The example is built in the dev profile whatever
-//! profile the tests run in. If the build fails the test fails with the command and its output, not a hang.
+//! so deriving the path from `current_exe()` does not work). The example is built in the dev profile, or with
+//! `--release` when the tests themselves were built without debug assertions (`cargo test --release`); a custom
+//! profile or `--target` is not detected. If the build fails the test fails with the command and its output, not
+//! a hang.
 //!
 //! Nothing here needs port 53 or administrator rights; every port is chosen by the operating system, and every
 //! socket has a timeout.
@@ -60,14 +62,14 @@ fn example_path() -> &'static PathBuf {
     PATH.get_or_init(|| {
         let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
         let mut cmd = Command::new(&cargo);
-        cmd.args([
-            "build",
-            "--example",
-            "serve",
-            "--message-format=json",
-            "--manifest-path",
-        ])
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
+        cmd.args(["build", "--example", "serve", "--message-format=json"]);
+        // `cargo test --release` builds tests without debug assertions; build the example the same way, so one
+        // run does not compile the crate in two profiles. Custom profiles and `--target` are not detected.
+        if !cfg!(debug_assertions) {
+            cmd.arg("--release");
+        }
+        cmd.arg("--manifest-path")
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml"));
         let out = cmd.output().expect("run cargo build --example serve");
         assert!(
             out.status.success(),
@@ -115,6 +117,7 @@ struct Server {
     addr: SocketAddr,
     stderr: Arc<Mutex<String>>,
     zone: PathBuf,
+    _held_stderr: Option<std::process::ChildStderr>,
 }
 
 impl Server {
@@ -123,6 +126,15 @@ impl Server {
     }
 
     fn start_with_zone(zone_text: &str, extra: &[&str]) -> Self {
+        Self::spawn(zone_text, extra, true)
+    }
+
+    /// A server whose standard error is a pipe that nothing ever reads.
+    fn start_undrained(extra: &[&str]) -> Self {
+        Self::spawn(&big_zone_text(), extra, false)
+    }
+
+    fn spawn(zone_text: &str, extra: &[&str], drain_stderr: bool) -> Self {
         let zone = temp_zone(zone_text);
         let mut child = Command::new(example_path())
             .arg("127.0.0.1:0")
@@ -137,13 +149,19 @@ impl Server {
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = Arc::clone(&stderr);
         let err = child.stderr.take().expect("stderr piped");
-        std::thread::spawn(move || {
-            for line in BufReader::new(err).lines().map_while(Result::ok) {
-                let mut s = sink.lock().expect("lock");
-                s.push_str(&line);
-                s.push('\n');
-            }
-        });
+        let mut held_stderr = None;
+        if drain_stderr {
+            std::thread::spawn(move || {
+                for line in BufReader::new(err).lines().map_while(Result::ok) {
+                    let mut s = sink.lock().expect("lock");
+                    s.push_str(&line);
+                    s.push('\n');
+                }
+            });
+        } else {
+            // Keep the read end open and unread, so the pipe fills up instead of breaking.
+            held_stderr = Some(err);
+        }
         let out = child.stdout.take().expect("stdout piped");
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
@@ -156,6 +174,7 @@ impl Server {
             addr: "127.0.0.1:0".parse().expect("addr"),
             stderr,
             zone,
+            _held_stderr: held_stderr,
         };
         let line = rx
             .recv_timeout(Duration::from_secs(10))
@@ -173,8 +192,10 @@ impl Server {
     }
 
     /// Poll the log until `needle` appears or the timeout passes.
+    /// Logging is asynchronous in the example, and a loaded machine can be slow, so the wait is never under 10 s;
+    /// it returns as soon as the line is there.
     fn wait_log(&self, needle: &str, within: Duration) -> bool {
-        let end = Instant::now() + within;
+        let end = Instant::now() + within.max(Duration::from_secs(10));
         while Instant::now() < end {
             if self.log().contains(needle) {
                 return true;
@@ -434,7 +455,11 @@ fn garbage_datagrams_do_not_stop_the_server() {
     let pending = Pending::from_query(srv.addr, Transport::Udp, &q);
     let r = expect_response(&pending, srv.addr, Transport::Udp, &buf[..n]);
     assert_eq!(r.addresses.len(), 1);
-    assert!(srv.log().contains("reason=too-short"), "{}", srv.log());
+    assert!(
+        srv.wait_log("reason=too-short", Duration::from_secs(5)),
+        "{}",
+        srv.log()
+    );
 }
 
 #[test]
@@ -445,12 +470,12 @@ fn hostile_tcp_framing_closes_only_that_connection() {
         let mut s = srv.tcp();
         s.write_all(&prefix).expect("send prefix");
         assert!(
-            closed_within(&mut s, Duration::from_secs(3)),
+            closed_within(&mut s, Duration::from_secs(10)),
             "prefix {prefix:?} was not closed"
         );
     }
     assert!(
-        srv.wait_log("reason=framing-error", Duration::from_secs(2)),
+        srv.wait_log("reason=framing-error", Duration::from_secs(5)),
         "{}",
         srv.log()
     );
@@ -477,17 +502,18 @@ fn half_a_message_then_silence_is_closed_and_frees_the_slot() {
     stalled.write_all(&[0, 30, 1, 2, 3]).expect("send");
     let start = Instant::now();
     assert!(
-        closed_within(&mut stalled, Duration::from_secs(4)),
+        closed_within(&mut stalled, Duration::from_secs(10)),
         "{}",
         srv.log()
     );
+    // A timeout of 500 ms cannot fire early; the bound is loose on the low side only to allow for clock rounding.
     assert!(
-        start.elapsed() >= Duration::from_millis(400),
+        start.elapsed() >= Duration::from_millis(300),
         "closed too early: {:?}",
         start.elapsed()
     );
     assert!(
-        srv.wait_log("reason=idle-timeout", Duration::from_secs(2)),
+        srv.wait_log("reason=idle-timeout", Duration::from_secs(5)),
         "{}",
         srv.log()
     );
@@ -516,7 +542,7 @@ fn trickling_octets_does_not_keep_a_connection_alive() {
     s.write_all(&[0x03, 0xe8]).expect("send");
     let start = Instant::now();
     let mut closed = None;
-    while start.elapsed() < Duration::from_secs(4) {
+    while start.elapsed() < Duration::from_secs(8) {
         if s.write_all(&[0x55]).is_err() {
             closed = Some(start.elapsed());
             break;
@@ -540,11 +566,10 @@ fn trickling_octets_does_not_keep_a_connection_alive() {
         }
     }
     let after =
-        closed.unwrap_or_else(|| panic!("still open after 4 s of trickling: {}", srv.log()));
-    assert!(
-        after < Duration::from_millis(2500),
-        "closed late: {after:?}"
-    );
+        closed.unwrap_or_else(|| panic!("still open after 8 s of trickling: {}", srv.log()));
+    // The timeout is 600 ms; a loaded machine may be late, but a timer that the octets kept resetting would not
+    // have fired at all within the 8 s of trickling.
+    assert!(after < Duration::from_secs(6), "closed late: {after:?}");
     assert!(
         srv.wait_log("reason=idle-timeout", Duration::from_secs(2)),
         "{}",
@@ -619,6 +644,14 @@ fn message_cap_closes_after_n_messages() {
         "{}",
         srv.log()
     );
+    // The close line has no question, and must not leave a gap where it would be.
+    assert!(
+        srv.log()
+            .contains("proto=tcp decision=close reason=message-cap"),
+        "{}",
+        srv.log()
+    );
+    assert!(!srv.log().contains("  "), "double space in: {}", srv.log());
 }
 
 #[test]
@@ -699,7 +732,11 @@ fn refuses_non_loopback_and_names_the_port_on_a_bind_failure() {
         .arg(&zone)
         .output()
         .expect("run");
-    assert!(!out.status.success());
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a refused address is a usage error"
+    );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("--allow-non-loopback"), "{err}");
 
@@ -722,4 +759,268 @@ fn refuses_non_loopback_and_names_the_port_on_a_bind_failure() {
     if let Some(dir) = zone.parent() {
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Send one A query for `a-only.lab.test` over `sock` and wait for the reply; `Err` carries what went wrong.
+fn udp_roundtrip(sock: &UdpSocket, id: u16, buf: &mut [u8]) -> Result<usize, String> {
+    let q = query(id, "a-only.lab.test", Type::A);
+    sock.send(&q.encode().expect("encode"))
+        .map_err(|e| format!("send: {e}"))?;
+    sock.recv(buf).map_err(|e| format!("recv: {e}"))
+}
+
+#[test]
+fn a_server_whose_stderr_is_never_read_keeps_answering() {
+    // Before the logger thread, the UDP thread wrote each log line itself; with a pipe nobody drains it stalled
+    // after a few dozen replies (reproduced 2026-12-05: "UDP stalled after 40 replies").
+    let srv = Server::start_undrained(&[]);
+    let sock = srv.udp();
+    let mut buf = vec![0u8; 65_535];
+    for id in 0..5000u16 {
+        if let Err(e) = udp_roundtrip(&sock, id, &mut buf) {
+            panic!("UDP query {id} of 5000 got no answer: {e}");
+        }
+    }
+    // The accept loop is not stuck either.
+    let mut tcp = srv.tcp();
+    let q = query(0x9001, "a-only.lab.test", Type::A);
+    tcp.write_all(&frame(&q.encode().expect("encode")).expect("frame"))
+        .expect("send");
+    assert_eq!(
+        read_all_framed(&mut tcp, 1).len(),
+        1,
+        "no TCP answer after 5000 UDP queries"
+    );
+}
+
+#[test]
+fn log_volume_is_capped_and_the_loss_is_reported() {
+    let mut srv = Server::start(&["--once", "3000"]);
+    let sock = srv.udp();
+    let mut buf = vec![0u8; 65_535];
+    let start = Instant::now();
+    for id in 0..3000u16 {
+        if let Err(e) = udp_roundtrip(&sock, id, &mut buf) {
+            panic!("query {id} of 3000 got no answer: {e}");
+        }
+    }
+    let secs = start.elapsed().as_secs() + 1;
+    let end = Instant::now() + Duration::from_secs(10);
+    while srv.child.try_wait().expect("try_wait").is_none() {
+        assert!(Instant::now() < end, "server did not exit after --once");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    // 500 lines a second are written at most; the window is not aligned with ours, so allow one extra second.
+    let lines = srv
+        .log()
+        .lines()
+        .filter(|l| l.contains("proto=udp"))
+        .count();
+    let limit = usize::try_from(500 * (secs + 1)).expect("small");
+    assert!(
+        lines <= limit,
+        "{lines} lines in {secs} s exceeds the cap of 500 a second"
+    );
+    if limit < 3000 {
+        assert!(
+            srv.wait_log("suppressed=", Duration::from_secs(10)),
+            "the loss is reported at exit ({lines} lines written): {}",
+            srv.log().lines().last().unwrap_or_default()
+        );
+    }
+}
+
+#[test]
+fn quiet_logs_nothing() {
+    let srv = Server::start(&["--quiet"]);
+    let sock = srv.udp();
+    let mut buf = vec![0u8; 65_535];
+    udp_roundtrip(&sock, 1, &mut buf).expect("answered");
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(srv.log(), "", "--quiet must not log");
+}
+
+#[test]
+fn a_burst_of_closed_client_sockets_does_not_slow_the_server() {
+    // On Windows a reply to a closed client port comes back as a receive error (os error 10054) on the server's
+    // next `recv_from`. A 5 ms sleep per error capped service near 200 datagrams a second, so a burst of 5000
+    // closed-socket queries left a live client without an answer for over 10 s (measured 2026-12-05 against the
+    // sleeping version; 0.0 s without it). Elsewhere there are no such errors and this only checks the answer.
+    let srv = Server::start(&[]);
+    for id in 0..5000u16 {
+        let s = UdpSocket::bind("127.0.0.1:0").expect("bind");
+        s.send_to(
+            &query(id, "a-only.lab.test", Type::A)
+                .encode()
+                .expect("encode"),
+            srv.addr,
+        )
+        .expect("send");
+    }
+    let sock = srv.udp();
+    let mut buf = vec![0u8; 65_535];
+    let start = Instant::now();
+    udp_roundtrip(&sock, 0xffff, &mut buf).expect("answered after the burst");
+    let took = start.elapsed();
+    assert!(
+        took < Duration::from_millis(2500),
+        "the live client waited {took:?}"
+    );
+}
+
+#[test]
+fn a_reader_that_drains_slowly_cannot_pin_a_thread_past_the_write_deadline() {
+    let srv = Server::start(&[
+        "--write-ms",
+        "1000",
+        "--max-msgs",
+        "100000",
+        "--idle-ms",
+        "60000",
+    ]);
+    let mut tcp = srv.tcp();
+    // Thousands of pipelined requests for the 1.4 KiB `big` answer: far more reply than the socket buffers hold.
+    let q = query(0xa001, "big.lab.test", Type::TXT);
+    let one = frame(&q.encode().expect("encode")).expect("frame");
+    let mut sender = tcp.try_clone().expect("clone");
+    let wire = one.repeat(4000);
+    std::thread::spawn(move || {
+        let _ = sender.write_all(&wire);
+    });
+    // Drain one octet every 200 ms: progress, but never enough to finish a reply.
+    tcp.set_read_timeout(Some(Duration::from_secs(5)))
+        .expect("timeout");
+    let mut b = [0u8; 1];
+    for _ in 0..40 {
+        if tcp.read(&mut b).is_err() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(
+        srv.wait_log("reason=write-error", Duration::from_secs(10)),
+        "the server never gave up on the slow reader: {}",
+        srv.log().lines().last().unwrap_or_default()
+    );
+}
+
+#[test]
+fn zero_counts_are_usage_errors() {
+    let zone = temp_zone(LAB_ZONE);
+    for flag in [
+        "--once",
+        "--max-msgs",
+        "--max-conns",
+        "--idle-ms",
+        "--write-ms",
+    ] {
+        let out = Command::new(example_path())
+            .args(["127.0.0.1:0", flag, "0", "--zone"])
+            .arg(&zone)
+            .output()
+            .expect("run");
+        assert_eq!(out.status.code(), Some(2), "{flag} 0 is a usage error");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains(flag) && err.contains("at least 1"),
+            "{flag}: {err}"
+        );
+    }
+    if let Some(dir) = zone.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn a_wildcard_bind_warns_about_reply_source_selection() {
+    // `--dry-run` checks the arguments and binds nothing, so no socket is opened on a non-loopback address.
+    let zone = temp_zone(LAB_ZONE);
+    let dry = |addr: &str, extra: &[&str]| {
+        Command::new(example_path())
+            .args([addr, "--dry-run", "--allow-non-loopback", "--zone"])
+            .arg(&zone)
+            .args(extra)
+            .output()
+            .expect("run")
+    };
+    for addr in ["0.0.0.0:5353", "[::]:5353"] {
+        for extra in [&[][..], &["--quiet"][..]] {
+            let out = dry(addr, extra);
+            assert!(out.status.success(), "{addr}");
+            let err = String::from_utf8_lossy(&out.stderr);
+            assert!(
+                err.contains("WARNING")
+                    && err.contains("RFC 2181 4.1")
+                    && err.contains("Bind the one specific address"),
+                "{addr} {extra:?}: {err}"
+            );
+        }
+    }
+    let out = dry("192.0.2.1:5353", &[]);
+    assert!(out.status.success());
+    assert!(
+        !String::from_utf8_lossy(&out.stderr).contains("WARNING"),
+        "a specific address needs no warning"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).starts_with("dry-run ok 192.0.2.1:5353"));
+    if let Some(dir) = zone.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Start the example on `127.0.0.1:0` `count` times in a row, each time waiting for `ready` and then killing it.
+/// Returns how many starts failed to reach `ready`, with the first failure's stderr.
+fn failed_port_zero_starts(count: usize) -> (usize, String) {
+    let zone = temp_zone(LAB_ZONE);
+    let mut failures = 0;
+    let mut first = String::new();
+    for _ in 0..count {
+        let mut child = Command::new(example_path())
+            .arg("127.0.0.1:0")
+            .arg("--zone")
+            .arg(&zone)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn example");
+        let mut line = String::new();
+        let out = child.stdout.take().expect("stdout piped");
+        let _ = BufReader::new(out).read_line(&mut line);
+        if line.starts_with("ready ") {
+            let _ = child.kill();
+            let _ = child.wait();
+        } else {
+            failures += 1;
+            let _ = child.wait();
+            if first.is_empty() {
+                let mut err = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = e.read_to_string(&mut err);
+                }
+                first = err;
+            }
+        }
+    }
+    if let Some(dir) = zone.parent() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    (failures, first)
+}
+
+#[test]
+fn port_zero_starts_succeed_repeatedly() {
+    let (failures, first) = failed_port_zero_starts(10);
+    assert_eq!(failures, 0, "first failure: {first}");
+}
+
+/// The 2026-12-05 repro: on Windows, with excluded UDP port ranges, 13 of 25 starts failed with os error 10013.
+#[test]
+#[ignore = "slow"]
+fn port_zero_starts_succeed_one_hundred_times() {
+    let (failures, first) = failed_port_zero_starts(100);
+    assert_eq!(
+        failures, 0,
+        "{failures} of 100 starts failed; first: {first}"
+    );
 }

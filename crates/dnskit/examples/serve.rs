@@ -14,12 +14,23 @@
 //!   --max-conns N          TCP connections served at once (default 32); further ones are closed at once
 //!   --idle-ms N            close a TCP connection that completes no whole message for N ms (default 10000)
 //!   --max-msgs N           close a TCP connection after N messages (default 100)
+//!   --write-ms N           give a TCP reply N ms in total to be written, however it trickles out (default 5000)
+//!   --quiet                log nothing on standard error
+//!   --dry-run              check the arguments, print any warning, bind nothing, exit 0
 //!   --check-peer ADDR      print whether a request from that peer would be answered, then exit (test hook)
 //! ```
+//!
+//! Every count and duration must be at least 1; `0` is refused as a usage error (exit status 2).
 //!
 //! On start it prints `ready ADDR` on standard output (the real port when 0 was asked for). It logs one line per
 //! decision on standard error: peer, transport, the question when one parses, and the decision. Payloads are
 //! never logged, and the question name is printed in debug form so a hostile name cannot forge a log line.
+//!
+//! Logging never blocks the server. Lines go through a bounded queue to one logger thread; when the queue is full
+//! the line is dropped and counted, and the logger writes at most [`LOG_LINES_PER_SECOND`] lines per second and
+//! counts the rest as suppressed. The counts are reported every [`LOG_REPORT_EVERY`] while they change, and at the
+//! `--once` exit. If standard error is a pipe nobody reads, the logger thread blocks and lines are dropped; the
+//! UDP thread and the accept loop never wait for it.
 
 use dnskit::server::{Config, DropReason, Reply, RequestContext, Responder, Transport};
 use dnskit::stream::{self, Reassembler};
@@ -28,8 +39,9 @@ use dnskit::zone::{ZoneSet, text};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -38,8 +50,16 @@ const MAX_ZONE_FILE: u64 = 1 << 20;
 /// The largest request a TCP peer may frame. Real queries are a few hundred octets; this bounds each connection's
 /// buffer, so memory is at most `max_conns * (MAX_REQUEST + 2)` plus read buffers.
 const MAX_REQUEST: usize = 16 * 1024;
-/// How long a reply write may block before the connection is given up on.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The default total time one reply may take to be written, however slowly the peer reads it.
+const DEFAULT_WRITE_DEADLINE: Duration = Duration::from_secs(5);
+/// How many log lines wait for the logger thread before further ones are dropped.
+const LOG_QUEUE: usize = 1024;
+/// The most lines the logger writes in one second; the rest are counted as suppressed.
+const LOG_LINES_PER_SECOND: u32 = 500;
+/// How often the logger reports its drop and suppression counts while they are changing.
+const LOG_REPORT_EVERY: Duration = Duration::from_secs(10);
+/// How many fresh UDP ports are tried, when asked for port 0, to find one that TCP can also bind.
+const PORT_ZERO_ATTEMPTS: usize = 200;
 
 /// Parsed command line.
 struct Options {
@@ -50,6 +70,9 @@ struct Options {
     max_conns: usize,
     idle: Duration,
     max_msgs: usize,
+    write_deadline: Duration,
+    quiet: bool,
+    dry_run: bool,
     check_peer: Option<SocketAddr>,
 }
 
@@ -62,6 +85,7 @@ struct Shared {
     max_conns: usize,
     idle: Duration,
     max_msgs: usize,
+    write_deadline: Duration,
 }
 
 /// Counts one live TCP connection; the count falls when this is dropped, even if the thread panics.
@@ -73,12 +97,112 @@ impl Drop for ConnGuard {
     }
 }
 
+/// The queue to the logger thread; unset with `--quiet`, so nothing is logged.
+static LOG_TX: OnceLock<SyncSender<String>> = OnceLock::new();
+/// Lines dropped because the queue was full (the logger thread was blocked or behind).
+static LOG_DROPPED: AtomicU64 = AtomicU64::new(0);
+/// Lines the logger took off the queue but did not write because of the per-second limit.
+static LOG_SUPPRESSED: AtomicU64 = AtomicU64::new(0);
+
+/// The one line that reports the log counts, or `None` when nothing was lost.
+fn log_counts_line() -> Option<String> {
+    let dropped = LOG_DROPPED.load(Ordering::Relaxed);
+    let suppressed = LOG_SUPPRESSED.load(Ordering::Relaxed);
+    (dropped > 0 || suppressed > 0).then(|| {
+        format!(
+            "log: dropped={dropped} (queue full) suppressed={suppressed} (over {LOG_LINES_PER_SECOND} lines a second)"
+        )
+    })
+}
+
+/// Write one line to standard error. A failed write (closed stderr) is ignored; `eprintln!` would panic on it.
+fn write_stderr(line: &str) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
+/// The logger thread: writes queued lines, at most [`LOG_LINES_PER_SECOND`] a second.
+fn logger_thread(rx: &mpsc::Receiver<String>) {
+    let mut window = Instant::now();
+    let mut in_window = 0u32;
+    let mut last_report = Instant::now();
+    let mut reported = (0, 0);
+    loop {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(line) => {
+                if window.elapsed() >= Duration::from_secs(1) {
+                    window = Instant::now();
+                    in_window = 0;
+                }
+                if in_window < LOG_LINES_PER_SECOND {
+                    in_window += 1;
+                    write_stderr(&line);
+                } else {
+                    LOG_SUPPRESSED.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        if last_report.elapsed() >= LOG_REPORT_EVERY {
+            last_report = Instant::now();
+            let now = (
+                LOG_DROPPED.load(Ordering::Relaxed),
+                LOG_SUPPRESSED.load(Ordering::Relaxed),
+            );
+            if now != reported {
+                reported = now;
+                if let Some(line) = log_counts_line() {
+                    write_stderr(&line);
+                }
+            }
+        }
+    }
+}
+
+/// Start the logger thread, unless `quiet`.
+fn start_logger(quiet: bool) -> Result<(), String> {
+    if quiet {
+        return Ok(());
+    }
+    let (tx, rx) = mpsc::sync_channel(LOG_QUEUE);
+    thread::Builder::new()
+        .name("logger".into())
+        .spawn(move || logger_thread(&rx))
+        .map_err(|e| format!("cannot start the logger thread: {e}"))?;
+    let _ = LOG_TX.set(tx);
+    Ok(())
+}
+
+/// Queue one line without ever waiting: a full queue drops the line and counts it.
+fn log_line(line: String) {
+    if let Some(tx) = LOG_TX.get() {
+        match tx.try_send(line) {
+            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
+            Err(TrySendError::Full(_)) => {
+                LOG_DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+}
+
+/// Report the log counts at exit. Written from its own thread, because standard error may be a pipe nobody reads
+/// and the exit must not wait for it.
+fn report_log_counts_at_exit() {
+    if let Some(line) = log_counts_line() {
+        let _ = thread::Builder::new()
+            .name("log-report".into())
+            .spawn(move || write_stderr(&line));
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn log(peer: SocketAddr, proto: &str, question: &str, decision: &str) {
-    // `writeln!` to a closed stderr is an error to ignore; `eprintln!` would panic on it.
-    let _ = writeln!(
-        io::stderr(),
-        "peer={peer} proto={proto} {question} {decision}"
-    );
+    let line = if question.is_empty() {
+        format!("peer={peer} proto={proto} {decision}")
+    } else {
+        format!("peer={peer} proto={proto} {question} {decision}")
+    };
+    log_line(line);
 }
 
 /// Whether a reply to this source address is allowed: not unspecified, multicast, broadcast, or port 0.
@@ -152,6 +276,7 @@ impl Shared {
         if self.once.is_some_and(|limit| n >= limit) {
             // Let the last reply leave the socket before the process goes.
             thread::sleep(Duration::from_millis(200));
+            report_log_counts_at_exit();
             std::process::exit(0);
         }
     }
@@ -165,9 +290,13 @@ fn udp_loop(sock: &UdpSocket, shared: &Shared) {
             Ok(x) => x,
             Err(e) => {
                 // Windows reports an earlier ICMP port-unreachable as a receive error (ConnectionReset). It
-                // is not fatal and says nothing about this datagram: log and keep serving.
-                let _ = writeln!(io::stderr(), "udp recv error: {} ({:?})", e, e.kind());
-                thread::sleep(Duration::from_millis(5));
+                // is not fatal and says nothing about this datagram: log and keep serving at once. Each one
+                // stands for one earlier send, so a flow of them is not a spin and must not be slowed. Any
+                // other error could repeat without end, so that kind waits a moment.
+                log_line(format!("udp recv error: {} ({:?})", e, e.kind()));
+                if e.kind() != io::ErrorKind::ConnectionReset {
+                    thread::sleep(Duration::from_millis(5));
+                }
                 continue;
             }
         };
@@ -188,11 +317,29 @@ fn udp_loop(sock: &UdpSocket, shared: &Shared) {
     }
 }
 
+/// Write all of `buf` within `total` from now, however the peer drains it. `set_write_timeout` bounds one call, and a
+/// peer that takes a few octets just before each call expires would keep a loop of calls going for ever; here every
+/// call gets only what is left of one overall deadline.
+fn write_within(stream: &mut TcpStream, mut buf: &[u8], total: Duration) -> io::Result<()> {
+    let end = Instant::now() + total;
+    while !buf.is_empty() {
+        let left = end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_write_timeout(Some(left))?;
+        match stream.write(buf) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => buf = buf.get(n..).unwrap_or_default(),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Serve one TCP connection until it ends. Returns the reason, for the log.
 fn serve_tcp(stream: &mut TcpStream, peer: SocketAddr, shared: &Shared) -> &'static str {
-    if stream.set_write_timeout(Some(WRITE_TIMEOUT)).is_err() {
-        return "set-write-timeout-failed";
-    }
     let mut reassembler = Reassembler::new(MAX_REQUEST);
     let mut buf = [0u8; 4096];
     // RFC 7766 6.2.3: the idle timer is reset by a whole message, not by octets. A peer that trickles one octet
@@ -240,8 +387,9 @@ fn serve_tcp(stream: &mut TcpStream, peer: SocketAddr, shared: &Shared) -> &'sta
                         let Ok(framed) = stream::frame(&reply) else {
                             return "frame-failed";
                         };
-                        // One write per reply, length prefix and message together (RFC 7766 8).
-                        if stream.write_all(&framed).is_err() {
+                        // One write per reply, length prefix and message together (RFC 7766 8); a reply that
+                        // does not go out in one call is continued under the same overall deadline.
+                        if write_within(stream, &framed, shared.write_deadline).is_err() {
                             return "write-error";
                         }
                         shared.after_send();
@@ -264,7 +412,7 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
         let mut stream = match conn {
             Ok(s) => s,
             Err(e) => {
-                let _ = writeln!(io::stderr(), "tcp accept error: {:?}", e.kind());
+                log_line(format!("tcp accept error: {:?}", e.kind()));
                 thread::sleep(Duration::from_millis(10));
                 continue;
             }
@@ -308,6 +456,9 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         max_conns: 32,
         idle: Duration::from_secs(10),
         max_msgs: 100,
+        write_deadline: DEFAULT_WRITE_DEADLINE,
+        quiet: false,
+        dry_run: false,
         check_peer: None,
     };
     let mut it = args.iter();
@@ -316,15 +467,13 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
         match arg.as_str() {
             "--zone" => o.zones.push(value("--zone")?),
             "--allow-non-loopback" => o.allow_non_loopback = true,
-            "--once" => o.once = Some(num(&value("--once")?)?),
-            "--max-conns" => o.max_conns = num(&value("--max-conns")?)?,
-            "--max-msgs" => o.max_msgs = num(&value("--max-msgs")?)?,
-            "--idle-ms" => {
-                let ms: u64 = value("--idle-ms")?
-                    .parse()
-                    .map_err(|_| "--idle-ms needs a number".to_owned())?;
-                o.idle = Duration::from_millis(ms);
-            }
+            "--quiet" => o.quiet = true,
+            "--dry-run" => o.dry_run = true,
+            "--once" => o.once = Some(num("--once", &value("--once")?)?),
+            "--max-conns" => o.max_conns = num("--max-conns", &value("--max-conns")?)?,
+            "--max-msgs" => o.max_msgs = num("--max-msgs", &value("--max-msgs")?)?,
+            "--idle-ms" => o.idle = millis("--idle-ms", &value("--idle-ms")?)?,
+            "--write-ms" => o.write_deadline = millis("--write-ms", &value("--write-ms")?)?,
             "--check-peer" => {
                 o.check_peer = Some(
                     value("--check-peer")?
@@ -346,8 +495,23 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-fn num(s: &str) -> Result<usize, String> {
-    s.parse().map_err(|_| format!("{s:?} is not a number"))
+/// A count that must be at least 1: `--once 0` would exit after the first reply and `--max-msgs 0` would serve one,
+/// so a zero is refused rather than guessed at.
+fn num(name: &str, s: &str) -> Result<usize, String> {
+    match s.parse::<usize>() {
+        Ok(0) => Err(format!("{name} must be at least 1, not 0")),
+        Ok(n) => Ok(n),
+        Err(_) => Err(format!("{name}: {s:?} is not a number")),
+    }
+}
+
+/// A duration in milliseconds that must be at least 1.
+fn millis(name: &str, s: &str) -> Result<Duration, String> {
+    match s.parse::<u64>() {
+        Ok(0) => Err(format!("{name} must be at least 1, not 0")),
+        Ok(ms) => Ok(Duration::from_millis(ms)),
+        Err(_) => Err(format!("{name}: {s:?} is not a number")),
+    }
 }
 
 fn load_zones(files: &[String]) -> Result<ZoneSet, String> {
@@ -360,7 +524,7 @@ fn load_zones(files: &[String]) -> Result<ZoneSet, String> {
         let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
         let zone = text::parse(&bytes).map_err(|e| format!("{file}: {e}"))?;
         for w in zone.warnings() {
-            let _ = writeln!(io::stderr(), "{file}: warning: {w:?}");
+            log_line(format!("{file}: warning: {w:?}"));
         }
         set.insert(zone)
             .map_err(|d| format!("{file}: zone {} is already loaded", d.0))?;
@@ -368,66 +532,91 @@ fn load_zones(files: &[String]) -> Result<ZoneSet, String> {
     Ok(set)
 }
 
-/// The likely cause of a bind failure, in words a person can act on.
-fn bind_hint(e: &io::Error) -> &'static str {
-    match e.kind() {
-        io::ErrorKind::AddrInUse => {
+/// The likely cause of a bind failure, in words a person can act on. `ephemeral` is true when port 0 was asked for,
+/// so the port in the message was chosen by the operating system and "ports below 1024" cannot be the cause.
+fn bind_hint(e: &io::Error, ephemeral: bool) -> &'static str {
+    match (e.kind(), ephemeral) {
+        (io::ErrorKind::AddrInUse, false) => {
             "another process already holds this port (another DNS server, a previous run of this one, or on Windows \
              a port reserved by the system)"
         }
-        io::ErrorKind::PermissionDenied => {
-            "ports below 1024 need root or administrator rights, and on Windows some ranges are reserved (see \
-             `netsh int ipv4 show excludedportrange protocol=udp`)"
+        (io::ErrorKind::AddrInUse, true) => {
+            "the port the operating system chose is already in use by another socket on this transport"
         }
-        io::ErrorKind::AddrNotAvailable => {
+        (io::ErrorKind::PermissionDenied, false) => {
+            "ports below 1024 need root or administrator rights, and on Windows some ranges are reserved (see \
+             `netsh int ipv4 show excludedportrange protocol=tcp` and `protocol=udp`)"
+        }
+        (io::ErrorKind::PermissionDenied, true) => {
+            "the port came from the operating system, so rights are not the cause; on Windows a port can be in an \
+             excluded range for one transport and not the other (see `netsh int ipv4 show excludedportrange \
+             protocol=tcp` and `protocol=udp`)"
+        }
+        (io::ErrorKind::AddrNotAvailable, _) => {
             "this address is not assigned to any interface of this host"
         }
         _ => "see the error",
     }
 }
 
-/// Bind the TCP listener, then the UDP socket on the same port. With port 0 a collision on the UDP side retries.
-fn bind(addr: SocketAddr) -> Result<(TcpListener, UdpSocket), String> {
-    let attempts = if addr.port() == 0 { 16 } else { 1 };
-    let mut last = String::new();
-    for _ in 0..attempts {
-        let tcp = TcpListener::bind(addr).map_err(|e| {
-            format!(
-                "cannot bind TCP {addr} (port {}): {e}: {}",
-                addr.port(),
-                bind_hint(&e)
-            )
-        })?;
-        let real = tcp.local_addr().map_err(|e| e.to_string())?;
-        match UdpSocket::bind(real) {
-            Ok(udp) => return Ok((tcp, udp)),
-            Err(e) => {
-                last = format!(
-                    "cannot bind UDP {real} (port {}): {e}: {}",
-                    real.port(),
-                    bind_hint(&e)
-                );
-            }
-        }
-    }
-    Err(last)
+/// A bind failure for one transport, naming the port and the likely cause.
+fn bind_error(transport: &str, addr: SocketAddr, ephemeral: bool, e: &io::Error) -> String {
+    format!(
+        "cannot bind {transport} {addr} (port {}): {e}: {}",
+        addr.port(),
+        bind_hint(e, ephemeral)
+    )
 }
 
-fn run() -> Result<(), String> {
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|a| {
-            a.into_string()
-                .map_err(|_| "argument is not valid UTF-8".to_owned())
-        })
-        .collect::<Result<_, _>>()?;
-    let o = parse_args(&args)?;
-    if !o.addr.ip().is_loopback() && !o.allow_non_loopback {
-        return Err(format!(
-            "refusing to bind {}: it is not a loopback address; pass --allow-non-loopback to serve beyond this host",
-            o.addr
-        ));
+/// Bind the TCP listener and the UDP socket on one port.
+///
+/// A named port binds TCP, then UDP, once. Port 0 binds UDP first, so the operating system picks a port it will
+/// give to UDP (it skips the ranges it excludes for UDP), and then asks TCP for that same port. If TCP refuses it (in
+/// use, or excluded for TCP on Windows) the UDP socket is dropped and the next attempt gets a fresh UDP port from
+/// the operating system, up to [`PORT_ZERO_ATTEMPTS`] times. The reverse order, TCP first, failed in practice: on
+/// Windows the TCP ephemeral ports are handed out one after another, so a retry lands next to the last try, and a
+/// run of excluded UDP ranges swallowed every retry.
+fn bind(addr: SocketAddr) -> Result<(TcpListener, UdpSocket), String> {
+    if addr.port() != 0 {
+        let tcp = TcpListener::bind(addr).map_err(|e| bind_error("TCP", addr, false, &e))?;
+        let udp = UdpSocket::bind(addr).map_err(|e| bind_error("UDP", addr, false, &e))?;
+        return Ok((tcp, udp));
     }
+    let mut last = String::new();
+    for _ in 0..PORT_ZERO_ATTEMPTS {
+        let udp = match UdpSocket::bind(addr) {
+            Ok(udp) => udp,
+            Err(e) => {
+                last = bind_error("UDP", addr, true, &e);
+                continue;
+            }
+        };
+        let real = udp.local_addr().map_err(|e| e.to_string())?;
+        match TcpListener::bind(real) {
+            Ok(tcp) => return Ok((tcp, udp)),
+            Err(e) => last = bind_error("TCP", real, true, &e),
+        }
+    }
+    Err(format!(
+        "{last} (gave up after {PORT_ZERO_ATTEMPTS} attempts, each with a fresh port)"
+    ))
+}
+
+/// What a wildcard bind costs, as a warning; `None` for a specific address.
+fn wildcard_warning(addr: SocketAddr) -> Option<String> {
+    addr.ip().to_canonical().is_unspecified().then(|| {
+        format!(
+            "serve: WARNING: {addr} is a wildcard address. A UDP reply must leave from the address the query was sent \
+             to (RFC 2181 4.1), and a socket bound to a wildcard lets the operating system choose the reply's source \
+             address from its routing table. This example does not control that (it does not use IP_PKTINFO), so on a \
+             host with more than one address a client can get a reply from an address it did not ask and discard it. \
+             Bind the one specific address clients are told to use, not a wildcard."
+        )
+    })
+}
+
+fn run(o: &Options) -> Result<(), String> {
+    start_logger(o.quiet)?;
     let responder = Responder::new(load_zones(&o.zones)?, Config::default());
 
     if let Some(peer) = o.check_peer {
@@ -455,6 +644,7 @@ fn run() -> Result<(), String> {
         max_conns: o.max_conns,
         idle: o.idle,
         max_msgs: o.max_msgs,
+        write_deadline: o.write_deadline,
     });
     println!("ready {real}");
     let _ = io::stdout().flush();
@@ -468,11 +658,45 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
+/// Parse the command line and apply the address policy. An error here is a usage error.
+fn usage() -> Result<Options, String> {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| {
+            a.into_string()
+                .map_err(|_| "argument is not valid UTF-8".to_owned())
+        })
+        .collect::<Result<_, _>>()?;
+    let o = parse_args(&args)?;
+    if !o.addr.ip().is_loopback() && !o.allow_non_loopback {
+        return Err(format!(
+            "refusing to bind {}: it is not a loopback address; pass --allow-non-loopback to serve beyond this host",
+            o.addr
+        ));
+    }
+    Ok(o)
+}
+
 fn main() -> ExitCode {
-    match run() {
+    let o = match usage() {
+        Ok(o) => o,
+        Err(msg) => {
+            write_stderr(&format!("serve: {msg}"));
+            return ExitCode::from(2);
+        }
+    };
+    // Printed straight to standard error, before the logger exists, so `--quiet` does not hide it.
+    if let Some(warning) = wildcard_warning(o.addr) {
+        write_stderr(&warning);
+    }
+    if o.dry_run {
+        println!("dry-run ok {}", o.addr);
+        return ExitCode::SUCCESS;
+    }
+    match run(&o) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            let _ = writeln!(io::stderr(), "serve: {msg}");
+            write_stderr(&format!("serve: {msg}"));
             ExitCode::from(1)
         }
     }

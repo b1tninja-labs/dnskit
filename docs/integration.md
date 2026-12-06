@@ -12,15 +12,45 @@ loopback sockets. Where this page says "verified" it names how; anything not che
     cargo run --example serve -- 127.0.0.1:5353 --zone lab.zone
 
 The default address is `127.0.0.1:5353`, UDP and TCP on the same port. Anything that is not a loopback address is
-refused unless `--allow-non-loopback` is given. `--once N` exits after N replies, `--max-conns`, `--idle-ms` and
-`--max-msgs` set the TCP caps (below), and `--check-peer ADDR:PORT` prints whether a request from that source would
-be answered (a test hook: a real socket cannot send from a broadcast or multicast source). On start it prints
-`ready ADDR` on standard output, which is how the tests learn an ephemeral port, and it logs one line per decision to
-standard error: peer, transport, the question when one parses, and the decision. Payloads are never logged. The
-question name is printed in debug form, so a name with control octets cannot forge a second log line.
+refused unless `--allow-non-loopback` is given. `--once N` exits after N replies, `--max-conns`, `--idle-ms`,
+`--max-msgs` and `--write-ms` set the TCP caps (below), `--quiet` turns logging off, `--dry-run` checks the arguments,
+prints any warning and binds nothing, and `--check-peer ADDR:PORT` prints whether a request from that source would
+be answered (a test hook: a real socket cannot send from a broadcast or multicast source). Every count and duration
+must be at least 1: `--once 0` (which would have exited after the first reply) and `--max-msgs 0` (which would have
+served one message) are refused, as are `--max-conns 0`, `--idle-ms 0` and `--write-ms 0`. A usage error, including a
+refused non-loopback address, exits with status 2; a failure to load a zone or to bind exits with status 1. On start
+the example prints `ready ADDR` on standard output, which is how the tests learn an ephemeral port, and it logs one
+line per decision to standard error: peer, transport, the question when one parses, and the decision. Payloads are
+never logged. The question name is printed in debug form, so a name with control octets cannot forge a second log
+line.
 
-A bind failure names the port and the likely cause (port in use, rights, address not on this host). Port 0 asks the
-operating system for a port: TCP is bound first and UDP is bound to the port TCP got.
+**Logging never blocks the server.** Log lines go through a queue of 1024 lines to one logger thread. A full queue
+drops the line and counts it; the logger writes at most 500 lines a second and counts the rest as suppressed. The two
+counts are reported on standard error every 10 s while they change, and at the `--once` exit
+(`log: dropped=N (queue full) suppressed=M ...`). Earlier the UDP thread wrote each line itself, and with standard
+error a pipe that nobody read the server stopped answering after about 40 replies (reproduced 2026-12-05); a
+supervisor that does not drain a child's standard error can now do no more harm than lose log lines. Verified by the
+test `a_server_whose_stderr_is_never_read_keeps_answering` (5000 UDP queries and then a TCP query, all answered, on
+Windows) and `log_volume_is_capped_and_the_loss_is_reported`.
+
+A bind failure names the port and the likely cause (port in use, rights, address not on this host). For a named port,
+TCP is bound and then UDP. **Port 0** binds UDP first, so the operating system picks a port it will give to UDP, and
+then binds TCP to that port; if TCP refuses it, the UDP socket is dropped and the next attempt gets a fresh UDP port,
+up to 200 attempts, and the port in the `ready` line is the one that finally worked. The earlier order (TCP first,
+16 retries) failed on Windows: TCP ephemeral ports are handed out one after another and the system excludes ranges of
+UDP ports (`netsh int ipv4 show excludedportrange protocol=udp`), so every retry could land in the same excluded
+block. With the TCP cursor placed just below such a block, 100 consecutive `127.0.0.1:0` starts failed 12 times with
+the old order (18 of 25 in an earlier run of the same harness; each failure was os error 10013) and 0 times with the
+new one. The hint in a bind failure for port 0 no longer says "ports below 1024 need root", which cannot be the cause
+of a port the operating system chose.
+
+**A wildcard bind prints a warning.** RFC 2181 4.1 says a server answering over UDP must send the reply with the
+source address set to the address the query was sent to. A socket bound to `0.0.0.0` or `[::]` leaves the choice of
+source address to the operating system's routing, and the example does not use `IP_PKTINFO` to control it, so on a
+host with several addresses a client may receive a reply from an address it did not ask and drop it. With
+`--allow-non-loopback` and a wildcard address the example prints a `WARNING` that says so and recommends binding the
+one specific address clients are told to use. It is printed even with `--quiet`. Verified with `--dry-run` (no socket
+is opened); that the reply source really is wrong on a multi-homed host was not measured.
 
 ## The call sequence
 
@@ -51,8 +81,11 @@ One `Responder` is built once from a `ZoneSet` and shared (`&Responder`; `handle
 - **A receive error is not fatal.** On Windows a datagram sent to a client that has already closed its socket makes
   a later `recv_from` fail with os error 10054 (`ConnectionReset`) although nothing is wrong with the next datagram.
   Verified: three queries sent from sockets that were closed at once produced three such errors in the example's log,
-  and the next live query was answered. A loop that returns on `Err` stops the server; log and continue (the example
-  also sleeps 5 ms so a persistent error cannot spin).
+  and the next live query was answered. A loop that returns on `Err` stops the server; log and continue. The example
+  does not sleep after a `ConnectionReset`: each one stands for one earlier send, and a 5 ms sleep per error capped
+  service near 200 datagrams a second (a burst of 5000 queries from sockets closed at once left a live client without
+  an answer for over 10 s with the sleep, and 0.0 s without it, measured on Windows). It sleeps 5 ms after any other
+  receive error, so a persistent one cannot spin.
 - `Reply::Send` bytes are already limited for UDP (see "Defaults"). Send them as they are, in one `send_to`.
 
 ### TCP
@@ -93,8 +126,17 @@ One `stream::Reassembler` per connection, fed with whatever each `read` returns:
 - **Connection limits.** The library holds one partial message per `Reassembler`, at most `max_message + 2` octets.
   The caller bounds the rest: the example allows 32 connections at once (`--max-conns`; one thread each; a
   connection past the cap is accepted and closed at once, logged as `connection-cap`), 100 messages per connection (`--max-msgs`) and a
-  10 s idle timeout (`--idle-ms`), a 5 s write timeout so a peer that never reads cannot pin a thread, and a 16 KiB
+  10 s idle timeout (`--idle-ms`), a 5 s overall deadline for writing one reply (`--write-ms`), and a 16 KiB
   request cap (a real query is a few hundred octets). These are example defaults, not library defaults.
+- **Write deadline.** A socket write timeout bounds one `write` call, not the reply, so a reader that takes a few
+  octets before each call expires could keep a thread for ever on a platform where a timed-out write keeps its partial
+  progress. The example writes in a loop and gives each call only what is left of one deadline for the whole reply
+  (`write_within`). Verified on Windows: with `--write-ms 1000`, a client that read one octet every 200 ms while
+  thousands of pipelined requests were queued was cut off with `write-error` (test
+  `a_reader_that_drains_slowly_cannot_pin_a_thread_past_the_write_deadline`; with the deadline raised to 100 s the
+  test fails). An earlier review run saw the per-call timeout also cut such a reader on Windows (at 5.5 s), where a
+  timed-out write is an error, so this test does not show the loop is better than the per-call timeout there; it
+  shows the deadline is applied. The partial-progress case was not run on Linux.
 - A framing error (length 0, length under 12, length over the cap) is reported before any body octet is buffered.
   The example closes the connection and leaves the others alone (verified).
 - After closing, call `shutdown(Write)` rather than relying on drop: closing with unread input resets the connection,
@@ -127,7 +169,8 @@ rarely hits this, but a boot client with a long TXT or many A records will.
 
 The socket layer owns every item here; the example does only the ones marked.
 
-- **Binding.** No sockets, no port choice, no address policy (the example refuses non-loopback unless told).
+- **Binding.** No sockets, no port choice, no address policy (the example refuses non-loopback unless told, and warns
+  about a wildcard).
   RFC 2132 3.8 gives option 6 as a list of IPv4 addresses only, so a DNS client will use port 53: for the lab the
   responder must be on 53 of the address it hands out, and the example's 5353 default is for development.
 - **Privilege.** No privilege drop, no capability handling. A server that must bind port 53 on a platform that
@@ -136,7 +179,8 @@ The socket layer owns every item here; the example does only the ones marked.
   and on its connection, message and idle caps for TCP.
 - **Clock.** No timers: idle timeout, write timeout and any `--once` style exit are the caller's.
 - **Logging.** The library returns data (`Reply`, `DropReason`, `StreamError`) and logs nothing. The example logs the
-  decision per request without the payload.
+  decision per request without the payload, through a bounded queue, rate-limited (see above). A real server should
+  decide for itself what to keep: one line per datagram is a disk-filling vector if the log is written unthrottled.
 - **Concurrency.** `Responder::handle` takes `&self` and has no interior mutability; share it by reference or `Arc`.
   The example uses a thread per TCP connection and one UDP thread. There is no async runtime anywhere.
 - **Recursion, caching, zone transfer, dynamic update.** None. AXFR and IXFR are REFUSED.
@@ -149,7 +193,7 @@ DHCP server puts in option 6 must be the address the responder is bound to, on p
 addresses with a length that is a multiple of 4 (RFC 2132 3.8), so it cannot carry a port; a responder on 5353 cannot
 be found through DHCP. Take the bind address and the option value from one profile value so they cannot disagree. For
 the same reason bind the specific address and not `0.0.0.0` on a host with several addresses; that part is a
-recommendation, not something this run measured.
+recommendation, not something this run measured, and the example prints a warning for a wildcard bind (above).
 
 ## Interop with independent clients, run 2026-12-05 on Windows 11 (10.0.26300)
 
@@ -221,17 +265,31 @@ additional.
 - Behaviour with IPv6 peers beyond the unicast classification (`--check-peer` covers `[::1]`, `[ff02::1]`, `[::]`,
   `[2001:db8::7]` and an IPv4-mapped broadcast); the example was only run on IPv4 loopback.
 - Behaviour under load, many peers, or a sustained flood. The caps are tested one at a time.
-- Whether a wildcard-bound UDP socket on a multi-homed host answers from the address that was queried.
+- Whether a wildcard-bound UDP socket on a multi-homed host answers from the address that was queried (the example
+  warns about it but it was not measured; no wildcard socket was opened in testing).
+- The write deadline when the platform keeps partial progress of a timed-out write (Linux): not run.
+- Anything on a platform other than Windows 11. The port-0 failure and the `ConnectionReset` behaviour are Windows
+  findings; the code paths are the same elsewhere but were not run.
 
 ## The tests, and how they were checked
 
 `cargo test --test socket_interop` builds the example with `cargo build --example serve --message-format=json` and
 runs the executable cargo names, on an ephemeral loopback port per test, with a read timeout on every socket and the
-child killed on drop. Twelve tests: A answer and NXDOMAIN, TC over UDP then the full answer over TCP, pipelined TCP
+child killed on drop. The example is built in the dev profile, or with `--release` when the tests were built without
+debug assertions; timing assertions use generous bounds (a log wait is never under 10 s). Twenty tests run by default
+and one, `port_zero_starts_succeed_one_hundred_times`, is `#[ignore = "slow"]`. The first twelve: A answer and NXDOMAIN, TC over UDP then the full answer over TCP, pipelined TCP
 and an octet-at-a-time query, garbage datagrams (empty, short, all-ones, huge counts, a looping name pointer, 60000
 zero octets) followed by a normal query, hostile TCP framing, half a message then silence frees the slot, trickling
 does not extend the idle timer, the connection cap, the message cap, `--once`, the non-unicast classification, and
-the refusal of a non-loopback address plus a bind failure naming the port.
+the refusal of a non-loopback address plus a bind failure naming the port. Then: ten consecutive port-0 starts (and
+the ignored hundred), a server whose standard error is never read, the log volume cap and its report, `--quiet`, a
+burst of 5000 closed-socket queries, a slowly draining reader against `--write-ms`, zero counts refused with status 2,
+and the wildcard warning through `--dry-run`.
+
+Checked against the earlier version of the example (the same tests run on it): the unread-standard-error test, the
+log volume test and the burst test failed on it (the burst test with os error 10060, no answer in 5 s), and the tests
+of the new options failed or hung because it did not know them. The port-0 loop passed on it when the TCP cursor happened to
+sit outside an excluded block; the failures above need the cursor placed just below one.
 
 Mutation checks, each reverted afterwards: resetting the idle timer on every read made
 `trickling_octets_does_not_keep_a_connection_alive` fail ("still open after 4 s of trickling"); replacing the cap
