@@ -17,7 +17,7 @@ Status:
   (`AGENTS.md`: a test that cannot fail is not a test). Rows marked `[ok]` carry **function-level** pointers in the Test column (`crates/dnskit/tests/<file>.rs::<test_fn>`, several
   separated by commas), chosen by reading each test against the row's Obligation text, because the tests were named for the
   behaviour and not the row id. A `(gap: ...)` note in a Test cell names the part of the Obligation that no test checks. The remaining `[open]` rows are the `src.*` reading rows, rows that wait on a
-  firmware capture or on owner decisions, rows not yet built, and `dns.question`, which was built but not mutation-checked.
+  firmware capture or on owner decisions, and rows not yet built. Rows with a `(gap: ...)` note in the Test cell are built but have one part of their obligation that no test checks yet.
 
 Anchors cite sources as listed in `docs/sources.md`. "(primarysource)" means the section was read through the `rfc_*`
 tools in this pass. "(status only)" means `rfc_info` was read for status and successors but the body was not. "(D:\reference)"
