@@ -67,16 +67,27 @@ fn rich_message() -> Vec<u8> {
 fn truncate_every_prefix_of_a_valid_message_is_an_error() {
     let full = rich_message();
     assert!(Message::decode(&full).is_ok());
+    let (_, name_end) = Name::decode(&full, 12, full.len()).unwrap();
+    assert_eq!(name_end, 30);
     for len in 0..full.len() {
         let prefix = &full[..len];
         assert!(
             Message::decode(prefix).is_err(),
             "prefix of {len} octets decoded"
         );
-        // The header parser and the name parser also take every prefix without panicking.
-        let _ = Header::decode(prefix);
-        let _ = Name::decode(prefix, 12, prefix.len());
-        let _ = Name::decode(&full, 12, len);
+        // The header and name parsers take every prefix without panicking, and answer exactly: a header needs 12
+        // octets; the question name (18 octets from 12) is readable only when the limit covers all of it.
+        assert_eq!(Header::decode(prefix).is_ok(), len >= 12, "header, {len}");
+        assert_eq!(
+            Name::decode(prefix, 12, prefix.len()).is_ok(),
+            len >= name_end,
+            "prefix name, {len}"
+        );
+        assert_eq!(
+            Name::decode(&full, 12, len).is_ok(),
+            len >= name_end,
+            "window name, {len}"
+        );
     }
 }
 
@@ -169,7 +180,7 @@ fn loops_pointer_into_header() {
 }
 
 #[test]
-fn loops_two_name_cycle() {
+fn loops_two_name_cycle_is_refused_at_its_forward_edge() {
     // Name A at 12: "x" then pointer to 17; name B at 17: "y" then pointer to 12. Each is the other's suffix.
     let mut m = header_with_question();
     m[5] = 2;
@@ -243,10 +254,109 @@ fn loops_reserved_label_types_inside_messages() {
 }
 
 #[test]
-fn loops_pointer_inside_rdata_window_cannot_escape_into_loops() {
-    // An NS RDATA whose name is a pointer to a later record's bytes is refused as forward.
+fn loops_rdata_pointer_past_the_message_is_out_of_bounds() {
+    // An NS RDATA whose name is a pointer to offset 0x30, past this 25-octet message.
     let mut m = vec![0u8; 12];
     m[7] = 1;
     m.extend_from_slice(&[0, 0, 2, 0, 1, 0, 0, 0, 1, 0, 2, 0xC0, 0x30]);
+    assert_eq!(m.len(), 25);
     assert_eq!(Message::decode(&m), Err(Error::PointerOutOfBounds));
+}
+
+/// Two records: an NS whose RDATA is the two octets `rdata`, then an A record starting at offset 25 (owner root).
+fn ns_then_a(rdata: [u8; 2]) -> Vec<u8> {
+    let mut m = vec![0u8; 12];
+    m[7] = 2;
+    m.extend_from_slice(&[0, 0, 2, 0, 1, 0, 0, 0, 1, 0, 2]); // owner root, NS, IN, TTL 1, RDLENGTH 2: 12..23
+    m.extend_from_slice(&rdata); // 23..25
+    m.extend_from_slice(&[0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 1, 2, 3, 4]); // 25..: A record
+    m
+}
+
+#[test]
+fn loops_rdata_pointer_into_a_later_record_is_refused_as_forward() {
+    // Offset 25 exists (it is the second record's owner), so this is a forward pointer, not an out-of-bounds one.
+    assert_eq!(
+        Message::decode(&ns_then_a([0xC0, 25])),
+        Err(Error::PointerForward)
+    );
+    // A pointer at the start of its own RDATA window, aimed at itself.
+    assert_eq!(
+        Message::decode(&ns_then_a([0xC0, 23])),
+        Err(Error::PointerSelf)
+    );
+    // Control: the same shape with a root name (RDLENGTH 1) decodes.
+    let mut m = ns_then_a([0, 0]);
+    m[22] = 1; // RDLENGTH 1
+    m.remove(24);
+    assert!(Message::decode(&m).is_ok());
+}
+
+#[test]
+fn rdata_window_stops_names_at_the_window_end() {
+    // Octets after the RDATA window must never be read as part of a name inside it. Each case has a name that
+    // would complete only by reading past RDLENGTH; the answer is Truncated, not a length mismatch.
+    // NS with RDLENGTH 2 = [1, 'a'], the terminator 0 sits outside the window (it is the next record's owner).
+    let mut m = vec![0u8; 12];
+    m[7] = 2;
+    m.extend_from_slice(&[0, 0, 2, 0, 1, 0, 0, 0, 1, 0, 2, 1, b'a']);
+    m.extend_from_slice(&[0, 0, 1, 0, 1, 0, 0, 0, 1, 0, 4, 1, 2, 3, 4]);
+    assert_eq!(Message::decode(&m), Err(Error::Truncated));
+    // Control: RDLENGTH 3 holds the whole name.
+    m[22] = 3;
+    m.insert(25, 0);
+    assert!(Message::decode(&m).is_ok(), "{m:?}");
+}
+
+#[test]
+fn rdata_window_cuts_a_compression_pointer_in_half() {
+    // Question "a." at 12..15 (+4). An NS record whose RDLENGTH 1 holds only the first octet of a pointer to it;
+    // the pointer's second octet is outside the window (it is the next byte of the message).
+    let mut m = vec![0u8; 12];
+    m[5] = 1;
+    m[7] = 1;
+    m.extend_from_slice(&[1, b'a', 0, 0, 1, 0, 1]); // question 12..19
+    m.extend_from_slice(&[0xC0, 12, 0, 2, 0, 1, 0, 0, 0, 1, 0, 1, 0xC0]); // owner ptr, NS, IN, TTL, RDLENGTH 1, 0xC0
+    m.push(12); // the octet outside the window
+    assert_eq!(Message::decode(&m), Err(Error::Truncated));
+}
+
+#[test]
+fn rdata_names_ending_exactly_at_the_window_end_decode() {
+    // MX and SOA whose last name ends on the final octet of RDLENGTH, with another record behind: no spill, no error.
+    let rec = |rdata| Record {
+        name: n("example.test"),
+        class: Class::IN,
+        ttl: Ttl::new(30).unwrap(),
+        rdata,
+    };
+    let m = Message {
+        answers: vec![
+            rec(Rdata::Mx {
+                preference: 5,
+                exchange: n("mx.example.test"),
+            }),
+            rec(Rdata::Soa(Soa {
+                mname: n("ns.example.test"),
+                rname: n("h.example.test"),
+                serial: 1,
+                refresh: 2,
+                retry: 3,
+                expire: 4,
+                minimum: 5,
+            })),
+            rec(Rdata::A([1, 2, 3, 4].into())),
+        ],
+        ..Message::default()
+    };
+    for compress in [true, false] {
+        let bytes = m
+            .encode(&EncodeOptions {
+                compress,
+                max_size: None,
+            })
+            .unwrap()
+            .bytes;
+        assert_eq!(Message::decode(&bytes).unwrap(), m, "compress {compress}");
+    }
 }

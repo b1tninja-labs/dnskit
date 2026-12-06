@@ -157,6 +157,11 @@ impl Message {
     /// # Errors
     /// [`Error::CapTooSmall`] when the header and questions alone exceed `max_size`; [`Error::TooManyRecords`] for a
     /// section over 65535; and value errors from RDATA such as [`Error::CharStringTooLong`].
+    ///
+    /// Encoding refuses values that [`Message::decode`] would reject: an empty [`Rdata::Txt`](super::Rdata::Txt)
+    /// ([`Error::EmptyTxt`]), a [`Rdata::Names`](super::Rdata::Names) with the wrong number of names for its type, and
+    /// a [`Rdata::Unknown`](super::Rdata::Unknown) whose type the codec structures but whose octets do not decode as
+    /// that type ([`Error::RdataLengthMismatch`] and the other RDATA errors).
     pub fn encode(&self, opts: &EncodeOptions) -> Result<Encoded, Error> {
         let cap = opts.max_size.unwrap_or(usize::MAX);
         let count = |n: usize| u16::try_from(n).map_err(|_| Error::TooManyRecords);

@@ -129,6 +129,22 @@ fn names_arity(t: Type) -> Option<usize> {
     }
 }
 
+/// Types [`Rdata::decode`] turns into a structured variant rather than [`Rdata::Unknown`].
+fn is_structured(t: Type) -> bool {
+    matches!(
+        t,
+        Type::A
+            | Type::AAAA
+            | Type::NS
+            | Type::CNAME
+            | Type::PTR
+            | Type::MX
+            | Type::SOA
+            | Type::TXT
+            | Type::OPT
+    ) || names_arity(t).is_some()
+}
+
 fn take<'a>(msg: &'a [u8], pos: &mut usize, end: usize, n: usize) -> Result<&'a [u8], Error> {
     let stop = pos
         .checked_add(n)
@@ -292,12 +308,18 @@ impl Rdata {
                 }
             }
             Self::Txt(strings) => {
+                if strings.is_empty() {
+                    return Err(Error::EmptyTxt);
+                }
                 for s in strings {
                     out.push(u8::try_from(s.len()).map_err(|_| Error::CharStringTooLong)?);
                     out.extend_from_slice(s);
                 }
             }
-            Self::Names { names, .. } => {
+            Self::Names { rtype, names } => {
+                if names_arity(*rtype) != Some(names.len()) {
+                    return Err(Error::RdataLengthMismatch { rtype: rtype.0 });
+                }
                 for n in names {
                     n.write(out, comp.as_deref_mut());
                 }
@@ -310,7 +332,13 @@ impl Rdata {
                     out.extend_from_slice(&o.data);
                 }
             }
-            Self::Unknown { data, .. } => out.extend_from_slice(data),
+            Self::Unknown { rtype, data } => {
+                if is_structured(*rtype) {
+                    // Opaque data under a type the decoder structures must be what the decoder accepts.
+                    Self::decode(data, 0, data.len(), *rtype)?;
+                }
+                out.extend_from_slice(data);
+            }
         }
         Ok(())
     }
