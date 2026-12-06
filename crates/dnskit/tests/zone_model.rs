@@ -418,3 +418,45 @@ fn zone_lab_domain() {
         .unwrap();
     assert_eq!(ok.warnings().len(), 0);
 }
+
+/// `count` distinct A records at one owner.
+fn many_a(owner: &str, count: u32) -> dnskit::zone::ZoneBuilder {
+    let mut b = base();
+    for i in 0..count {
+        b = b.add(n(owner), 60, Rdata::A(Ipv4Addr::from(0x0a00_0000 + i)));
+    }
+    b
+}
+
+#[test]
+fn zone_validate_refuses_an_rrset_too_large_for_a_tcp_message() {
+    // 5000 A records are about 80 KB: no TCP message can carry the RRset, and TC over TCP has no retry path.
+    let e = err(many_a("big.lab.test", 5000));
+    assert_eq!(e.kind, ZoneErrorKind::RrsetTooLarge);
+    assert_eq!(e.owner, n("big.lab.test"));
+    assert_eq!(e.rtype, Type::A);
+    // A large set that fits is accepted: 3000 A records are about 48 KB.
+    many_a("ok.lab.test", 3000).build().unwrap();
+}
+
+#[test]
+fn zone_validate_duplicate_check_is_not_quadratic() {
+    // 60000 records at one owner (below the text loader's cap): a pairwise comparison takes minutes in a debug
+    // build; an ordered index takes well under a second. The bound has a tenfold margin.
+    let start = std::time::Instant::now();
+    let e = err(many_a("big.lab.test", 60_000));
+    // Over the size limit, but every record passed the duplicate check first, so the time is that check's.
+    assert_eq!(e.kind, ZoneErrorKind::RrsetTooLarge);
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+    // And a real duplicate in a big set is still found.
+    let mut b = base();
+    for i in 0..3000u32 {
+        b = b.add(n("d.lab.test"), 60, Rdata::A(Ipv4Addr::from(i)));
+    }
+    let e = err(b.add(n("d.lab.test"), 60, Rdata::A(Ipv4Addr::from(7))));
+    assert_eq!(e.kind, ZoneErrorKind::DuplicateRecord);
+}

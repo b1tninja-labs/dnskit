@@ -206,10 +206,10 @@ additional.
 
 ### Things an independent client or the zone text did that are worth knowing
 
-- **TTL inheritance in zone text.** In the lab zone `v6 AAAA` came back with TTL 120 and `big TXT` with 600, not the
-  `$TTL` of 3600. That is documented behaviour of `zone::text` ("both default to the last stated value: a `$TTL` or a
-  record's own TTL"), so a record written after one with an explicit TTL inherits it. Write the TTL on every record
-  of a lab zone, or put explicit-TTL records last.
+- **TTL inheritance in zone text (fixed after this run).** In the lab zone `v6 AAAA` came back with TTL 120 and `big TXT`
+  with 600, not the `$TTL` of 3600, because the loader let a record's own TTL replace the default for later records. A
+  review traced that to RFC 2308 section 4, which says records without an explicit TTL after `$TTL` take the `$TTL`
+  value; the loader now does that (before any `$TTL`, the RFC 1035 rule of the last stated TTL still applies).
 - Nothing else an independent client disliked was found. The one surprise for a client is the amplification TC above.
 
 ## Not verified

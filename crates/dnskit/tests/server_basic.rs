@@ -766,8 +766,21 @@ fn hostile_reflect() {
         assert_eq!(r.handle(&[], &ctx), Reply::Drop(DropReason::NonUnicastPeer));
     }
     // The reply is a function of the request octets only: nothing in it names another host.
+    // Two fresh responders with no shared state give identical octets for the same request, and no octet of the reply
+    // depends on anything but the request and the zone.
     let reply = udp(&r, &q);
     assert_eq!(&reply[..2], &[0x12, 0x34]);
+    assert_eq!(reply, udp(&responder(), &q), "same request, same octets");
+    assert_eq!(reply, udp(&r, &q), "and again on the same responder");
+    let mut other_id = q.clone();
+    other_id.id = 0xbeef;
+    let mut expect = reply.clone();
+    expect[..2].copy_from_slice(&0xbeefu16.to_be_bytes());
+    assert_eq!(
+        udp(&responder(), &other_id),
+        expect,
+        "only the ID differs between replies to two IDs"
+    );
 }
 
 #[test]
@@ -834,4 +847,152 @@ fn hostile_amplify() {
 #[test]
 fn lab_zone_loads_without_warnings() {
     assert_eq!(lab_zone().warnings().len(), 0);
+}
+
+/// A responder over one `lab.test` zone holding the records `fill` adds on top of the lab SOA and NS.
+fn responder_over(
+    fill: impl FnOnce(dnskit::zone::ZoneBuilder) -> dnskit::zone::ZoneBuilder,
+) -> Responder {
+    let b = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 3600, soa(300))
+        .add(n("lab.test"), 3600, Rdata::Ns(n("ns.lab.test")));
+    let mut set = ZoneSet::new();
+    set.insert(fill(b).build().unwrap()).unwrap();
+    Responder::new(set, Config::default())
+}
+
+#[test]
+fn resp_cname_chain_is_capped_at_the_documented_hop_count() {
+    // c0 -> c1 -> ... -> c14 -> c15 (A). The walk follows MAX_CNAME_HOPS links and stops: the CNAMEs collected so
+    // far, NOERROR, no terminal record (RFC 1034 4.3.2 sets no limit; the client re-asks for the last target).
+    let r = responder_over(|mut b| {
+        for i in 0..15 {
+            b = b.add(
+                n(&format!("c{i}.lab.test")),
+                60,
+                Rdata::Cname(n(&format!("c{}.lab.test", i + 1))),
+            );
+        }
+        b.add(n("c15.lab.test"), 60, a(1))
+    });
+    let m = parse(&tcp(&r, &Req::new("c0.lab.test", Type::A)));
+    assert_eq!(m.header.rcode, Rcode::NOERROR);
+    assert!(m.header.aa);
+    assert!(!m.header.tc);
+    assert_eq!(m.answers.len(), dnskit::server::MAX_CNAME_HOPS);
+    assert_eq!(m.answers[7].rdata, Rdata::Cname(n("c8.lab.test")));
+    assert!(m.answers.iter().all(|r| r.rtype() == Type::CNAME));
+    // The client re-asks for the last target and gets the rest of the chain.
+    let m = parse(&tcp(&r, &Req::new("c8.lab.test", Type::A)));
+    assert_eq!(
+        m.answers.len(),
+        8,
+        "seven CNAMEs from c8 to c14, then the A"
+    );
+    assert_eq!(m.answers[7].rdata, a(1));
+}
+
+#[test]
+fn resp_additional_for_a_large_mx_set_is_linear_and_whole_rrsets_only() {
+    // 2500 MX targets, each with an A: the encode-per-group loop took about half a second per query in release.
+    let r = responder_over(|mut b| {
+        for i in 0..2500u16 {
+            let host = format!("h{i:04}.lab.test");
+            b = b
+                .add(
+                    n("lab.test"),
+                    60,
+                    Rdata::Mx {
+                        preference: i,
+                        exchange: n(&host),
+                    },
+                )
+                .add(
+                    n(&host),
+                    60,
+                    Rdata::A(Ipv4Addr::from(0x0a00_0000 + u32::from(i))),
+                );
+        }
+        b
+    });
+    let start = std::time::Instant::now();
+    let reply = tcp(&r, &Req::new("lab.test", Type::MX).edns(4096));
+    let took = start.elapsed();
+    // Debug build: the linear cost is about 0.1 s and the old per-group loop took about 4 s.
+    assert!(took < std::time::Duration::from_secs(1), "{took:?}");
+    let m = parse(&reply);
+    assert!(!m.header.tc, "additional data never sets TC");
+    assert_eq!(m.answers.len(), 2500);
+    // Some additional A records fit; the rest were left out whole, in order, and the message is within 64 KiB.
+    let extra: Vec<_> = m
+        .additional
+        .iter()
+        .filter(|r| r.rtype() == Type::A)
+        .collect();
+    assert!(!extra.is_empty() && extra.len() < 2500, "{}", extra.len());
+    assert!(reply.len() <= 65535);
+    for (i, rec) in extra.iter().enumerate() {
+        assert_eq!(rec.name, n(&format!("h{i:04}.lab.test")), "prefix order");
+    }
+}
+
+#[test]
+fn zone_ent_plain_type_query_is_nodata_with_the_soa() {
+    // `c.lab.test` owns nothing but has `b.c.lab.test` and `a.b.c.lab.test` beneath it: it exists (RFC 4592 2.2.2,
+    // RFC 2308 2.2), so A gets NOERROR with an empty answer and the SOA in authority, not NXDOMAIN.
+    let r = responder();
+    for t in [Type::A, Type::AAAA, Type::MX, Type::TXT] {
+        for m in [
+            parse(&udp(&r, &Req::new("c.lab.test", t))),
+            parse(&tcp(&r, &Req::new("B.C.lab.test", t))),
+        ] {
+            assert_eq!(m.header.rcode, Rcode::NOERROR, "{t:?}");
+            assert!(m.header.aa);
+            assert_eq!(m.answers.len(), 0);
+            assert_eq!(m.authority.len(), 1);
+            assert_eq!(m.authority[0].rtype(), Type::SOA);
+            assert_eq!(m.authority[0].ttl.get(), 300, "min(SOA TTL, MINIMUM)");
+        }
+    }
+    // A name that is not a parent of anything is still NXDOMAIN.
+    let m = parse(&udp(&r, &Req::new("d.lab.test", Type::A)));
+    assert_eq!(m.header.rcode, Rcode::NXDOMAIN);
+}
+
+#[test]
+fn dns_rdata_unknown_is_served_bit_exact_and_triggers_no_additional_processing() {
+    // TYPE65280 (private use) whose octets look like a domain name that has an A record: nothing is added to the
+    // additional section, and the octets come back unchanged and uncompressed.
+    let data = vec![
+        2, b'n', b's', 3, b'l', b'a', b'b', 4, b't', b'e', b's', b't', 0, 0xc0, 0x0c,
+    ];
+    let ty = Type(65280);
+    let r = responder_over(|b| {
+        b.add(n("ns.lab.test"), 60, a(53)).add(
+            n("odd.lab.test"),
+            77,
+            Rdata::Unknown {
+                rtype: ty,
+                data: data.clone(),
+            },
+        )
+    });
+    for reply in [
+        udp(&r, &Req::new("odd.lab.test", ty)),
+        tcp(&r, &Req::new("odd.lab.test", ty)),
+    ] {
+        let m = parse(&reply);
+        assert_eq!(m.header.rcode, Rcode::NOERROR);
+        assert_eq!(m.answers.len(), 1);
+        assert_eq!(m.answers[0].ttl.get(), 77);
+        assert_eq!(
+            m.answers[0].rdata,
+            Rdata::Unknown {
+                rtype: ty,
+                data: data.clone()
+            }
+        );
+        assert_eq!(m.additional.len(), 0);
+        assert!(reply.ends_with(&data));
+    }
 }

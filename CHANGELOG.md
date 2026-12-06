@@ -6,7 +6,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Zone text: after `$TTL`, records without an explicit TTL take the `$TTL` value (RFC 2308 section 4); a record's own
+  TTL no longer changes the default.
+- Zones refuse an RRset too large for one TCP message; duplicate detection and the responder's additional-section
+  fitting are no longer quadratic; the CNAME chain stops at the documented 8.
+
+### Changed
+
+- `Message::encode` refuses values the decoder would reject (empty TXT, wrong-arity name lists, malformed data under a
+  structured type); `wire::Error` prints a readable message per variant.
+
 ### Added
+
+- `examples/serve.rs`: a std-only UDP and TCP server driving the responder, with `docs/integration.md` and real-socket
+  interop tests.
 
 - `dnskit::wire`: the DNS wire codec: header, names with compression read (pointers must target a strictly earlier
   offset; loops, forward pointers and header pointers are distinct errors) and write, questions, records, typed and
