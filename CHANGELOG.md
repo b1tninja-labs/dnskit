@@ -22,6 +22,13 @@ All notable changes to this project are recorded here. The format follows
 
 - `examples/serve.rs`: a std-only UDP and TCP server driving the responder, with `docs/integration.md` and real-socket
   interop tests.
+- Zone text: RFC 3597 generic syntax (`TYPEnnn \# len hex`, `TYPEnnn`, `CLASS1`) for unknown and known types; reverse
+  zone (`in-addr.arpa`, `ip6.arpa`) tests.
+- `examples/fuzz_stdin.rs` and `docs/fuzzing.md`: a dependency-free harness (and seed-corpus writer) for an external
+  fuzzer; no `cargo fuzz` target set, which would need a third-party dependency.
+- `tests/iana_registry.rs`: pins every named constant to the IANA DNS registry (skips when the registry file is absent;
+  an always-on table protects the constants the responder depends on).
+- The example server's port-0 bind, logging, write deadline and wildcard warning were hardened after review.
 
 - `dnskit::wire`: the DNS wire codec: header, names with compression read (pointers must target a strictly earlier
   offset; loops, forward pointers and header pointers are distinct errors) and write, questions, records, typed and
