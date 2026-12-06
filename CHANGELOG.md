@@ -17,6 +17,7 @@ zone-text TTL bug; both are fixed here. Consider 0.1.0 superseded.
   lints clean on Rust 1.85.1.
 - Zone text: after `$TTL`, records without an explicit TTL take the `$TTL` value (RFC 2308 section 4); a record's own
   TTL no longer changes the default.
+- Zone text refuses the reserved type 65535 in the generic form.
 - Zones refuse an RRset too large for one TCP message; duplicate detection and the responder's additional-section
   fitting are no longer quadratic; the CNAME chain stops at the documented 8.
 

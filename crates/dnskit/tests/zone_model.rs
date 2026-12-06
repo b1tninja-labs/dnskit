@@ -460,3 +460,33 @@ fn zone_validate_duplicate_check_is_not_quadratic() {
     let e = err(b.add(n("d.lab.test"), 60, Rdata::A(Ipv4Addr::from(7))));
     assert_eq!(e.kind, ZoneErrorKind::DuplicateRecord);
 }
+
+#[test]
+fn rrset_size_limit_sits_between_the_message_slack_and_the_wire_maximum() {
+    // Pins `MAX_RRSET_WIRE_LEN` (65535 - 2048): one record of unknown type whose whole message is about 64 KB is over
+    // the limit but would still fit a TCP message on its own. If the slack were removed this load would succeed.
+    let owner = n("big.lab.test");
+    let over = vec![0u8; 64_000];
+    let e = err(base().add(
+        owner.clone(),
+        60,
+        Rdata::Unknown {
+            rtype: Type(731),
+            data: over,
+        },
+    ));
+    assert_eq!(e.kind, ZoneErrorKind::RrsetTooLarge);
+    // and a record of 63,000 octets is under the limit and loads.
+    let under = vec![0u8; 63_000];
+    base()
+        .add(
+            owner,
+            60,
+            Rdata::Unknown {
+                rtype: Type(731),
+                data: under,
+            },
+        )
+        .build()
+        .unwrap();
+}

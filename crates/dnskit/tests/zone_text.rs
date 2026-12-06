@@ -838,3 +838,15 @@ g   TYPE1 192.0.2.7
         "the unmutated seed loads"
     );
 }
+
+#[test]
+fn reserved_type_65535_is_refused_in_generic_form() {
+    // IANA lists 65535 as Reserved (RFC 6895 3.1); 65280 to 65534 are private use and stay allowed.
+    let t = format!("{HEAD}x TYPE65535 \\# 0\n");
+    assert_eq!(
+        parse(t.as_bytes()).unwrap_err().kind,
+        TextErrorKind::RefusedType(65535)
+    );
+    let t = format!("{HEAD}x TYPE65534 \\# 0\n");
+    assert!(parse(t.as_bytes()).is_ok());
+}

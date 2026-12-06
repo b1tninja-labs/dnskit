@@ -731,10 +731,10 @@ const fn mnemonic(code: u16) -> Option<&'static [u8]> {
     })
 }
 
-/// Types a zone cannot hold: reserved 0, OPT (41), NXNAME (128), TKEY and the query and meta types 249 to 255
-/// (IANA DNS parameters, RRTYPE registry; RFC 6895 3.1).
+/// Types a zone cannot hold: reserved 0 and 65535, OPT (41), NXNAME (128), TKEY and the query and meta types 249 to
+/// 255 (IANA DNS parameters, RRTYPE registry; RFC 6895 3.1).
 const fn refused_type(code: u16) -> bool {
-    matches!(code, 0 | 41 | 128 | 249..=255)
+    matches!(code, 0 | 41 | 128 | 249..=255 | 65535)
 }
 
 /// RDATA in the generic form (RFC 3597 5): `words` follow the `\#` token, a decimal length and then hex words, each of
