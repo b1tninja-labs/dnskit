@@ -1,11 +1,15 @@
 //! Row `zone.text`: the master-file subset, through the public API only.
 
+#[path = "lab/mod.rs"]
+mod lab;
+
+use dnskit::server::{Config, Responder};
 use dnskit::wire::{Name, Rdata, Type};
 use dnskit::zone::text::{
     MAX_ENTRY_LINES, MAX_INPUT_LEN, MAX_LINE_LEN, NameProblem, TextErrorKind, parse,
     parse_with_origin,
 };
-use dnskit::zone::{Zone, ZoneErrorKind};
+use dnskit::zone::{Zone, ZoneErrorKind, ZoneSet};
 use std::fmt::Write as _;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -431,6 +435,267 @@ fn limits() {
     assert!(parse(ok.as_bytes()).is_ok());
 }
 
+fn generic_one(tail: &str) -> Rdata {
+    let z = parse(format!("{HEAD}{tail}\n").as_bytes()).unwrap_or_else(|e| panic!("{tail}: {e}"));
+    let node = z.node(&n("x.z.test")).expect("x.z.test");
+    let mut sets = node.rrsets();
+    let set = sets.next().expect("one rrset");
+    assert!(sets.next().is_none());
+    assert_eq!(set.rdata().len(), 1);
+    set.rdata()[0].clone()
+}
+
+#[test]
+fn generic_syntax_for_unknown_types() {
+    // RFC 3597 5 example: hex split over words and lines, parentheses allowed.
+    let want = Rdata::Unknown {
+        rtype: Type(731),
+        data: vec![0xab, 0xcd, 0xef, 0x01, 0x23, 0x45],
+    };
+    assert_eq!(generic_one("x TYPE731 \\# 6 abcd ( ef 01 23 45 )"), want);
+    assert_eq!(generic_one("x IN type731 \\# 6 ABCDEF012345"), want);
+    assert_eq!(generic_one("x 30 IN TYPE731 \\# 6 AbCd EF01 2345"), want);
+    assert_eq!(
+        generic_one("x TYPE62347 \\# 0"),
+        Rdata::Unknown {
+            rtype: Type(62347),
+            data: Vec::new()
+        }
+    );
+    // The hex may start on the next physical line.
+    assert_eq!(
+        generic_one("x TYPE731 \\# 6 (\n abcd\n ef0123\n 45 )"),
+        want
+    );
+}
+
+#[test]
+fn generic_syntax_for_known_types_is_the_known_type() {
+    // RFC 3597 5: an RR of known type written in the \# format is still that type.
+    let a = Rdata::A(Ipv4Addr::new(192, 0, 2, 1));
+    assert_eq!(generic_one("x TYPE1 \\# 4 c0000201"), a);
+    assert_eq!(generic_one("x A \\# 4 C0 00 02 01"), a);
+    // TYPEn with the type-specific text (RFC 3597 5 last example).
+    assert_eq!(generic_one("x CLASS1 TYPE1 192.0.2.1"), a);
+    assert_eq!(generic_one("x TYPE1 192.0.2.1"), a);
+    assert_eq!(
+        generic_one("x TYPE28 \\# 16 20010db8000000000000000000000010"),
+        Rdata::Aaaa("2001:db8::10".parse().unwrap())
+    );
+    // 01 'a' 01 'b' 00 : the uncompressed name a.b.
+    // NS is only held at the apex.
+    let z = parse(format!("{HEAD}@ TYPE2 \\# 5 0161016200\n").as_bytes()).unwrap();
+    assert_eq!(rrset(&z, "z.test", Type::NS).1, vec![Rdata::Ns(n("a.b"))]);
+    assert_eq!(generic_one("x PTR \\# 5 0161016200"), Rdata::Ptr(n("a.b")));
+    assert_eq!(
+        generic_one("x TYPE15 \\# 7 000a0161016200"),
+        Rdata::Mx {
+            preference: 10,
+            exchange: n("a.b")
+        }
+    );
+    assert_eq!(
+        generic_one("x TYPE16 \\# 5 026869016f"),
+        Rdata::Txt(vec![b"hi".to_vec(), b"o".to_vec()])
+    );
+    assert_eq!(
+        generic_one("x TYPE3 \\# 5 0161016200"),
+        Rdata::Names {
+            rtype: Type::MD,
+            names: vec![n("a.b")]
+        }
+    );
+    let t = "$ORIGIN z.test.\n$TTL 60\n@ TYPE6 \\# 30 0161016200 0162016300 00000001 00000002 00000003 00000004 00000005\n";
+    let z = parse(t.as_bytes()).unwrap();
+    let (soa, _) = z.soa();
+    assert_eq!(
+        (&soa.mname, &soa.rname, soa.serial, soa.minimum),
+        (&n("a.b"), &n("b.c"), 1, 5)
+    );
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // one table of refused inputs
+fn generic_syntax_refusals() {
+    let k = |tail: &str| err_after_head(&format!("{tail}\n")).1;
+    // length and hex.
+    assert_eq!(
+        k("x TYPE731 \\# 5 abcdef012345"),
+        TextErrorKind::GenericLengthMismatch {
+            declared: 5,
+            actual: 6
+        }
+    );
+    assert_eq!(
+        k("x TYPE731 \\# 7 abcdef012345"),
+        TextErrorKind::GenericLengthMismatch {
+            declared: 7,
+            actual: 6
+        }
+    );
+    assert_eq!(
+        k("x TYPE731 \\# 0 00"),
+        TextErrorKind::GenericLengthMismatch {
+            declared: 0,
+            actual: 1
+        }
+    );
+    assert_eq!(
+        k("x TYPE731 \\# 2 abc"),
+        TextErrorKind::BadHex,
+        "odd digit count"
+    );
+    assert_eq!(
+        k("x TYPE731 \\# 2 ab c d"),
+        TextErrorKind::BadHex,
+        "each word needs an even digit count"
+    );
+    assert_eq!(k("x TYPE731 \\# 1 zz"), TextErrorKind::BadHex);
+    assert_eq!(k("x TYPE731 \\# 1 \"ab\""), TextErrorKind::BadHex);
+    assert_eq!(
+        k("x TYPE731 \\#"),
+        TextErrorKind::MissingRdata("generic length")
+    );
+    assert_eq!(
+        k("x TYPE731 \\# -1"),
+        TextErrorKind::BadNumber("generic length")
+    );
+    assert_eq!(
+        k("x TYPE731 \\# 65536"),
+        TextErrorKind::BadNumber("generic length")
+    );
+    assert_eq!(
+        k("x TYPE731 \\# 0x1 00"),
+        TextErrorKind::BadNumber("generic length")
+    );
+    // an unknown type needs the generic form; the marker must be the bare token.
+    assert_eq!(
+        k("x TYPE731 abcd"),
+        TextErrorKind::UnsupportedType("TYPE731".into())
+    );
+    assert_eq!(
+        k("x TYPE731 \"\\#\" 0"),
+        TextErrorKind::UnsupportedType("TYPE731".into())
+    );
+    assert_eq!(k("x TYPE70000 \\# 0"), TextErrorKind::BadNumber("type"));
+    assert_eq!(
+        k("x TYPE \\# 0"),
+        TextErrorKind::UnsupportedType("TYPE".into())
+    );
+    // refused types: reserved, OPT, NXNAME, TKEY, TSIG and the query types.
+    for t in [0u16, 41, 128, 249, 250, 251, 252, 253, 254, 255] {
+        assert_eq!(
+            k(&format!("x TYPE{t} \\# 0")),
+            TextErrorKind::RefusedType(t),
+            "TYPE{t}"
+        );
+    }
+    assert_eq!(k("x TYPE255 192.0.2.1"), TextErrorKind::RefusedType(255));
+    // 248 and 256 are ordinary.
+    assert!(parse(format!("{HEAD}x TYPE248 \\# 0\ny TYPE256 \\# 0\n").as_bytes()).is_ok());
+    // known types: wrong length and bad content.
+    assert_eq!(k("x TYPE1 \\# 3 c00002"), TextErrorKind::BadRdata("A"));
+    assert_eq!(k("x A \\# 0"), TextErrorKind::BadRdata("A"));
+    assert_eq!(
+        k("x TYPE28 \\# 4 c0000201"),
+        TextErrorKind::BadRdata("AAAA")
+    );
+    // a compression pointer has no message to point into.
+    assert_eq!(
+        k("x TYPE2 \\# 2 c00c"),
+        TextErrorKind::BadRdata("domain name")
+    );
+    // a name that does not end, and one with bytes after it.
+    assert_eq!(
+        k("x TYPE2 \\# 2 0161"),
+        TextErrorKind::BadRdata("domain name")
+    );
+    assert_eq!(k("x TYPE2 \\# 4 01610000"), TextErrorKind::BadRdata("NS"));
+    assert_eq!(k("x TYPE2 \\# 2 0000"), TextErrorKind::BadRdata("NS"));
+    assert_eq!(k("x TYPE15 \\# 1 00"), TextErrorKind::BadRdata("MX"));
+    assert_eq!(k("x TYPE16 \\# 0"), TextErrorKind::BadRdata("TXT"));
+    assert_eq!(k("x TYPE16 \\# 2 0301"), TextErrorKind::BadRdata("TXT"));
+    // the zone model still has its say: no CNAME beside other data.
+    let (line, kind) = err(&format!("{HEAD}x TYPE5 \\# 3 016100\nx TYPE731 \\# 0\n"));
+    assert_eq!(line, 4);
+    assert!(matches!(
+        kind,
+        TextErrorKind::Zone(ref ze) if ze.kind == ZoneErrorKind::CnameWithOtherData
+    ));
+}
+
+#[test]
+fn generic_rdata_over_65535_octets_is_refused() {
+    let big = "ab".repeat(2000); // 2000 octets a line
+    // 33 lines is 66000 octets against a declared 65535: too long, not a mismatch.
+    let mut t = String::from(HEAD);
+    t.push_str("x TYPE731 \\# 65535 (\n");
+    for _ in 0..33 {
+        let _ = writeln!(t, "{big}");
+    }
+    t.push_str(")\n");
+    assert_eq!(
+        parse(t.as_bytes()).unwrap_err().kind,
+        TextErrorKind::GenericTooLong
+    );
+    // exactly 65535 octets loads, bit for bit.
+    let mut t = String::from(HEAD);
+    t.push_str("x TYPE731 \\# 65535 (\n");
+    for _ in 0..32 {
+        let _ = writeln!(t, "{big}");
+    }
+    let _ = writeln!(t, "{}", "cd".repeat(65535 - 64_000));
+    t.push_str(")\n");
+    let Rdata::Unknown { data, .. } = generic_one_text(&t) else {
+        panic!("not unknown")
+    };
+    assert_eq!(data.len(), 65535);
+    assert_eq!(data[63_999], 0xab);
+    assert_eq!(data[64_000], 0xcd);
+}
+
+fn generic_one_text(t: &str) -> Rdata {
+    let z = parse(t.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+    let node = z.node(&n("x.z.test")).expect("x.z.test");
+    node.rrset(Type(731)).expect("rrset").rdata()[0].clone()
+}
+
+#[test]
+fn generic_unknown_type_is_served_bit_exact() {
+    let t = format!(
+        "{HEAD}x TYPE731 \\# 6 abcd ef 01 23 45\ne TYPE62347 \\# 0\nh 7 TYPE1 \\# 4 c0000201\n"
+    );
+    let z = parse(t.as_bytes()).unwrap();
+    let mut set = ZoneSet::new();
+    set.insert(z).unwrap();
+    let r = Responder::new(set, Config::default());
+    let ask = |name: &str, ty: u16| lab::parse(&lab::udp(&r, &lab::Req::new(name, Type(ty))));
+    let m = ask("x.z.test", 731);
+    assert_eq!(m.answers.len(), 1);
+    assert_eq!(
+        m.answers[0].rdata,
+        Rdata::Unknown {
+            rtype: Type(731),
+            data: vec![0xab, 0xcd, 0xef, 1, 0x23, 0x45]
+        }
+    );
+    // the raw octets on the wire: type 731, class IN, ttl 60, rdlength 6, data.
+    let raw = lab::udp(&r, &lab::Req::new("x.z.test", Type(731)));
+    let tail = &raw[raw.len() - (2 + 2 + 4 + 2 + 6)..];
+    assert_eq!(tail, &lab::hex("02db 0001 0000003c 0006 abcdef012345")[..]);
+    let m = ask("e.z.test", 62347);
+    assert_eq!(
+        m.answers[0].rdata,
+        Rdata::Unknown {
+            rtype: Type(62347),
+            data: Vec::new()
+        }
+    );
+    let m = ask("h.z.test", 1);
+    assert_eq!(m.answers[0].rdata, Rdata::A(Ipv4Addr::new(192, 0, 2, 1)));
+    assert_eq!(m.answers[0].ttl.get(), 7);
+}
+
 #[test]
 fn source_text_has_no_hash_collections() {
     let src = include_str!("../src/zone/text.rs");
@@ -479,12 +744,39 @@ fn mutated_zone_text_never_panics() {
         b"\xff",
         b"2147483648",
         b"..",
+        b"\\#",
+        b"\\# ",
+        b" TYPE",
+        b"TYPE65536",
+        b"TYPE41 ",
+        b"TYPE255 ",
+        b" 65535 ",
+        b"0",
+        b"abc",
+        b"ffffffff",
+        b"c0",
     ];
-    let seed = LAB.as_bytes();
+    // RFC 3597 5 generic syntax: unknown and known types, split hex, empty RDATA, a name, a TXT.
+    const GENERIC: &str = "\
+$ORIGIN g.test.
+$TTL 60
+@   SOA ns h 1 2 3 4 5
+@   NS  ns
+ns  TYPE1 \\# 4 c0000235
+a   TYPE731 \\# 6 abcd ( ef 01 23 45 )
+b   CLASS1 TYPE62347 \\# 0
+c   TYPE12 \\# 5 0161016200
+d   TYPE15 \\# 7 000a0161016200
+e   TYPE16 \\# 5 026869016f
+f   TYPE28 \\# 16 20010db8 00000000 00000000 00000010
+g   TYPE1 192.0.2.7
+";
+    let seeds = [LAB.as_bytes(), GENERIC.as_bytes()];
     let mut rng = Xorshift(0x9e37_79b9_7f4a_7c15);
     let mut loaded = 0usize;
-    for _ in 0..20_000 {
-        let mut t = seed.to_vec();
+    let mut generic_loaded = 0usize;
+    for round in 0..20_000usize {
+        let mut t = seeds[round % 2].to_vec();
         for _ in 0..=rng.below(4) {
             let at = rng.below(t.len() + 1);
             match rng.below(5) {
@@ -521,8 +813,15 @@ fn mutated_zone_text_never_panics() {
         }
         if parse(&t).is_ok() {
             loaded += 1;
+            generic_loaded += round % 2;
         }
     }
     // the mutations are not so destructive that nothing loads, nor so gentle that everything does.
     assert!(loaded > 100 && loaded < 19_000, "{loaded}");
+    // the generic seed is fragile (a hex digit lost breaks a record), but some mutants still load.
+    assert!(generic_loaded > 0, "{generic_loaded}");
+    assert!(
+        parse(GENERIC.as_bytes()).is_ok(),
+        "the unmutated seed loads"
+    );
 }

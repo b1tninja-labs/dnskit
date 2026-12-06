@@ -19,9 +19,15 @@
 //! * Parentheses group lines into one entry (RFC 1035 5.1), so a multi-line SOA is one record.
 //! * RDATA for `SOA`, `NS`, `A`, `AAAA`, `CNAME`, `PTR`, `MX` and `TXT`. TXT strings are bare words or `"quoted"`
 //!   strings with `\"`, `\\`, `\DDD` and `\X` escapes; a quoted string must close on its own line.
+//! * The generic syntax of RFC 3597 5: a type written `TYPEnnn` and RDATA written `\# <length> <hex words>`. A type
+//!   this parser has no text for becomes [`Rdata::Unknown`], carried bit-exact; a known type written that way
+//!   (`TYPE1 \# 4 c0000201`) becomes its typed RDATA. `TYPE1` and `CLASS1` also stand for `A` and `IN`. Wire-format
+//!   names inside generic RDATA must not be compressed.
 //!
 //! Refused with a typed [`TextErrorKind`]: `$INCLUDE`, `$GENERATE`, any other `$` directive, any other type or class,
-//! TTL units, nested parentheses and a TTL over 2147483647. The erratum 563 line in RFC 1035 5.1 ("of the root.") is
+//! TTL units, nested parentheses, a TTL over 2147483647, generic RDATA whose length field disagrees with its hex,
+//! odd hex words, more than 65535 octets, and the types 0, 41 (OPT), 128 (NXNAME) and 249 to 255 (TKEY, TSIG and the
+//! query types). The erratum 563 line in RFC 1035 5.1 ("of the root.") is
 //! editorial and plays no part.
 //!
 //! # Limits
@@ -125,6 +131,21 @@ pub enum TextErrorKind {
     TxtStringTooLong,
     /// A `\` escape in a TXT string that is not `\X` or three digits at most 255.
     BadEscape,
+    /// A type the zone cannot hold: reserved (0), OPT (41), NXNAME (128), or TKEY and the query types (249 to 255).
+    RefusedType(u16),
+    /// A generic `\#` word (RFC 3597 5) that is not an even number of hexadecimal digits.
+    BadHex,
+    /// A generic `\#` form whose length field is not the number of octets the hex words decode to.
+    GenericLengthMismatch {
+        /// The octets the length field announced.
+        declared: usize,
+        /// The octets the hex words hold.
+        actual: usize,
+    },
+    /// Generic RDATA longer than 65535 octets.
+    GenericTooLong,
+    /// Generic RDATA of a known type that is not valid for that type.
+    BadRdata(&'static str),
     /// The zone model refused the records. The line is that of the offending record, or 0 when the whole zone is at
     /// fault (no SOA, say).
     Zone(ZoneError),
@@ -527,7 +548,9 @@ impl Loader {
             if ttl.is_none() && tok.raw.first().is_some_and(u8::is_ascii_digit) {
                 ttl = Some(ttl_from(tok)?);
             } else if !seen_class && is_class(&tok.raw) {
-                if !tok.raw.eq_ignore_ascii_case(b"IN") {
+                // `CLASS1` is IN written generically (RFC 3597 5).
+                if !tok.raw.eq_ignore_ascii_case(b"IN") && !tok.raw.eq_ignore_ascii_case(b"CLASS1")
+                {
                     return Err(TextErrorKind::UnsupportedClass(shown(&tok.raw)));
                 }
                 seen_class = true;
@@ -552,7 +575,24 @@ impl Loader {
 
     fn rdata(&self, rtype: &[u8], rest: &[Token]) -> Result<Rdata, TextErrorKind> {
         let origin = self.origin.as_ref();
-        let upper = rtype.to_ascii_uppercase();
+        let mut upper = rtype.to_ascii_uppercase();
+        let code = type_number(&upper)?;
+        if let Some(c) = code {
+            if refused_type(c) {
+                return Err(TextErrorKind::RefusedType(c));
+            }
+            if let Some(m) = mnemonic(c) {
+                // `TYPE1` is `A` (RFC 3597 5): the same type-specific text follows.
+                upper = m.to_vec();
+            }
+        }
+        if rest
+            .first()
+            .is_some_and(|t| !t.quoted && t.raw == GENERIC_MARKER)
+        {
+            let c = code.ok_or_else(|| TextErrorKind::UnsupportedType(shown(rtype)))?;
+            return generic_rdata(c, rest.get(1..).unwrap_or_default());
+        }
         let mut it = rest.iter();
         let single_name = |it: &mut std::slice::Iter<'_, Token>| {
             name_from(
@@ -645,6 +685,218 @@ impl Loader {
             }
         })
     }
+}
+
+/// The token that opens generic RDATA (RFC 3597 5): a backslash and a hash sign.
+const GENERIC_MARKER: &[u8] = b"\\#";
+
+/// The most octets RDATA can hold (a 16-bit RDLENGTH).
+const MAX_RDATA: usize = 65_535;
+
+/// The type number a type token stands for: `TYPEnnn` (RFC 3597 5), or one of the mnemonics this parser knows.
+fn type_number(upper: &[u8]) -> Result<Option<u16>, TextErrorKind> {
+    if let Some(digits) = upper.strip_prefix(b"TYPE") {
+        if !all_digits(digits) {
+            return Ok(None);
+        }
+        return u16::try_from(digits_value(digits))
+            .map(Some)
+            .map_err(|_| TextErrorKind::BadNumber("type"));
+    }
+    Ok(match upper {
+        b"A" => Some(1),
+        b"NS" => Some(2),
+        b"CNAME" => Some(5),
+        b"SOA" => Some(6),
+        b"PTR" => Some(12),
+        b"MX" => Some(15),
+        b"TXT" => Some(16),
+        b"AAAA" => Some(28),
+        _ => None,
+    })
+}
+
+/// The mnemonic of a type with type-specific text here.
+const fn mnemonic(code: u16) -> Option<&'static [u8]> {
+    Some(match code {
+        1 => b"A",
+        2 => b"NS",
+        5 => b"CNAME",
+        6 => b"SOA",
+        12 => b"PTR",
+        15 => b"MX",
+        16 => b"TXT",
+        28 => b"AAAA",
+        _ => return None,
+    })
+}
+
+/// Types a zone cannot hold: reserved 0, OPT (41), NXNAME (128), TKEY and the query and meta types 249 to 255
+/// (IANA DNS parameters, RRTYPE registry; RFC 6895 3.1).
+const fn refused_type(code: u16) -> bool {
+    matches!(code, 0 | 41 | 128 | 249..=255)
+}
+
+/// RDATA in the generic form (RFC 3597 5): `words` follow the `\#` token, a decimal length and then hex words, each of
+/// an even number of digits. A known type becomes its typed RDATA (RFC 3597 5, last paragraph but one).
+fn generic_rdata(code: u16, words: &[Token]) -> Result<Rdata, TextErrorKind> {
+    let declared: u16 = number(words.first(), "generic length")?;
+    let mut data: Vec<u8> = Vec::new();
+    for w in words.get(1..).unwrap_or_default() {
+        if w.quoted {
+            return Err(TextErrorKind::BadHex);
+        }
+        if data.len() + w.raw.len().div_ceil(2) > MAX_RDATA {
+            return Err(TextErrorKind::GenericTooLong);
+        }
+        // an odd word ends in a chunk of one digit, which `hex_digit` refuses.
+        for pair in w.raw.chunks(2) {
+            let hi = hex_digit(pair.first().copied())?;
+            let lo = hex_digit(pair.get(1).copied())?;
+            data.push(hi << 4 | lo);
+        }
+    }
+    if data.len() != usize::from(declared) {
+        return Err(TextErrorKind::GenericLengthMismatch {
+            declared: usize::from(declared),
+            actual: data.len(),
+        });
+    }
+    typed_rdata(code, data)
+}
+
+fn hex_digit(b: Option<u8>) -> Result<u8, TextErrorKind> {
+    match b {
+        Some(c @ b'0'..=b'9') => Ok(c - b'0'),
+        Some(c @ b'a'..=b'f') => Ok(c - b'a' + 10),
+        Some(c @ b'A'..=b'F') => Ok(c - b'A' + 10),
+        _ => Err(TextErrorKind::BadHex),
+    }
+}
+
+/// An uncompressed wire-format name at `*pos`. There is no message for a compression pointer to point into.
+fn wire_name(data: &[u8], pos: &mut usize) -> Result<Name, TextErrorKind> {
+    let bad = || TextErrorKind::BadRdata("domain name");
+    let mut labels: Vec<&[u8]> = Vec::new();
+    loop {
+        let len = usize::from(*data.get(*pos).ok_or_else(bad)?);
+        *pos += 1;
+        if len == 0 {
+            break;
+        }
+        if len > 63 {
+            // a pointer (0xC0) or a reserved label type (RFC 1035 4.1.4, RFC 6891 5).
+            return Err(bad());
+        }
+        let label = data.get(*pos..*pos + len).ok_or_else(bad)?;
+        labels.push(label);
+        *pos += len;
+    }
+    Name::from_labels(labels).map_err(|_| bad())
+}
+
+/// The typed RDATA of a generic-form record: the structured types this crate knows, else opaque.
+fn typed_rdata(code: u16, data: Vec<u8>) -> Result<Rdata, TextErrorKind> {
+    let mut pos = 0usize;
+    let exact = |pos: usize, what| {
+        if pos == data.len() {
+            Ok(())
+        } else {
+            Err(TextErrorKind::BadRdata(what))
+        }
+    };
+    Ok(match code {
+        1 => {
+            let o =
+                <[u8; 4]>::try_from(data.as_slice()).map_err(|_| TextErrorKind::BadRdata("A"))?;
+            Rdata::A(Ipv4Addr::from(o))
+        }
+        28 => {
+            let o = <[u8; 16]>::try_from(data.as_slice())
+                .map_err(|_| TextErrorKind::BadRdata("AAAA"))?;
+            Rdata::Aaaa(Ipv6Addr::from(o))
+        }
+        2 | 5 | 12 => {
+            let name = wire_name(&data, &mut pos)?;
+            exact(
+                pos,
+                if code == 2 {
+                    "NS"
+                } else if code == 5 {
+                    "CNAME"
+                } else {
+                    "PTR"
+                },
+            )?;
+            match code {
+                2 => Rdata::Ns(name),
+                5 => Rdata::Cname(name),
+                _ => Rdata::Ptr(name),
+            }
+        }
+        3 | 4 | 7 | 8 | 9 | 14 => {
+            let arity = if code == Type::MINFO.0 { 2 } else { 1 };
+            let mut names = Vec::with_capacity(arity);
+            for _ in 0..arity {
+                names.push(wire_name(&data, &mut pos)?);
+            }
+            exact(pos, "names")?;
+            Rdata::Names {
+                rtype: Type(code),
+                names,
+            }
+        }
+        15 => {
+            let b = data.get(..2).ok_or(TextErrorKind::BadRdata("MX"))?;
+            let preference = u16::from_be_bytes([b[0], b[1]]);
+            pos = 2;
+            let exchange = wire_name(&data, &mut pos)?;
+            exact(pos, "MX")?;
+            Rdata::Mx {
+                preference,
+                exchange,
+            }
+        }
+        6 => {
+            let mname = wire_name(&data, &mut pos)?;
+            let rname = wire_name(&data, &mut pos)?;
+            let tail = data.get(pos..).unwrap_or_default();
+            let mut v = [0u32; 5];
+            if tail.len() != 20 {
+                return Err(TextErrorKind::BadRdata("SOA"));
+            }
+            for (slot, c) in v.iter_mut().zip(tail.chunks_exact(4)) {
+                *slot = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+            }
+            Rdata::Soa(Soa {
+                mname,
+                rname,
+                serial: v[0],
+                refresh: v[1],
+                retry: v[2],
+                expire: v[3],
+                minimum: v[4],
+            })
+        }
+        16 => {
+            let bad = TextErrorKind::BadRdata("TXT");
+            let mut strings = Vec::new();
+            while pos < data.len() {
+                let l = usize::from(data[pos]);
+                pos += 1;
+                strings.push(data.get(pos..pos + l).ok_or_else(|| bad.clone())?.to_vec());
+                pos += l;
+            }
+            if strings.is_empty() {
+                return Err(bad);
+            }
+            Rdata::Txt(strings)
+        }
+        _ => Rdata::Unknown {
+            rtype: Type(code),
+            data,
+        },
+    })
 }
 
 /// One TXT character-string: the token with its escapes resolved.
