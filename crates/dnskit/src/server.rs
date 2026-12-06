@@ -31,7 +31,10 @@
 //!   header-only FORMERR.
 //! - A malformed message that is a query gets the minimal FORMERR (header, a re-encoded question if it parses, and
 //!   an OPT if one can be found). The offending bytes are never echoed.
-//! - A CNAME chain is followed inside the loaded zones for at most [`MAX_CNAME_HOPS`] links and stops at a repeat.
+//! - A CNAME chain is followed inside the loaded zones for at most [`MAX_CNAME_HOPS`] CNAME records and stops at a
+//!   repeat. When the cap or a repeat ends the walk the reply is NOERROR with the CNAMEs collected so far and no terminal
+//!   record: RFC 1034 4.3.2 sets no limit and defines no error for a long chain, and a resolver is expected to follow
+//!   the chain itself and signal a loop (RFC 1034 3.6.2), so SERVFAIL would discard data that is correct.
 //! - Flags: ID, OPCODE and RD are copied; QR set; AA set for answers from a loaded zone; RA, the reserved bit, AD and
 //!   CD are always clear.
 
@@ -40,8 +43,9 @@ use crate::wire::{
     Record, Ttl, Type,
 };
 use crate::zone::{Lookup, Node, RrSet, Zone, ZoneSet};
+use std::collections::BTreeSet;
 
-/// The most CNAME links followed for one question.
+/// The most CNAME records one answer carries for one question.
 pub const MAX_CNAME_HOPS: usize = 8;
 
 /// TKEY, a meta type (RFC 6895 3.1; IANA registry).
@@ -349,7 +353,7 @@ impl Responder {
         // The first owner is written in the case of the query; later owners as the zone stores them.
         let mut owner = q.name.clone();
         let mut seen: Vec<Name> = vec![q.name.clone()];
-        for _ in 0..=MAX_CNAME_HOPS {
+        for _ in 0..MAX_CNAME_HOPS {
             match self.zones.lookup(&owner, q.qtype, Class::IN) {
                 Lookup::Answer { rrset, .. } => {
                     body.answers.push(records(&owner, rrset));
@@ -387,7 +391,7 @@ impl Responder {
         if !matches!(rrset.rtype(), Type::NS | Type::MX) {
             return;
         }
-        let mut done: Vec<&Name> = Vec::new();
+        let mut done: BTreeSet<&Name> = BTreeSet::new();
         for rd in rrset.rdata() {
             let (Rdata::Ns(target)
             | Rdata::Mx {
@@ -396,10 +400,9 @@ impl Responder {
             else {
                 continue;
             };
-            if done.contains(&target) {
+            if !done.insert(target) {
                 continue;
             }
-            done.push(target);
             let Some(node) = self.zones.find_zone(target).and_then(|z| z.node(target)) else {
                 continue;
             };
@@ -482,19 +485,23 @@ impl Responder {
         };
         // Optional part: additional RRsets, each whole or not at all, TC unaffected.
         if !tc {
-            let mut accepted: Vec<Vec<Record>> = Vec::new();
-            for group in additional.drain(..) {
-                body.additional.clone_from(&accepted);
-                body.additional.push(group);
+            // The sizes of prefixes only grow (compression refers backwards), so the longest prefix of groups that
+            // fits is found by bisection: O(log n) encodes rather than one per group.
+            let mut fitting = 0usize;
+            let mut hi = additional.len();
+            while fitting < hi {
+                let mid = fitting + (hi - fitting).div_ceil(2);
+                body.additional = additional.iter().take(mid).cloned().collect();
                 match self.message(frame, &body, false).encode(&opts) {
                     Ok(e) if e.complete => {
-                        accepted.clone_from(&body.additional);
+                        fitting = mid;
                         kept = e.bytes;
                     }
-                    _ => break,
+                    _ => hi = mid - 1,
                 }
             }
-            body.additional = accepted;
+            additional.truncate(fitting);
+            body.additional = additional;
         }
         if ctx.transport == Transport::Udp {
             let minimal = self.minimal(frame, &body, false);

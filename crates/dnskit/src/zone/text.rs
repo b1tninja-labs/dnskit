@@ -11,7 +11,9 @@
 //! * Owner: a name (relative, absolute, or `@` for the current origin), or blank (a record line that starts with a
 //!   space or tab) for the previous owner (RFC 1035 5.1).
 //! * Optional TTL (decimal seconds, 0 to 2147483647, no `1h` units) and class (`IN` only), in either order. Both default
-//!   to the last stated value: a `$TTL` or a record's own TTL. A record with no TTL and none before it is an error.
+//!   to the last stated value (RFC 1035 5.1) until a `$TTL` appears; from then on an omitted TTL is the `$TTL` value
+//!   whatever the records between state (RFC 2308 4), and the class stays the last stated. A record with no TTL and
+//!   none before it is an error.
 //! * Names: labels separated by dots, `\DDD` (decimal octet) and `\X` escapes (RFC 1035 5.1). A name that ends in an
 //!   unescaped dot is absolute.
 //! * Parentheses group lines into one entry (RFC 1035 5.1), so a multi-line SOA is one record.
@@ -184,6 +186,9 @@ struct Loader {
     origin: Option<Name>,
     last_owner: Option<Name>,
     last_ttl: Option<u32>,
+    /// Whether a `$TTL` has been seen: from then on `last_ttl` is the `$TTL` value and records do not change it
+    /// (RFC 2308 4); before it, an omitted TTL is the last one stated (RFC 1035 5.1).
+    dollar_ttl: bool,
     records: Vec<(Name, u32, Rdata)>,
     lines: Vec<usize>,
 }
@@ -479,6 +484,7 @@ impl Loader {
                     return Err(TextErrorKind::TrailingTokens);
                 }
                 self.last_ttl = Some(ttl_from(tok)?);
+                self.dollar_ttl = true;
                 Ok(())
             }
             Some(h @ (b"$INCLUDE" | b"$GENERATE")) => {
@@ -535,7 +541,9 @@ impl Loader {
         if self.records.len() >= MAX_RECORDS {
             return Err(TextErrorKind::TooManyRecords);
         }
-        self.last_ttl = Some(ttl);
+        if !self.dollar_ttl {
+            self.last_ttl = Some(ttl);
+        }
         self.last_owner = Some(owner.clone());
         self.records.push((owner, ttl, rdata));
         self.lines.push(e.line);

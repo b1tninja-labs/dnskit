@@ -95,7 +95,7 @@ fn records_of_each_type() {
     assert_eq!(
         rrset(&z, "lab.test", Type::MX),
         (
-            120, // the last stated TTL was mail's 120, which the blank-owner MX lines inherit
+            3600, // `$TTL 3600` is in force; mail's explicit 120 does not change the default (RFC 2308 4)
             vec![
                 Rdata::Mx {
                     preference: 10,
@@ -133,14 +133,43 @@ fn empty_non_terminal_comes_from_the_model() {
 }
 
 #[test]
-fn ttl_defaults_to_last_stated_value() {
-    let t = "$ORIGIN z.test.\n@ 100 SOA n h 1 2 3 4 5\n@ NS n\nx A 192.0.2.1\n$TTL 7\ny A 192.0.2.2\nz 9 A 192.0.2.3\nw A 192.0.2.4\n";
+fn ttl_defaults_to_last_stated_value_before_dollar_ttl() {
+    // RFC 1035 5.1: with no `$TTL` yet, an omitted TTL is the last one stated.
+    let t = "$ORIGIN z.test.
+@ 100 SOA n h 1 2 3 4 5
+@ NS n
+x A 192.0.2.1
+y 9 A 192.0.2.2
+w A 192.0.2.3
+";
+    let z = parse(t.as_bytes()).unwrap();
+    assert_eq!(rrset(&z, "z.test", Type::NS).0, 100);
+    assert_eq!(rrset(&z, "x.z.test", Type::A).0, 100);
+    assert_eq!(rrset(&z, "y.z.test", Type::A).0, 9);
+    assert_eq!(rrset(&z, "w.z.test", Type::A).0, 9);
+}
+
+#[test]
+fn dollar_ttl_is_the_default_after_it_whatever_records_state() {
+    // RFC 2308 4: every record after `$TTL` without its own TTL takes the `$TTL` value.
+    let t = "$ORIGIN z.test.
+@ 100 SOA n h 1 2 3 4 5
+@ NS n
+x A 192.0.2.1
+$TTL 7
+y A 192.0.2.2
+z 9 A 192.0.2.3
+w A 192.0.2.4
+$TTL 11
+v A 192.0.2.5
+";
     let z = parse(t.as_bytes()).unwrap();
     assert_eq!(rrset(&z, "z.test", Type::NS).0, 100);
     assert_eq!(rrset(&z, "x.z.test", Type::A).0, 100);
     assert_eq!(rrset(&z, "y.z.test", Type::A).0, 7);
     assert_eq!(rrset(&z, "z.z.test", Type::A).0, 9);
-    assert_eq!(rrset(&z, "w.z.test", Type::A).0, 9);
+    assert_eq!(rrset(&z, "w.z.test", Type::A).0, 7);
+    assert_eq!(rrset(&z, "v.z.test", Type::A).0, 11);
 }
 
 #[test]

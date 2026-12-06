@@ -21,7 +21,9 @@ use std::fmt;
 
 pub mod text;
 
-use crate::wire::{Class, MAX_NAME_LEN, Name, Rdata, Soa, Ttl, Type};
+use crate::wire::{
+    Class, EncodeOptions, MAX_NAME_LEN, Message, Name, Rdata, Record, Soa, Ttl, Type,
+};
 
 /// Writes the ASCII case-folded wire form of `name` into `buf` and returns it. Folding the length octets is harmless:
 /// they are at most 63, below `A`.
@@ -36,6 +38,11 @@ pub(crate) fn fold<'a>(name: &Name, buf: &'a mut [u8; MAX_NAME_LEN]) -> &'a [u8]
         None => &[],
     }
 }
+
+/// The most octets an `RRset` may occupy in a message: 65535, the largest TCP message, less 2048 for the header, the
+/// largest question (259), a largest-case SOA in the authority section, an OPT record and slack. A larger `RRset` is
+/// refused at load with [`ZoneErrorKind::RrsetTooLarge`].
+pub const MAX_RRSET_WIRE_LEN: usize = 65535 - 2048;
 
 /// Offsets in a folded wire name at which a label (or the root octet) starts.
 fn label_starts(wire: &[u8]) -> impl Iterator<Item = usize> + '_ {
@@ -216,6 +223,9 @@ pub enum ZoneErrorKind {
     /// A type that cannot be stored: OPT, a meta type or query-only type, or an opaque RDATA for a type the codec
     /// structures.
     InvalidType,
+    /// An `RRset` whose records cannot be sent together in one TCP message: its encoding exceeds
+    /// [`MAX_RRSET_WIRE_LEN`]. Such an answer could only be sent truncated, and truncation over TCP has no retry path.
+    RrsetTooLarge,
 }
 
 impl fmt::Display for ZoneError {
@@ -299,6 +309,8 @@ impl ZoneBuilder {
         let origin_key = fold(&origin, &mut obuf).to_vec();
         let mut nodes: BTreeMap<Vec<u8>, Node> = BTreeMap::new();
         let mut owners: Vec<Name> = Vec::new();
+        // Per (folded owner, type): coarse key of each record's RDATA to the positions in the `RRset` that share it.
+        let mut seen: BTreeMap<(Vec<u8>, u16), BTreeMap<String, Vec<usize>>> = BTreeMap::new();
         for (owner, ttl, rdata) in records {
             let rtype = rdata.rtype();
             let err = |kind| ZoneError {
@@ -325,12 +337,14 @@ impl ZoneBuilder {
             if !nodes.contains_key(&key) {
                 owners.push(owner.clone());
             }
+            let index = seen.entry((key.clone(), rtype.0)).or_default();
             let node = nodes.entry(key).or_insert_with(|| Node {
                 name: owner.clone(),
                 sets: BTreeMap::new(),
             });
             match node.sets.entry(rtype) {
                 Entry::Vacant(v) => {
+                    index.entry(bucket(&rdata)).or_default().push(0);
                     v.insert(RrSet {
                         rtype,
                         ttl,
@@ -342,7 +356,9 @@ impl ZoneBuilder {
                     if rtype == Type::SOA {
                         return Err(err(ZoneErrorKind::MultipleSoa));
                     }
-                    if set.rdata.contains(&rdata) {
+                    // Duplicates are found through an ordered index on a coarse key; only records that share the
+                    // key are compared, so the check is O(n log n) rather than O(n^2) over the `RRset`.
+                    if !register(index, &set.rdata, &rdata) {
                         return Err(err(ZoneErrorKind::DuplicateRecord));
                     }
                     if set.ttl != ttl {
@@ -373,13 +389,7 @@ impl ZoneBuilder {
             });
         };
         for node in nodes.values() {
-            if node.sets.contains_key(&Type::CNAME) && node.sets.len() > 1 {
-                return Err(ZoneError {
-                    owner: node.name.clone(),
-                    rtype: Type::CNAME,
-                    kind: ZoneErrorKind::CnameWithOtherData,
-                });
-            }
+            check_node(node)?;
         }
         add_empty_non_terminals(&origin, &owners, &mut nodes);
         let warnings = collect_warnings(&origin, &owners, non_test_reason.is_some());
@@ -391,6 +401,67 @@ impl ZoneBuilder {
             warnings,
         })
     }
+}
+
+/// A coarse ordering key for duplicate detection: the case-folded debug form of the RDATA. Equal records always share
+/// a key (names compare case-insensitively); records that share a key are then compared exactly.
+fn bucket(rdata: &Rdata) -> String {
+    format!("{rdata:?}").to_ascii_lowercase()
+}
+
+/// Record that `rdata` will be appended to `existing`; false when an equal record is already there.
+fn register(index: &mut BTreeMap<String, Vec<usize>>, existing: &[Rdata], rdata: &Rdata) -> bool {
+    let slot = index.entry(bucket(rdata)).or_default();
+    if slot.iter().any(|&i| existing.get(i) == Some(rdata)) {
+        return false;
+    }
+    slot.push(existing.len());
+    true
+}
+
+/// The whole-zone checks of one name: a CNAME stands alone (RFC 2181 10.1) and every `RRset` fits one message.
+fn check_node(node: &Node) -> Result<(), ZoneError> {
+    if node.sets.contains_key(&Type::CNAME) && node.sets.len() > 1 {
+        return Err(ZoneError {
+            owner: node.name.clone(),
+            rtype: Type::CNAME,
+            kind: ZoneErrorKind::CnameWithOtherData,
+        });
+    }
+    match node
+        .sets
+        .values()
+        .find(|set| !fits_one_message(&node.name, set))
+    {
+        Some(set) => Err(ZoneError {
+            owner: node.name.clone(),
+            rtype: set.rtype,
+            kind: ZoneErrorKind::RrsetTooLarge,
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Whether the whole `RRset` encodes within [`MAX_RRSET_WIRE_LEN`].
+fn fits_one_message(owner: &Name, set: &RrSet) -> bool {
+    let msg = Message {
+        answers: set
+            .rdata
+            .iter()
+            .map(|rd| Record {
+                name: owner.clone(),
+                class: Class::IN,
+                ttl: set.ttl,
+                rdata: rd.clone(),
+            })
+            .collect(),
+        ..Message::default()
+    };
+    let opts = EncodeOptions {
+        compress: true,
+        max_size: Some(MAX_RRSET_WIRE_LEN),
+    };
+    msg.encode(&opts).is_ok_and(|e| e.complete)
 }
 
 /// Whether a record may be stored in a zone.
