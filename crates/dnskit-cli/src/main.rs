@@ -158,7 +158,7 @@ mod tests {
         assert!(out.contains("encode-query"));
         let (code, out, _) = run_str(&["--version"], b"");
         assert_eq!(code, 0);
-        assert!(out.starts_with("dnskit 0.1.0"));
+        assert!(out.starts_with(&format!("dnskit {}", env!("CARGO_PKG_VERSION"))));
     }
 
     #[test]

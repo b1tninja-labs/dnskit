@@ -17,7 +17,7 @@ path = "src/main.rs"
 doc = false # the library crate owns the `dnskit` docs page; a second one would collide
 
 [dependencies]
-dnskit = { version = "0.1.0", path = "../dnskit" }
+dnskit = { version = "0.1.1", path = "../dnskit" }
 
 [lints]
 workspace = true

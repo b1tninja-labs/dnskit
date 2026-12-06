@@ -115,7 +115,7 @@ error: zone file `bad.zone`: line 5: UnsupportedDirective("$INCLUDE")
 
 ## Changelog
 
-- **Unreleased (0.1.0):** `decode`, `encode-query`, `answer` (zone text from `dnskit::zone::text`), `--help` and `--version`. Not
-  published: `publish = false` in `Cargo.toml` until the crate name is confirmed free.
+- **0.1.1:** built against `dnskit` 0.1.1; builds on Rust 1.85. **0.1.0:** `decode`, `encode-query`, `answer` (zone text
+  from `dnskit::zone::text`), `--help` and `--version`.
 
 Minimum supported Rust version: 1.85. Licence: Apache-2.0.

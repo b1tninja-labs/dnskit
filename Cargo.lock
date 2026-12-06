@@ -4,11 +4,11 @@ version = 4
 
 [[package]]
 name = "dnskit"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "dnskit-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "dnskit",
 ]

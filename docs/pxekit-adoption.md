@@ -285,7 +285,7 @@ the fixture rows are blocked on the capture. dnskit rows that then close: `int.p
   independent, correct answers (the row `resp.uefi.a-aaaa` still has to prove it).
 - The firmware's query shape (EDNS, 0x20 case, TCP fallback, retries) is **unknown** until the capture. dnskit handles
   all of those cases by design (`PLAN.md`) but that is design, not observation.
-- The API is 0.1.0 and "may still change" (dnskit `README.md`). IPv6 name service (DHCPv6 option 23, `dhcp6.proxy`)
+- The API is 0.1.x and "may still change" (dnskit `README.md`). IPv6 name service (DHCPv6 option 23, `dhcp6.proxy`)
   is out of this proposal; pxekit's D3 keeps IPv6 PXE undecided.
 
 ## Gaps in dnskit
