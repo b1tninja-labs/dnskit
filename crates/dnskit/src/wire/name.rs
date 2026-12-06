@@ -209,10 +209,10 @@ impl Name {
                     out.extend_from_slice(&(0xC000 | off).to_be_bytes());
                     return;
                 }
-                if let Ok(off) = u16::try_from(out.len()).map(|o| o & 0x3fff)
-                    && out.len() < 0x4000
-                {
-                    c.map.insert(key, off);
+                if out.len() < 0x4000 {
+                    if let Ok(off) = u16::try_from(out.len()).map(|o| o & 0x3fff) {
+                        c.map.insert(key, off);
+                    }
                 }
             }
             let Some(chunk) = self.wire.get(i..=i + usize::from(l)) else {
