@@ -1,5 +1,5 @@
 //! Static zones: the model, load-time validation and the pure lookup (rows `zone.model`, `zone.validate`,
-//! `zone.ttl.rrset`, `zone.ent`, `zone.lookup`, `zone.lab-domain`).
+//! `zone.ttl.rrset`, `zone.ent`, `zone.wildcard`, `zone.lookup`, `zone.lab-domain`).
 //!
 //! A [`Zone`] is built once with a [`ZoneBuilder`] and is immutable afterwards. Owner names are held in an ordered map
 //! keyed on the ASCII case-folded wire form (RFC 4343) beside the name in the case it was loaded with, so a lookup
@@ -7,8 +7,9 @@
 //! ancestor of the query name (RFC 1034 4.3.2 step 2) and [`ZoneSet::lookup`] is a pure function from
 //! `(zones, QNAME, QTYPE, QCLASS)` to a [`Lookup`].
 //!
-//! Scope of v1: class IN only, one SOA at the apex, no delegation (an NS `RRset` below the apex is refused), and no
-//! wildcard synthesis (owner decision D10): a `*` label is an ordinary label and earns a [`ZoneWarningKind::WildcardLabel`].
+//! Scope of v1: class IN only, one SOA at the apex, no delegation (an NS `RRset` below the apex is refused), and
+//! wildcard synthesis only on request (owner decision D10, row `zone.wildcard`, RFC 4592): without
+//! [`ZoneBuilder::enable_wildcards`] a `*` label is an ordinary label and earns a [`ZoneWarningKind::WildcardLabel`].
 //! Zone text is not parsed here (owner decision D13: Rust API only).
 //!
 //! Lab names live under the reserved `.test` TLD (RFC 2606 2; RFC 6761 6.2). That is a convention enforced as a
@@ -127,6 +128,7 @@ pub struct Zone {
     soa_ttl: Ttl,
     nodes: BTreeMap<Vec<u8>, Node>,
     warnings: Vec<ZoneWarning>,
+    wildcards: bool,
 }
 
 impl Zone {
@@ -165,6 +167,37 @@ impl Zone {
     /// Every existing name, in folded wire order.
     pub fn nodes(&self) -> impl Iterator<Item = &Node> {
         self.nodes.values()
+    }
+
+    /// Whether wildcard synthesis was switched on with [`ZoneBuilder::enable_wildcards`].
+    #[must_use]
+    pub const fn wildcards_enabled(&self) -> bool {
+        self.wildcards
+    }
+
+    /// The closest encloser of `name` (RFC 4592 3.3.1): the existing node with the most labels in common with `name`,
+    /// counted from the root, which is `name` itself when it exists. `None` when `name` is outside this zone. It may
+    /// be an empty non-terminal or a wildcard owner itself.
+    #[must_use]
+    pub fn closest_encloser(&self, name: &Name) -> Option<&Node> {
+        let mut buf = [0u8; MAX_NAME_LEN];
+        let folded = fold(name, &mut buf);
+        label_starts(folded).find_map(|p| self.nodes.get(folded.get(p..)?))
+    }
+
+    /// The source of synthesis for a `name` that does not exist (RFC 4592 3.3.1): the node `*.<closest encloser>`,
+    /// if it exists, possibly as an empty non-terminal (RFC 4592 4.9). There is no search for another wildcard. `None`
+    /// when wildcards are off, when `name` exists, or when the closest encloser has no `*` child.
+    #[must_use]
+    pub fn source_of_synthesis(&self, name: &Name) -> Option<&Node> {
+        if !self.wildcards || self.node(name).is_some() {
+            return None;
+        }
+        let encloser = self.closest_encloser(name)?;
+        let mut buf = [0u8; MAX_NAME_LEN];
+        let mut key = vec![1, b'*'];
+        key.extend_from_slice(fold(&encloser.name, &mut buf));
+        self.nodes.get(&key)
     }
 
     /// Findings that do not stop the load.
@@ -244,7 +277,8 @@ pub struct ZoneWarning {
 pub enum ZoneWarningKind {
     /// A label with an octet outside letters, digits, `-` and `_`. Legal (RFC 2181 11), so only a warning.
     UnusualLabel,
-    /// A `*` label: wildcards are not synthesised in v1 (decision D10), the label is an ordinary one.
+    /// A `*` label that is an ordinary label: any `*` when [`ZoneBuilder::enable_wildcards`] was not called
+    /// (decision D10), and a `*` that is not the leftmost label (RFC 4592 2.1.1) even when it was.
     WildcardLabel,
     /// The origin is not under `.test` and [`ZoneBuilder::allow_non_test_origin`] was not called (`zone.lab-domain`).
     OriginOutsideTestTld,
@@ -256,6 +290,7 @@ pub struct ZoneBuilder {
     origin: Name,
     records: Vec<(Name, u32, Rdata)>,
     non_test_reason: Option<String>,
+    wildcards: bool,
 }
 
 impl ZoneBuilder {
@@ -266,7 +301,18 @@ impl ZoneBuilder {
             origin,
             records: Vec::new(),
             non_test_reason: None,
+            wildcards: false,
         }
+    }
+
+    /// Opt in to wildcard synthesis (RFC 4592; owner decision D10). A name whose leftmost label is `*` becomes a
+    /// source of synthesis for names under its parent that do not exist. Without this call a `*` label is an
+    /// ordinary label and earns [`ZoneWarningKind::WildcardLabel`]. A wildcard owner may hold no SOA and no NS
+    /// (both are refused below the apex), and a CNAME there may hold no other data.
+    #[must_use]
+    pub const fn enable_wildcards(mut self) -> Self {
+        self.wildcards = true;
+        self
     }
 
     /// Add a record of class IN. The TTL is a plain number so that an out-of-range value is reported by `build`
@@ -294,6 +340,7 @@ impl ZoneBuilder {
             origin,
             records,
             non_test_reason,
+            wildcards,
         } = self;
         let mut obuf = [0u8; MAX_NAME_LEN];
         let origin_key = fold(&origin, &mut obuf).to_vec();
@@ -372,24 +419,32 @@ impl ZoneBuilder {
                 kind: ZoneErrorKind::MissingSoa,
             });
         };
-        for node in nodes.values() {
-            if node.sets.contains_key(&Type::CNAME) && node.sets.len() > 1 {
-                return Err(ZoneError {
-                    owner: node.name.clone(),
-                    rtype: Type::CNAME,
-                    kind: ZoneErrorKind::CnameWithOtherData,
-                });
-            }
-        }
+        check_cname_exclusive(&nodes)?;
         add_empty_non_terminals(&origin, &owners, &mut nodes);
-        let warnings = collect_warnings(&origin, &owners, non_test_reason.is_some());
+        let warnings = collect_warnings(&origin, &owners, non_test_reason.is_some(), wildcards);
         Ok(Zone {
             origin,
             soa,
             soa_ttl,
             nodes,
             warnings,
+            wildcards,
         })
+    }
+}
+
+/// RFC 2181 10.1: a name that owns a CNAME owns nothing else.
+fn check_cname_exclusive(nodes: &BTreeMap<Vec<u8>, Node>) -> Result<(), ZoneError> {
+    match nodes
+        .values()
+        .find(|n| n.sets.contains_key(&Type::CNAME) && n.sets.len() > 1)
+    {
+        Some(node) => Err(ZoneError {
+            owner: node.name.clone(),
+            rtype: Type::CNAME,
+            kind: ZoneErrorKind::CnameWithOtherData,
+        }),
+        None => Ok(()),
     }
 }
 
@@ -446,7 +501,12 @@ fn add_empty_non_terminals(origin: &Name, owners: &[Name], nodes: &mut BTreeMap<
     }
 }
 
-fn collect_warnings(origin: &Name, owners: &[Name], non_test_allowed: bool) -> Vec<ZoneWarning> {
+fn collect_warnings(
+    origin: &Name,
+    owners: &[Name],
+    non_test_allowed: bool,
+    wildcards: bool,
+) -> Vec<ZoneWarning> {
     let mut out = Vec::new();
     if !non_test_allowed && !under_test_tld(origin) {
         out.push(ZoneWarning {
@@ -457,9 +517,10 @@ fn collect_warnings(origin: &Name, owners: &[Name], non_test_allowed: bool) -> V
     for owner in owners {
         let mut wildcard = false;
         let mut unusual = false;
-        for label in owner.labels() {
+        for (i, label) in owner.labels().enumerate() {
             if label == b"*" {
-                wildcard = true;
+                // With synthesis on, a leftmost `*` is a real wildcard owner and earns no warning.
+                wildcard |= !(wildcards && i == 0);
             } else if !label
                 .iter()
                 .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
@@ -574,7 +635,9 @@ impl ZoneSet {
         label_starts(folded).find_map(|p| self.zones.get(folded.get(p..)?))
     }
 
-    /// RFC 1034 4.3.2 steps 2 and 3 for one name: no recursion, no CNAME following, no wildcards.
+    /// RFC 1034 4.3.2 steps 2 and 3 for one name: no recursion, no CNAME following. Wildcards synthesise only in a
+    /// zone built with [`ZoneBuilder::enable_wildcards`]; the result then borrows the source of synthesis and the caller
+    /// writes QNAME as the owner of the records.
     ///
     /// Only class IN is loaded, so any other `qclass` is [`Lookup::OutOfZone`]. `qtype` is matched literally: the
     /// meta types ANY and the transfer types match nothing here, and the responder handles them before it gets here.
@@ -586,7 +649,9 @@ impl ZoneSet {
         let Some(zone) = self.find_zone(qname) else {
             return Lookup::OutOfZone;
         };
-        let Some(node) = zone.node(qname) else {
+        // RFC 1034 4.3.2 step 3c, RFC 4592 3.3: a name that does not exist is answered from its source of synthesis
+        // when wildcards are on. The caller owns the owner name, which is always QNAME.
+        let Some(node) = zone.node(qname).or_else(|| zone.source_of_synthesis(qname)) else {
             return Lookup::NxDomain(zone);
         };
         if let Some(rrset) = node.sets.get(&qtype) {
