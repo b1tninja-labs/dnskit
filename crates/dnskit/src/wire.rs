@@ -16,5 +16,5 @@ pub use error::Error;
 pub use header::{Counts, HEADER_LEN, Header};
 pub(crate) use message::peek_question;
 pub use message::{EncodeOptions, Encoded, Message, Question};
-pub use name::{MAX_LABEL_LEN, MAX_NAME_LEN, Name};
+pub use name::{MAX_LABEL_LEN, MAX_NAME_LEN, Name, PresentationError};
 pub use rdata::{Edns, EdnsOption, Rdata, Record, Soa, Ttl};

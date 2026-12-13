@@ -16,6 +16,9 @@ and no source of randomness; the caller supplies bytes, the peer class and the t
 - `dnskit::server`: the authoritative `Responder`: NXDOMAIN, NODATA and empty non-terminals, CNAME chains, REFUSED
   outside the zone, EDNS negotiation, UDP size limits with TC, an amplification cap, and the RFC 8906 test battery.
 - `dnskit::client`: a query builder, response matcher (ID, question and peer) and response parser.
+- `dnskit::client::stub`: a sans-I/O stub resolver over recursive servers (retries, TCP, EDNS fallback, CNAME chains,
+  failure cache, special-use names), with every choice in a `Policy` that reports where it departs from an RFC.
+  `cargo run --example resolve -- SERVER NAME [TYPE]` drives it over real sockets, each choice a command-line option.
 - Hostile-input tests: deterministic mutation corpora over every parser and the responder, and a source lint that fails
   the build if library code touches a socket, file, clock, thread, environment, randomness, hash map or `unsafe`.
 
@@ -29,7 +32,7 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
   opaque RDATA for types it has no structure for (RFC 3597).
 - A responder for a small, static, in-memory zone set, built so that a lab network-boot server can serve name-based
   UEFI HTTP Boot URIs.
-- A stub-client codec: build a query, match and parse a response.
+- A stub-client codec and a sans-I/O stub resolver: the caller owns the sockets, the clock and the query IDs.
 - Hostile-input first: every parser returns an error or a shorter reading, never a panic, and no length read from
   the network sizes an allocation before it is checked.
 
@@ -37,7 +40,7 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 
 The full table, with reasons, is in `PLAN.md`. In short, not built: recursion, forwarding and caching; DNSSEC;
 zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO; DNS Cookies; delegation and referrals; mDNS, LLMNR and DNS-SD;
-dynamic or generated answers. It is not a resolver and not an I/O framework: it never opens a socket.
+dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
 
 ## Usage
 

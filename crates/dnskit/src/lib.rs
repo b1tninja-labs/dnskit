@@ -1,4 +1,5 @@
-//! dnskit: a sans-I/O DNS wire codec, a static-zone authoritative responder and a stub-client codec.
+//! dnskit: a sans-I/O DNS wire codec, a static-zone authoritative responder and a stub client ([`client`], with the
+//! resolver policy in [`client::stub`]).
 //!
 //! See `PLAN.md` and `ROADMAP.md` in the repository root for scope, rows and the hostile-input stance.
 

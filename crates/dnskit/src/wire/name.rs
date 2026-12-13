@@ -72,6 +72,50 @@ impl Name {
         Self::from_labels(s.split('.').map(str::as_bytes))
     }
 
+    /// Parse the presentation form of RFC 1035 5.1: labels separated by dots, `\\X` for the octet `X` (a dot or a
+    /// backslash inside a label) and `\\DDD` for the octet with that decimal value. A final dot is optional; `"."` and
+    /// `""` are the root. This reads back what [`Name`]'s `Display` writes.
+    ///
+    /// # Errors
+    /// [`PresentationError::BadEscape`], or the limits of [`Name::from_labels`].
+    pub fn from_presentation(s: &str) -> Result<Self, PresentationError> {
+        if s == "." || s.is_empty() {
+            return Ok(Self::root());
+        }
+        let mut labels: Vec<Vec<u8>> = Vec::new();
+        let mut label = Vec::new();
+        let mut bytes = s.bytes().peekable();
+        while let Some(b) = bytes.next() {
+            match b {
+                b'.' => {
+                    labels.push(std::mem::take(&mut label));
+                }
+                b'\\' => {
+                    let first = bytes.next().ok_or(PresentationError::BadEscape)?;
+                    if !first.is_ascii_digit() {
+                        label.push(first);
+                        continue;
+                    }
+                    let mut value = u32::from(first - b'0');
+                    for _ in 0..2 {
+                        let d = bytes
+                            .next()
+                            .filter(u8::is_ascii_digit)
+                            .ok_or(PresentationError::BadEscape)?;
+                        value = value * 10 + u32::from(d - b'0');
+                    }
+                    label.push(u8::try_from(value).map_err(|_| PresentationError::BadEscape)?);
+                }
+                _ => label.push(b),
+            }
+        }
+        // Nothing after the last dot is the root label; anything else is the last label.
+        if !label.is_empty() {
+            labels.push(label);
+        }
+        Ok(Self::from_labels(labels)?)
+    }
+
     /// The uncompressed wire form, original case.
     #[must_use]
     pub fn as_wire(&self) -> &[u8] {
@@ -230,6 +274,32 @@ impl Name {
 #[derive(Default)]
 pub(super) struct Compressor {
     map: BTreeMap<Vec<u8>, u16>,
+}
+
+/// Why [`Name::from_presentation`] refused a string.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresentationError {
+    /// A backslash with nothing after it, or digits that are not three making at most 255.
+    BadEscape,
+    /// The labels do not make a name.
+    Name(Error),
+}
+
+impl fmt::Display for PresentationError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadEscape => f.write_str("bad escape in a domain name"),
+            Self::Name(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for PresentationError {}
+
+impl From<Error> for PresentationError {
+    fn from(e: Error) -> Self {
+        Self::Name(e)
+    }
 }
 
 impl PartialEq for Name {

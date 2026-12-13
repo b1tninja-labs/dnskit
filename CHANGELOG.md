@@ -9,6 +9,11 @@ All notable changes to this project are recorded here. The format follows
 ### Added
 
 - `client::Query::authentic_data` and `Query::dnssec_ok` set AD and DO in a query. Nothing validates DNSSEC.
+- `client::stub`: a sans-I/O stub resolver with a configurable `Policy` (retries, timeouts, TCP, EDNS fallback, CNAME
+  limit, special-use names, failure cache); `Policy::departures` lists what a policy does against an RFC.
+- `client::SpecialUse`, `client::Negative` with `Response::negative`, and `wire::Name::from_presentation`, which reads
+  the `\.` and `\DDD` escapes.
+- Example `resolve`: the stub resolver on real sockets.
 
 ### Changed
 

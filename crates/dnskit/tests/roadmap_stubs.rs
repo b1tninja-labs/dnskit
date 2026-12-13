@@ -111,15 +111,3 @@ fn zone_ns_mx() {}
 #[test]
 #[ignore = "dns.rdata.mail: not built"]
 fn dns_rdata_mail() {}
-
-#[test]
-#[ignore = "client.negative: not built"]
-fn client_negative() {}
-
-#[test]
-#[ignore = "client.special-use: not built"]
-fn client_special_use() {}
-
-#[test]
-#[ignore = "client.name-text: not built"]
-fn client_name_text() {}

@@ -1,7 +1,7 @@
 use std::net::IpAddr;
 
 use super::Error;
-use crate::wire::{Class, Edns, Message, Name, Rcode, Rdata, Ttl};
+use crate::wire::{Class, Edns, Message, Name, Rcode, Rdata, Ttl, Type};
 
 /// The longest message a response may be: a 16-bit TCP length cannot say more (RFC 1035 4.2.2).
 pub const MAX_RESPONSE_LEN: usize = 65_535;
@@ -21,6 +21,24 @@ pub enum ChainStatus {
     TooLong,
     /// A CNAME pointed back at a name already on the chain.
     Loop,
+}
+
+/// A response that answers with nothing (RFC 2308 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Negative {
+    /// The name does not exist.
+    NxDomain {
+        /// How long this may be cached: the smaller of the SOA's TTL and MINIMUM (RFC 2308 5), capped at
+        /// [`DEFAULT_TTL_CAP`]; `None` without an SOA, when it must not be cached.
+        ttl: Option<u32>,
+    },
+    /// The name exists with no record of the type asked.
+    NoData {
+        /// As for [`Negative::NxDomain`].
+        ttl: Option<u32>,
+    },
+    /// NS records and no SOA: the server points elsewhere and says nothing about the name (RFC 2308 2.2).
+    Referral,
 }
 
 /// An address found in the answer section, owned by the question name or a name reached by CNAMEs.
@@ -147,6 +165,40 @@ impl Response {
             cname_chain,
             chain: chain_status,
             addresses,
+        })
+    }
+
+    /// What kind of negative answer this is, if it is one: NXDOMAIN, or NOERROR with no record of the question's type
+    /// at the end of the CNAME chain.
+    #[must_use]
+    pub fn negative(&self) -> Option<Negative> {
+        let question = self.message.questions.first()?;
+        // A question for CNAME or ANY is about the name itself.
+        let end = match question.qtype {
+            Type::CNAME | Type::ANY => &question.name,
+            _ => self.cname_chain.last().unwrap_or(&question.name),
+        };
+        let has_data = self.message.answers.iter().any(|r| {
+            r.class == question.qclass
+                && r.name == *end
+                && (question.qtype == Type::ANY || r.rdata.rtype() == question.qtype)
+        });
+        let ttl = self.message.authority.iter().find_map(|r| match &r.rdata {
+            Rdata::Soa(soa) => Some(r.ttl.capped(DEFAULT_TTL_CAP).get().min(soa.minimum)),
+            _ => None,
+        });
+        if self.rcode == Rcode::NXDOMAIN {
+            return Some(Negative::NxDomain { ttl });
+        }
+        if self.rcode != Rcode::NOERROR || has_data {
+            return None;
+        }
+        let referral =
+            ttl.is_none() && self.message.authority.iter().any(|r| r.rtype() == Type::NS);
+        Some(if referral {
+            Negative::Referral
+        } else {
+            Negative::NoData { ttl }
         })
     }
 }

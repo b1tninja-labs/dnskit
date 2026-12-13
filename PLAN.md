@@ -41,9 +41,12 @@ answer: it handles all of those cases.
   opaque RDATA for every other type (RFC 3597). EDNS(0) OPT pseudo-record (RFC 6891): UDP payload size, extended RCODE,
   version, DO flag, option list kept as raw option-code/data pairs and otherwise ignored.
 - **Message layer** (`dnskit::message`): query and response as typed values with checked invariants; a query builder and a
-  response parser that a test (or `pxeserve`'s self-check) can use as a client. This is a **stub-client codec, not a
-  resolver**: it builds a query and matches a response to it (ID, QNAME, QCLASS, QTYPE); it never chooses servers, retries
-  or caches.
+  response parser that a test (or `pxeserve`'s self-check) can use as a client. The codec builds a query and matches a
+  response to it (ID, QNAME, QCLASS, QTYPE).
+- **Stub resolver** (`dnskit::client::stub`, added 2026-12-13 for the mail family): the policy of asking recursive
+  servers, still sans-I/O: which server, when to retry, TCP, EDNS fallback, CNAME chains, a cache of failures and the
+  special-use names. Every choice is configurable, departures from an RFC included, so it can be used for research. It
+  caches no responses, validates nothing and does not recurse.
 - **Static zone** (`dnskit::zone`): an in-memory set of zones built from a Rust API (and, optionally and later, a small
   subset of the RFC 1035 master-file format), validated at load: one SOA at the apex, no CNAME beside other data, one TTL
   per RRset, no data outside the zone, no delegation (zone cuts are rejected in v1), empty non-terminals understood.

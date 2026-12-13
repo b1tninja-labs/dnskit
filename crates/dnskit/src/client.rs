@@ -7,10 +7,13 @@
 //! * [`Query`] builds the query (row `client.query`).
 //! * [`Pending`] and [`PendingSet`] match a response to an outstanding query (row `client.match`).
 //! * [`Response`] parses an accepted response and reads addresses out of it (row `client.parse`).
+//! * [`stub`] is the policy on top: which server, when to retry, TCP, CNAME chains, failures (row `client.stub`).
 
 mod matcher;
 mod parse;
 mod query;
+mod special;
+pub mod stub;
 
 use core::fmt;
 
@@ -18,9 +21,11 @@ use crate::wire::{self, Type};
 
 pub use matcher::{IgnoreReason, Outcome, Pending, PendingSet, SetFull, Transport};
 pub use parse::{
-    ChainStatus, DEFAULT_TTL_CAP, MAX_CNAME_CHAIN, MAX_RESPONSE_LEN, ResolvedAddress, Response,
+    ChainStatus, DEFAULT_TTL_CAP, MAX_CNAME_CHAIN, MAX_RESPONSE_LEN, Negative, ResolvedAddress,
+    Response,
 };
 pub use query::{MIN_EDNS_PAYLOAD, Query};
+pub use special::SpecialUse;
 
 /// What the client codec refuses, as data.
 #[derive(Debug, Clone, PartialEq, Eq)]
