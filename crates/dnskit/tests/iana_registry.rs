@@ -1,19 +1,19 @@
-//! ROADMAP `src.iana`: the protocol numbers the crate uses agree with the IANA DNS parameters registry, revision
-//! [`REVISION`].
+//! ROADMAP `src.iana`: the protocol numbers the crate uses agree with the IANA DNS parameters registry.
 //!
 //! Two parts:
 //!
 //! * always-on tests that hold the code to values pinned here: every constant in `src/wire/codes.rs`, and the numbers
 //!   written elsewhere in `src/` (header and EDNS flag bits, EDNS version, label type bits, query and meta types, the
 //!   zone-text type table);
-//! * registry tests that scan `dns-parameters.xml` (std only, no XML crate) and check the same values and the
-//!   revision. They are SKIPPED, with a message and a passing result, when the file is absent at its default path (CI
-//!   machines). `DNSKIT_IANA_REGISTRY` points at another copy, and a path set there must be readable.
+//! * registry tests that scan `dns-parameters.xml` (std only, no XML crate) and check the same values. They fail when
+//!   a number the code uses is no longer assigned, is renamed or has moved; entries added for things the code does not
+//!   use pass, and the registry's revision date is printed, not compared. They are SKIPPED, with a message and a
+//!   passing result, when the file is absent at its default path (CI machines). `DNSKIT_IANA_REGISTRY` points at
+//!   another copy, and a path set there must be readable.
 //!
-//! The release workflow (`.github/workflows/release.yml`) fetches the registry from IANA and runs these tests against
-//! it, so a tag is not published unrechecked. It looks for the `: IANA dns-parameters revision` line of each registry
-//! test by test name: renaming one means updating the workflow. A newer revision fails until every pinned value has
-//! been re-read.
+//! The release workflow (`.github/workflows/release.yml`) fetches the current registry from IANA and runs these tests
+//! against it. It looks for the `: IANA dns-parameters revision` line of each registry test by test name: renaming one
+//! means updating the workflow.
 //!
 //! The registry does not assign the positions of QR, OPCODE and RCODE in the header (RFC 1035 4.1.1), the layout of
 //! the OPT TTL (RFC 6891 6.1.3), or size and length limits.
@@ -36,8 +36,6 @@ use dnskit::zone::text::{self, TextErrorKind};
 use dnskit::zone::{Zone, ZoneSet};
 
 const DEFAULT_PATH: &str = r"D:\reference\iana\dns-parameters.xml";
-/// The `<updated>` date of the registry copy the values below were read from.
-const REVISION: &str = "2026-12-07";
 const CODES_RS: &str = include_str!("../src/wire/codes.rs");
 
 fn norm(s: &str) -> String {
@@ -284,7 +282,7 @@ fn mnemonic_of(space: &str, v: u32) -> Option<&'static str> {
     }
 }
 
-/// The registry text, its revision asserted; `None` (a SKIP) only when nothing is at the default path.
+/// The registry text, its revision printed; `None` (a SKIP) only when nothing is at the default path.
 fn registry(test: &str) -> Option<String> {
     let chosen = std::env::var("DNSKIT_IANA_REGISTRY").ok();
     let path = chosen.as_deref().unwrap_or(DEFAULT_PATH);
@@ -297,12 +295,10 @@ fn registry(test: &str) -> Option<String> {
         Err(e) => panic!("{test}: cannot read {path}: {e}"),
     };
     let updated = tag(&xml, "updated").expect("registry has no <updated>");
-    assert_eq!(
-        updated.trim(),
-        REVISION,
-        "{path} is another revision: re-read every pinned value, then change REVISION"
+    println!(
+        "{test}: IANA dns-parameters revision {} ({path})",
+        updated.trim()
     );
-    println!("{test}: IANA dns-parameters revision {REVISION} ({path})");
     Some(xml)
 }
 
@@ -365,7 +361,7 @@ fn constants_match_registry() {
             checked += 1;
         }
     }
-    println!("checked {checked} constants against registry revision {REVISION}");
+    println!("checked {checked} constants against the registry");
 }
 
 #[test]
@@ -392,8 +388,8 @@ const HEADER_FLAGS: [(u32, Option<&str>); 7] = [
     (11, Some("CD")),
 ];
 /// EDNS header flags by bit, bit 0 being the most significant. The code uses only DO.
-const EDNS_FLAGS: [(u32, &str); 3] = [(0, "DO"), (1, "CO"), (2, "DE")];
-/// The one assigned EDNS version.
+const EDNS_FLAGS: [(u32, &str); 1] = [(0, "DO")];
+/// The EDNS version the code speaks.
 const EDNS_VERSION: u8 = 0;
 /// DNS label types: the two top bits of a label's first octet.
 const NORMAL: u8 = 0b00;
@@ -435,28 +431,28 @@ fn bits_and_bare_numbers_match_registry() {
             .map(|r| (field(r, "bit").to_lowercase(), field(r, "flag")))
             .collect()
     };
-    let mut header: Vec<(String, String)> = HEADER_FLAGS
+    let header: Vec<(String, String)> = HEADER_FLAGS
         .iter()
         .map(|&(bit, f)| (format!("bit {bit}"), f.unwrap_or("").to_owned()))
         .collect();
     assert_eq!(flags("dns-parameters-12"), header, "header flags");
-    header = EDNS_FLAGS
-        .iter()
-        .map(|&(bit, f)| (format!("bit {bit}"), f.to_owned()))
-        .collect();
-    header.push(("bit 3-15".to_owned(), String::new()));
-    assert_eq!(flags("dns-parameters-13"), header, "EDNS header flags");
+    // Only what the code reads: other EDNS flags and later EDNS versions may be assigned without affecting it.
+    let edns_flags = flags("dns-parameters-13");
+    for (bit, f) in EDNS_FLAGS {
+        let want = (format!("bit {bit}"), f.to_owned());
+        assert!(
+            edns_flags.contains(&want),
+            "EDNS header flag {f} at bit {bit}"
+        );
+    }
 
-    let versions: Vec<String> = records(&xml, "dns-parameters-14")
-        .iter()
-        .map(|r| format!("{}: {}", field(r, "value"), field(r, "description")))
-        .collect();
-    assert_eq!(
-        versions,
-        [
-            format!("{EDNS_VERSION}: EDNS version {EDNS_VERSION}"),
-            "1-255: Unassigned".to_owned()
-        ]
+    let version = EDNS_VERSION.to_string();
+    assert!(
+        records(&xml, "dns-parameters-14")
+            .iter()
+            .any(|r| field(r, "value") == version
+                && field(r, "description") == format!("EDNS version {version}")),
+        "EDNS version {version}"
     );
 
     let labels = records(&xml, "dns-parameters-10");
@@ -645,8 +641,9 @@ fn edns_flag_bits_and_version_are_pinned() {
         flags,
         options: Vec::new(),
     };
-    for (bit, flag) in EDNS_FLAGS {
-        assert_eq!(edns(0x8000 >> bit).dnssec_ok(), flag == "DO", "{flag}");
+    let [(do_bit, _)] = EDNS_FLAGS;
+    for bit in 0..16 {
+        assert_eq!(edns(0x8000 >> bit).dnssec_ok(), bit == do_bit, "bit {bit}");
     }
     // The OPT TTL: extended RCODE, version, flags (RFC 6891 6.1.3).
     assert_eq!(edns(0xef01).to_record().ttl.get(), 0xabcd_ef01);

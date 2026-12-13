@@ -4,7 +4,7 @@ name: release
 # version is not on crates.io yet; otherwise the job fails or skips with a message.
 # It runs only when a version tag is pushed, and only after the same checks as `ci` pass. `verify` also fetches the
 # IANA DNS parameters registry and fails unless `tests/iana_registry.rs` passes against it: a download that fails, or
-# a registry revision other than the pinned one, stops the release until every pinned value has been re-read.
+# a number the crate uses that the registry no longer gives the same meaning, stops the release.
 # The crates.io trusted-publisher setup and the `release` environment are the owner's one-time step. While
 # `publish = false` is set in crates/dnskit/Cargo.toml, `cargo publish` refuses, which is the intended safety.
 # Adapted from the rdpkit release workflow, reduced to a single crate.
