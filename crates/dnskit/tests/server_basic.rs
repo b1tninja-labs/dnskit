@@ -582,6 +582,86 @@ fn resp_additional() {
 }
 
 #[test]
+fn resp_ent_plain_types() {
+    // RFC 4592 2.2.2, RFC 2308 2.2: an empty non-terminal exists, so an ordinary query type for it is NODATA: NOERROR,
+    // no answer, the zone's SOA in authority at the negative TTL. The ANY path is separate (resp_any).
+    let r = responder();
+    for name in [
+        "c.lab.test",
+        "b.c.lab.test",
+        "a.b.c.lab.test",
+        "B.C.Lab.Test",
+    ] {
+        for t in [
+            Type::A,
+            Type::AAAA,
+            Type::NS,
+            Type::CNAME,
+            Type::SOA,
+            Type::MX,
+            Type::TXT,
+            Type(1000),
+        ] {
+            let q = Req::new(name, t);
+            for reply in [udp(&r, &q), tcp(&r, &q)] {
+                let m = parse(&reply);
+                assert_eq!(m.header.rcode, Rcode::NOERROR, "{name} {t:?}");
+                assert!(m.header.aa && !m.header.tc, "{name} {t:?}");
+                assert!(
+                    m.answers.is_empty() && m.additional.is_empty(),
+                    "{name} {t:?}"
+                );
+                assert_eq!(m.authority.len(), 1, "{name} {t:?}");
+                assert_eq!(m.authority[0].rtype(), Type::SOA, "{name} {t:?}");
+                assert_eq!(m.authority[0].name, n("lab.test"), "{name} {t:?}");
+                assert_eq!(m.authority[0].ttl.get(), 300, "{name} {t:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn resp_unknown_type_no_additional() {
+    // RFC 3597: an unknown type draws no additional-section processing, even when its octets spell a name that has
+    // addresses in the zone (bare, or after a preference field as in MX).
+    let unknown = Type(0xFF00);
+    let target = b"\x01h\x03lab\x04test\x00";
+    let bare = target.to_vec();
+    let prefixed = [&[0u8, 10][..], target].concat();
+    let rd = |data: &[u8]| Rdata::Unknown {
+        rtype: unknown,
+        data: data.to_vec(),
+    };
+    let z = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 60, soa(60))
+        .add(n("h.lab.test"), 60, a(1))
+        .add(
+            n("h.lab.test"),
+            60,
+            Rdata::Aaaa("2001:db8::2".parse().unwrap()),
+        )
+        .add(n("u.lab.test"), 60, rd(&bare))
+        .add(n("u.lab.test"), 60, rd(&prefixed))
+        .add(n("to-u.lab.test"), 60, Rdata::Cname(n("u.lab.test")))
+        .build()
+        .unwrap();
+    let mut set = ZoneSet::new();
+    set.insert(z).unwrap();
+    let r = Responder::new(set, Config::default());
+    for (name, answers) in [("u.lab.test", 2), ("to-u.lab.test", 3)] {
+        let q = Req::new(name, unknown);
+        for reply in [udp(&r, &q), tcp(&r, &q)] {
+            let m = parse(&reply);
+            assert_eq!(m.header.rcode, Rcode::NOERROR, "{name}");
+            assert!(!m.header.tc, "{name}");
+            assert_eq!(m.answers.len(), answers, "{name}");
+            assert!(m.authority.is_empty(), "{name}");
+            assert!(m.additional.is_empty(), "{name}: {:?}", m.additional);
+        }
+    }
+}
+
+#[test]
 fn resp_uefi_a_aaaa() {
     // The firmware asks A and AAAA, with or without an OPT, back to back; each reply stands alone.
     let r = responder();

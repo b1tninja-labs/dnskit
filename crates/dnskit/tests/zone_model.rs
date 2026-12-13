@@ -234,6 +234,36 @@ fn zone_validate_unstorable_types() {
 }
 
 #[test]
+fn zone_unknown_rdata_compared_by_bytes() {
+    // RFC 3597 6: unknown RDATA is equal only octet for octet. Two records that differ in ASCII case (which would be
+    // one name if the octets were read as a name) or by a trailing zero are distinct; identical octets are one record.
+    let rd = |data: &[u8]| Rdata::Unknown {
+        rtype: Type(0xFF00),
+        data: data.to_vec(),
+    };
+    let octets: [&[u8]; 3] = [
+        b"\x03www\x04test\x00",
+        b"\x03WWW\x04test\x00",
+        b"\x03www\x04test\x00\x00",
+    ];
+    let mut b = base();
+    for data in octets {
+        b = b.add(n("u.lab.test"), 60, rd(data));
+    }
+    let z = b.clone().build().unwrap();
+    let set = z
+        .node(&n("u.lab.test"))
+        .unwrap()
+        .rrset(Type(0xFF00))
+        .unwrap();
+    assert_eq!(set.rdata(), octets.map(rd));
+    for data in octets {
+        let dup = err(b.clone().add(n("u.lab.test"), 60, rd(data)));
+        assert_eq!(dup.kind, ZoneErrorKind::DuplicateRecord, "{data:?}");
+    }
+}
+
+#[test]
 fn zone_validate_warnings_are_not_errors() {
     // RFC 2181 11: unusual labels are legal, so they warn and the zone loads.
     let z = base()
