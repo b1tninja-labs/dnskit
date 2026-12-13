@@ -1,6 +1,6 @@
 use super::parse::Response;
 use super::query::Query;
-use crate::wire::{Header, Message, Opcode, Question};
+use crate::wire::{Header, Message, Opcode, Question, peek_question};
 
 /// The transport a query went out on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +55,8 @@ pub enum Outcome {
     /// The answer.
     Response(Box<Response>),
     /// A matching UDP response with TC set: send the same question again over TCP. The truncated response is kept
-    /// because its header and any records it holds are still data.
+    /// because its header and any records it holds are still data. When the message or its OPT record does not
+    /// decode (a cut inside a record), it holds the header and question only, and its RCODE is the header's.
     RetryOverTcp(Box<Response>),
 }
 
@@ -145,7 +146,7 @@ impl<K: Eq> Pending<K> {
             return Outcome::Ignore(IgnoreReason::WrongOpcode);
         }
         let Ok(msg) = Message::decode(bytes) else {
-            return Outcome::Ignore(IgnoreReason::Malformed);
+            return self.unreadable(header, bytes);
         };
         let [q] = msg.questions.as_slice() else {
             return Outcome::Ignore(IgnoreReason::QuestionCount);
@@ -155,12 +156,35 @@ impl<K: Eq> Pending<K> {
         }
         let truncated = msg.header.tc;
         match Response::from_message(msg) {
-            Err(_) => Outcome::Ignore(IgnoreReason::Malformed),
+            Err(_) => self.unreadable(header, bytes),
             Ok(r) if truncated && self.transport == Transport::Udp => {
                 Outcome::RetryOverTcp(Box::new(r))
             }
             Ok(r) => Outcome::Response(Box::new(r)),
         }
+    }
+
+    /// A response whose records or OPT do not decode. Over UDP with TC set the client is to ignore it and ask again
+    /// over TCP (RFC 2181 9), so a readable, matching question is enough; anything else is [`IgnoreReason::Malformed`].
+    fn unreadable(&self, header: Header, bytes: &[u8]) -> Outcome {
+        let malformed = Outcome::Ignore(IgnoreReason::Malformed);
+        if !header.tc || self.transport != Transport::Udp {
+            return malformed;
+        }
+        let Some(q) = peek_question(bytes) else {
+            return malformed;
+        };
+        if !self.same_question(&q) {
+            return Outcome::Ignore(IgnoreReason::WrongQuestion);
+        }
+        let message = Message {
+            header,
+            questions: vec![q],
+            answers: Vec::new(),
+            authority: Vec::new(),
+            additional: Vec::new(),
+        };
+        Response::from_message(message).map_or(malformed, |r| Outcome::RetryOverTcp(Box::new(r)))
     }
 }
 

@@ -15,7 +15,10 @@
 //!   reply with TC set, so the client retries over TCP. TCP is not bounded this way (the peer proved its address).
 //! - **D11, QDCOUNT 0 with OPCODE 0:** FORMERR (as is QDCOUNT above 1, RFC 9619 4).
 //! - **D12, ANY:** one synthesised HINFO (RFC 8482 4.2) by default, or a single `RRset` with
-//!   [`AnyPolicy::SingleRrset`]; the same on UDP and TCP and TC is never set for it.
+//!   [`AnyPolicy::SingleRrset`]; the same on UDP and TCP. An owner with a CNAME is answered with that CNAME under
+//!   either policy, and the chain is not followed: 4.2 permits synthesis only without one, and the standard algorithm
+//!   (RFC 8482 4; RFC 1034 3.6.2, 4.3.2) then applies. TC is never set to mark the answer as partial (RFC 8482 7);
+//!   an `RRset` answer is still subject to the size and amplification limits below.
 //! - **D9, TTL:** only 0 to 2147483647 is ever emitted (the zone loader refuses anything else).
 //! - **D10, wildcards:** opt-in per zone (see [`crate::zone`]); off by default. **D13:** zones come from the Rust API
 //!   only.
@@ -41,7 +44,7 @@
 
 use crate::wire::{
     Class, Counts, Edns, EncodeOptions, Header, Message, Name, Opcode, Question, Rcode, Rdata,
-    Record, Ttl, Type,
+    Record, Ttl, Type, peek_question,
 };
 use crate::zone::{Lookup, Node, RrSet, Zone, ZoneSet};
 use std::collections::BTreeSet;
@@ -59,7 +62,8 @@ const MAX_TCP: usize = 65535;
 /// How QTYPE ANY is answered (RFC 8482 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AnyPolicy {
-    /// A synthesised HINFO with CPU `RFC8482` and an empty OS (RFC 8482 4.2). The default.
+    /// A synthesised HINFO with CPU `RFC8482` and an empty OS (RFC 8482 4.2), except at an owner with a CNAME,
+    /// which is answered with the CNAME. The default.
     #[default]
     Hinfo,
     /// One `RRset` of the node: the CNAME if there is one, else the lowest type number.
@@ -327,16 +331,19 @@ impl Responder {
             body.authority.push(vec![soa_record(zone)]);
             return body;
         };
+        // RFC 8482 4.2: synthesis only when the owner has no CNAME.
         let group = match self.config.any {
-            AnyPolicy::Hinfo => node.rrsets().next().map(|_| {
-                vec![Record {
-                    name: qname.clone(),
-                    class: Class::IN,
-                    ttl: zone.negative_ttl(),
-                    rdata: hinfo_rfc8482(),
-                }]
-            }),
-            AnyPolicy::SingleRrset => single_rrset(node).map(|s| records(qname, s)),
+            AnyPolicy::Hinfo if node.rrset(Type::CNAME).is_none() => {
+                node.rrsets().next().map(|_| {
+                    vec![Record {
+                        name: qname.clone(),
+                        class: Class::IN,
+                        ttl: zone.negative_ttl(),
+                        rdata: hinfo_rfc8482(),
+                    }]
+                })
+            }
+            _ => single_rrset(node).map(|s| records(qname, s)),
         };
         match group {
             Some(g) => body.answers.push(g),
@@ -613,23 +620,6 @@ fn hinfo_rfc8482() -> Rdata {
 
 fn be16(buf: &[u8], at: usize) -> Option<u16> {
     Some(u16::from_be_bytes([*buf.get(at)?, *buf.get(at + 1)?]))
-}
-
-/// The single question of a message that failed to decode, if QDCOUNT is 1 and the question itself parses. The
-/// result is a fresh value, not a slice of the request.
-fn peek_question(req: &[u8]) -> Option<Question> {
-    if be16(req, 4)? != 1 {
-        return None;
-    }
-    let (name, mut p) = Name::decode(req, 12, req.len()).ok()?;
-    let qtype = Type(be16(req, p)?);
-    p += 2;
-    let qclass = Class(be16(req, p)?);
-    Some(Question {
-        name,
-        qtype,
-        qclass,
-    })
 }
 
 /// Whether a message that failed to decode still shows an OPT record in its additional section, found by walking

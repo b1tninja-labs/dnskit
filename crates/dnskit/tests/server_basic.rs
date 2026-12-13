@@ -282,7 +282,7 @@ fn resp_refused() {
         0,
         "header and question only"
     );
-    // A class other than IN is refused (decision D12), even for a name in the zone.
+    // A class other than IN is refused (see the `server` module documentation), even for a name in the zone.
     for c in [3u16, 4, 254, 255] {
         let req = Req::new("a-only.lab.test", Type::A).class(c);
         assert_eq!(
@@ -1163,4 +1163,48 @@ fn dns_rdata_unknown_is_served_bit_exact_and_triggers_no_additional_processing()
         assert_eq!(m.additional.len(), 0);
         assert!(reply.ends_with(&data));
     }
+}
+
+#[test]
+fn resp_any_cname_owner_is_not_synthesised() {
+    // RFC 8482 4.2 allows the HINFO only when there is no CNAME at the owner. The standard algorithm then applies
+    // (4): QTYPE * matches the CNAME, so it is the answer and the chain is not followed (RFC 1034 3.6.2, 4.3.2 3a).
+    let r = responder();
+    for ctx in [RequestContext::udp(), RequestContext::tcp()] {
+        for (owner, target) in [
+            ("alias.lab.test", "a-only.lab.test"),
+            ("alias2.lab.test", "alias.lab.test"),
+            ("gone.lab.test", "nothing-here.lab.test"),
+        ] {
+            let m = parse(&send(&r, &Req::new(owner, Type::ANY).bytes(), ctx));
+            assert_eq!(m.header.rcode, Rcode::NOERROR, "{owner}");
+            assert!(m.header.aa && !m.header.tc, "{owner}");
+            assert_eq!(m.answers.len(), 1, "{owner}");
+            assert_eq!(m.answers[0].rdata, Rdata::Cname(n(target)), "{owner}");
+            assert!(m.authority.is_empty() && m.additional.is_empty(), "{owner}");
+        }
+    }
+}
+
+#[test]
+fn resp_any_long_cname_obeys_the_amplification_cap() {
+    let label = "x".repeat(60);
+    let target = n(&format!("{label}.{label}.{label}.elsewhere.test"));
+    let zone = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 3600, soa(300))
+        .add(n("c.lab.test"), 60, Rdata::Cname(target.clone()))
+        .build()
+        .unwrap();
+    let mut set = ZoneSet::new();
+    set.insert(zone).unwrap();
+    let r = Responder::new(set, Config::default());
+    let req = Req::new("c.lab.test", Type::ANY).bytes();
+    let reply = send(&r, &req, RequestContext::udp());
+    let m = parse(&reply);
+    assert!(m.header.tc && m.answers.is_empty());
+    assert_eq!(reply.len(), req.len(), "header and question only");
+    let m = parse(&send(&r, &req, RequestContext::tcp()));
+    assert!(!m.header.tc);
+    assert_eq!(m.answers.len(), 1);
+    assert_eq!(m.answers[0].rdata, Rdata::Cname(target));
 }

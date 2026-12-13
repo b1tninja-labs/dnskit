@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- The responder no longer answers QTYPE ANY with a synthesised HINFO at a name (or wildcard) that owns a CNAME, which
+  RFC 8482 section 4.2 does not permit. It answers with the CNAME alone, without following it. A long CNAME over UDP is
+  subject to the amplification cap like any other answer.
+- `client`: a matching UDP reply with TC set that does not decode (cut inside a record, or a malformed OPT) now gives
+  `Outcome::RetryOverTcp` with the header and question, instead of being ignored until the caller timed out (RFC 2181
+  section 9).
 - `ZoneBuilder` and the zone-text loader now refuse the same record types: 0 and 65535 (reserved), 41 (OPT) and 128 to 255
   (query and meta types, RFC 6895 section 3.1). The builder used to accept 0, 128 to 248 and 65535, and the loader 129 to
   248. A zone holding one of these types no longer loads.

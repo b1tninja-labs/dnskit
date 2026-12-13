@@ -13,7 +13,9 @@
 //! Not applicable, because they need DNSSEC support this unsigned static server does not have:
 //! - the DO echo in E8 and E9 (the reply may carry DO only "if the server supports DNSSEC"; this one does not, so
 //!   the table asserts that no flag other than DO is set and that DO is absent),
-//! - the AD and CD semantics in B3 and B4 (their values are not checked by the RFC; this server clears both).
+//! - the AD semantics in B4 (8.1.3.2 does not check the value of AD in the reply; this server clears it).
+//!
+//! B3 is applicable: 8.1.3.1 expects CD clear from a server without DNSSEC, and the table asserts it.
 //!
 //! E10 asks for options the server does not implement (NSID, COOKIE, ECS, EDNS Expire); the RFC allows but does
 //! not require returning them, and this server returns none.
@@ -104,9 +106,9 @@ fn cases() -> Vec<Case> {
                 ..ok(false, None)
             },
         ),
-        // 8.1.3.1 CD=1 (value of CD in the reply is soft; this server has no DNSSEC and clears it).
+        // 8.1.3.1 CD=1 (this server has no DNSSEC, so CD must be clear in the reply).
         case("B3", apex(Type::SOA).flag(CD), ok(false, None)),
-        // 8.1.3.2 AD=1 (likewise).
+        // 8.1.3.2 AD=1 (the value of AD in the reply is not checked by the RFC).
         case("B4", apex(Type::SOA).flag(AD), ok(false, None)),
         // 8.1.3.3 reserved bit: section 8 expects NOERROR (see the module comment on 3.1.3).
         case("B5", apex(Type::SOA).flag(Z), ok(false, None)),

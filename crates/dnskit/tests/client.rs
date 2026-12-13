@@ -533,3 +533,136 @@ fn parse_refuses_queries_and_hostile_bytes() {
     bad.extend_from_slice(&[0xc0, 12, 0, 1, 0, 1]);
     assert!(matches!(Response::parse(&bad), Err(Error::Wire(_))));
 }
+
+// ---- client.match: a TC reply that does not decode (RFC 2181 9) ----
+
+/// A TC reply with two A records, and the length of its header and question.
+fn tc_reply(q: &Query) -> (Vec<u8>, usize) {
+    let mut m = response_to(q, Vec::new());
+    m.header.tc = true;
+    let question_end = enc(&m).len();
+    for o in [1, 2] {
+        m.answers.push(rec(
+            "www.example.test",
+            60,
+            Rdata::A(Ipv4Addr::new(10, 0, 0, o)),
+        ));
+    }
+    (enc(&m), question_end)
+}
+
+#[test]
+fn match_tc_reply_cut_mid_record_is_retry_over_tcp() {
+    let q = query(0x4242, "www.example.test", Type::A);
+    let p = pending_for(&q, peer(1, 53));
+    let (full, question_end) = tc_reply(&q);
+    // Cut at every length: once the question is whole the caller is told to retry, before that nothing is accepted.
+    for len in 0..full.len() {
+        let out = p.check(&peer(1, 53), Transport::Udp, &full[..len]);
+        if len < question_end {
+            assert!(matches!(out, Outcome::Ignore(_)), "{len}: {out:?}");
+            continue;
+        }
+        let Outcome::RetryOverTcp(r) = out else {
+            panic!("{len}: {out:?}")
+        };
+        assert!(r.truncated);
+        assert_eq!(r.message.questions, [q.question().clone()]);
+        // Nothing of the part that did not decode is handed on.
+        assert!(r.message.answers.is_empty() && r.addresses.is_empty());
+    }
+}
+
+#[test]
+fn match_tc_reply_with_a_bad_opt_is_retry_over_tcp() {
+    let q = query(7, "www.example.test", Type::A);
+    let p = pending_for(&q, peer(1, 53));
+    let opt = Edns {
+        udp_payload: 1232,
+        extended_rcode: 0,
+        version: 0,
+        flags: 0,
+        options: Vec::new(),
+    }
+    .to_record();
+    // Two OPT records: the message decodes, the OPT does not.
+    let mut m = response_to(&q, Vec::new());
+    m.header.tc = true;
+    m.additional = vec![opt.clone(), opt];
+    let two = enc(&m);
+    // One OPT whose RDATA is three octets, too short for an option header.
+    m.additional.clear();
+    let mut short = enc(&m);
+    short[11] = 1;
+    short.extend_from_slice(&[0, 0, 41, 4, 208, 0, 0, 0, 0, 0, 3, 0, 10, 0]);
+    for bytes in [two, short] {
+        let out = p.check(&peer(1, 53), Transport::Udp, &bytes);
+        assert!(matches!(out, Outcome::RetryOverTcp(_)), "{out:?}");
+    }
+}
+
+#[test]
+fn match_forged_or_mismatched_cut_tc_reply_is_still_ignored() {
+    let q = query(0x4242, "www.example.test", Type::A);
+    let p = pending_for(&q, peer(1, 53));
+    let (full, _) = tc_reply(&q);
+    let cut = &full[..full.len() - 3];
+    let check = |bytes: &[u8]| p.check(&peer(1, 53), Transport::Udp, bytes);
+    let ignored = |r| Outcome::Ignore(r);
+
+    assert_eq!(
+        p.check(&peer(2, 53), Transport::Udp, cut),
+        ignored(IgnoreReason::WrongPeer)
+    );
+    assert_eq!(
+        p.check(&peer(1, 54), Transport::Udp, cut),
+        ignored(IgnoreReason::WrongPeer)
+    );
+    assert_eq!(
+        p.check(&peer(1, 53), Transport::Tcp, cut),
+        ignored(IgnoreReason::WrongTransport)
+    );
+    let patched = |at: usize, xor: u8| {
+        let mut b = cut.to_vec();
+        b[at] ^= xor;
+        b
+    };
+    assert_eq!(check(&patched(1, 1)), ignored(IgnoreReason::WrongId));
+    assert_eq!(
+        check(&patched(2, 0x80)),
+        ignored(IgnoreReason::NotAResponse)
+    );
+    assert_eq!(check(&patched(2, 0x08)), ignored(IgnoreReason::WrongOpcode));
+    // QNAME, QTYPE and QCLASS. The question starts at 12 and the name is 18 octets.
+    for at in [13, 31, 33] {
+        assert_eq!(
+            check(&patched(at, 1)),
+            ignored(IgnoreReason::WrongQuestion),
+            "octet {at}"
+        );
+    }
+    // No single question to compare: not accepted.
+    for qdcount in [0, 2] {
+        let mut b = cut.to_vec();
+        b[5] = qdcount;
+        assert!(matches!(check(&b), Outcome::Ignore(_)), "QDCOUNT {qdcount}");
+    }
+    // Without TC the same cut is malformed, as before; and the TCP path does not change with TC.
+    assert_eq!(check(&patched(2, 0x02)), ignored(IgnoreReason::Malformed));
+    let tcp = Pending::from_query(peer(1, 53), Transport::Tcp, &q);
+    assert_eq!(
+        tcp.check(&peer(1, 53), Transport::Tcp, cut),
+        ignored(IgnoreReason::Malformed)
+    );
+}
+
+#[test]
+fn match_set_removes_the_query_on_a_cut_tc_reply() {
+    let q = query(5, "www.example.test", Type::A);
+    let mut set = PendingSet::new(2);
+    set.insert(pending_for(&q, peer(1, 53))).unwrap();
+    let (full, _) = tc_reply(&q);
+    let out = set.accept(&peer(1, 53), Transport::Udp, &full[..full.len() - 3]);
+    assert!(matches!(out, Outcome::RetryOverTcp(_)), "{out:?}");
+    assert!(set.is_empty());
+}

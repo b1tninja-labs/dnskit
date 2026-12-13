@@ -207,3 +207,17 @@ fn server_wildcard_cannot_amplify() {
             .all(|x| x.name.to_string() == "q.amp.test.")
     );
 }
+
+#[test]
+fn server_wildcard_any_on_a_wildcard_cname_is_the_cname() {
+    // RFC 8482 4.2 forbids the HINFO here; RFC 4592 3.3.3 restarts only when QTYPE does not match CNAME.
+    let r = cname_responder();
+    let m = ask(&r, "Foo.alias.w.test", Type::ANY);
+    assert_eq!(m.header.rcode, Rcode::NOERROR);
+    assert!(m.header.aa && !m.header.tc);
+    assert_eq!(m.answers.len(), 1);
+    assert_eq!(m.answers[0].name.to_string(), "Foo.alias.w.test.");
+    assert_eq!(m.answers[0].ttl.get(), 600);
+    assert_eq!(m.answers[0].rdata, Rdata::Cname(n("target.w.test")));
+    assert!(m.authority.is_empty() && m.additional.is_empty());
+}

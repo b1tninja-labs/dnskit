@@ -215,3 +215,20 @@ impl Message {
         })
     }
 }
+
+/// The single question of a message that may not decode, if QDCOUNT is 1 and the question itself parses. The
+/// result is a fresh value, not a slice of the input.
+pub(crate) fn peek_question(buf: &[u8]) -> Option<Question> {
+    let mut qdcount_at = 4;
+    if read_u16(buf, &mut qdcount_at, buf.len()).ok()? != 1 {
+        return None;
+    }
+    let (name, mut p) = Name::decode(buf, HEADER_LEN, buf.len()).ok()?;
+    let qtype = Type(read_u16(buf, &mut p, buf.len()).ok()?);
+    let qclass = Class(read_u16(buf, &mut p, buf.len()).ok()?);
+    Some(Question {
+        name,
+        qtype,
+        qclass,
+    })
+}
