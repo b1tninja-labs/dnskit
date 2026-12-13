@@ -694,10 +694,12 @@ fn query_and_meta_types_are_pinned() {
             .build()
             .is_ok()
     };
-    for t in [41, 249, 250, 251, 252, 253, 254, 255] {
+    for t in [
+        0, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
+    ] {
         assert!(!stores(t), "type {t} stored");
     }
-    for t in [248, 256] {
+    for t in [127, 256] {
         assert!(stores(t), "type {t} refused");
     }
 }
@@ -759,13 +761,15 @@ fn zone_text_type_numbers_are_pinned() {
             "type {t}: {rdata:?}"
         );
     }
-    for t in [0, 41, 128, 249, 250, 251, 252, 253, 254, 255, 65535] {
+    for t in [
+        0, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
+    ] {
         assert_eq!(
             load(&format!("x TYPE{t} \\# 0")).err(),
             Some(TextErrorKind::RefusedType(t))
         );
     }
-    for t in [127, 129, 248, 256, 65534] {
+    for t in [127, 256, 65280, 65534] {
         assert!(load(&format!("x TYPE{t} \\# 1 00")).is_ok(), "type {t}");
     }
     assert!(load("x CLASS1 A 192.0.2.1").is_ok());

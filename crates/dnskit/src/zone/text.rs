@@ -26,8 +26,8 @@
 //!
 //! Refused with a typed [`TextErrorKind`]: `$INCLUDE`, `$GENERATE`, any other `$` directive, any other type or class,
 //! TTL units, nested parentheses, a TTL over 2147483647, generic RDATA whose length field disagrees with its hex,
-//! odd hex words, more than 65535 octets, and the types 0, 41 (OPT), 128 (NXNAME) and 249 to 255 (TKEY, TSIG and the
-//! query types). The erratum 563 line in RFC 1035 5.1 ("of the root.") is
+//! odd hex words, more than 65535 octets, and the types 0, 41 (OPT), 128 to 255 (query and meta types) and 65535.
+//! The erratum 563 line in RFC 1035 5.1 ("of the root.") is
 //! editorial and plays no part.
 //!
 //! # Limits
@@ -45,7 +45,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-use super::{Zone, ZoneError, ZoneErrorKind};
+use super::{Zone, ZoneError, ZoneErrorKind, refused_type};
 use crate::wire::{Error as WireError, Name, Rdata, Soa, Ttl, Type};
 
 /// The largest input accepted, in octets.
@@ -131,7 +131,7 @@ pub enum TextErrorKind {
     TxtStringTooLong,
     /// A `\` escape in a TXT string that is not `\X` or three digits at most 255.
     BadEscape,
-    /// A type the zone cannot hold: reserved (0), OPT (41), NXNAME (128), or TKEY and the query types (249 to 255).
+    /// A type the zone cannot hold: reserved (0 and 65535), OPT (41), or a query or meta type (128 to 255).
     RefusedType(u16),
     /// A generic `\#` word (RFC 3597 5) that is not an even number of hexadecimal digits.
     BadHex,
@@ -578,7 +578,7 @@ impl Loader {
         let mut upper = rtype.to_ascii_uppercase();
         let code = type_number(&upper)?;
         if let Some(c) = code {
-            if refused_type(c) {
+            if refused_type(Type(c)) {
                 return Err(TextErrorKind::RefusedType(c));
             }
             if let Some(m) = mnemonic(c) {
@@ -729,12 +729,6 @@ const fn mnemonic(code: u16) -> Option<&'static [u8]> {
         28 => b"AAAA",
         _ => return None,
     })
-}
-
-/// Types a zone cannot hold: reserved 0 and 65535, OPT (41), NXNAME (128), TKEY and the query and meta types 249 to
-/// 255 (IANA DNS parameters, RRTYPE registry; RFC 6895 3.1).
-const fn refused_type(code: u16) -> bool {
-    matches!(code, 0 | 41 | 128 | 249..=255 | 65535)
 }
 
 /// RDATA in the generic form (RFC 3597 5): `words` follow the `\#` token, a decimal length and then hex words, each of

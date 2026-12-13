@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- `ZoneBuilder` and the zone-text loader now refuse the same record types: 0 and 65535 (reserved), 41 (OPT) and 128 to 255
+  (query and meta types, RFC 6895 section 3.1). The builder used to accept 0, 128 to 248 and 65535, and the loader 129 to
+  248. A zone holding one of these types no longer loads.
+
 ## [0.1.1] - 2026-12-06
 
 A patch release. 0.1.0 (published 2026-12-05) did not compile on Rust 1.85 although it declared that minimum, and had a

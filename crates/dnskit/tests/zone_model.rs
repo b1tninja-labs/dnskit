@@ -234,6 +234,28 @@ fn zone_validate_unstorable_types() {
 }
 
 #[test]
+fn zone_validate_refused_type_ranges() {
+    // RFC 6895 3.1: 0 and 65535 are reserved and 128 to 255 are for query and meta types, which RFC 3597 2 does not
+    // count as unknown types. OPT (41) is only found inside a message.
+    let add = |t: u16| {
+        base().add(
+            n("h.lab.test"),
+            1,
+            Rdata::Unknown {
+                rtype: Type(t),
+                data: vec![1],
+            },
+        )
+    };
+    for t in [0, 41, 128, 129, 200, 248, 249, 255, 65535] {
+        assert_eq!(err(add(t)).kind, ZoneErrorKind::InvalidType, "type {t}");
+    }
+    for t in [40, 42, 127, 256, 65280, 65534] {
+        assert!(add(t).build().is_ok(), "type {t}");
+    }
+}
+
+#[test]
 fn zone_unknown_rdata_compared_by_bytes() {
     // RFC 3597 6: unknown RDATA is equal only octet for octet. Two records that differ in ASCII case (which would be
     // one name if the octets were read as a name) or by a trailing zero are distinct; identical octets are one record.

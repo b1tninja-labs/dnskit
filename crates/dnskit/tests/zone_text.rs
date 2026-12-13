@@ -583,7 +583,9 @@ fn generic_syntax_refusals() {
         TextErrorKind::UnsupportedType("TYPE".into())
     );
     // refused types: reserved, OPT, NXNAME, TKEY, TSIG and the query types.
-    for t in [0u16, 41, 128, 249, 250, 251, 252, 253, 254, 255] {
+    for t in [
+        0u16, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
+    ] {
         assert_eq!(
             k(&format!("x TYPE{t} \\# 0")),
             TextErrorKind::RefusedType(t),
@@ -591,8 +593,8 @@ fn generic_syntax_refusals() {
         );
     }
     assert_eq!(k("x TYPE255 192.0.2.1"), TextErrorKind::RefusedType(255));
-    // 248 and 256 are ordinary.
-    assert!(parse(format!("{HEAD}x TYPE248 \\# 0\ny TYPE256 \\# 0\n").as_bytes()).is_ok());
+    // 127 and 256 are ordinary.
+    assert!(parse(format!("{HEAD}x TYPE127 \\# 0\ny TYPE256 \\# 0\n").as_bytes()).is_ok());
     // known types: wrong length and bad content.
     assert_eq!(k("x TYPE1 \\# 3 c00002"), TextErrorKind::BadRdata("A"));
     assert_eq!(k("x A \\# 0"), TextErrorKind::BadRdata("A"));

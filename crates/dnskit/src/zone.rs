@@ -512,13 +512,20 @@ fn fits_one_message(owner: &Name, set: &RrSet) -> bool {
     msg.encode(&opts).is_ok_and(|e| e.complete)
 }
 
+/// Types a zone cannot hold: reserved 0 and 65535, OPT (41, found only inside a message), and 128 to 255, which
+/// RFC 6895 3.1 sets aside for query and meta types and RFC 3597 2 does not count as unknown types.
+pub(crate) const fn refused_type(rtype: Type) -> bool {
+    matches!(rtype.0, 0 | 41 | 128..=255 | 65535)
+}
+
 /// Whether a record may be stored in a zone.
 fn storable(rdata: &Rdata) -> bool {
+    if refused_type(rdata.rtype()) {
+        return false;
+    }
     match rdata {
-        Rdata::Opt(_) => false,
+        // An opaque payload for a type the codec structures would bypass the checks on that type.
         Rdata::Unknown { rtype, .. } => {
-            // 249 is TKEY; 250 to 255 are TSIG, IXFR, AXFR, MAILB, MAILA and ANY (RFC 6895 3.1: query and meta types).
-            let meta = rtype.0 == Type::OPT.0 || (249..=255).contains(&rtype.0);
             let structured = matches!(
                 *rtype,
                 Type::A
@@ -536,9 +543,8 @@ fn storable(rdata: &Rdata) -> bool {
                     | Type::MR
                     | Type::MINFO
             );
-            !meta && !structured
+            !structured
         }
-        Rdata::Names { rtype, .. } => !(249..=255).contains(&rtype.0),
         _ => true,
     }
 }
