@@ -10,8 +10,10 @@
 //!   revision. They are SKIPPED, with a message and a passing result, when the file is absent at its default path (CI
 //!   machines). `DNSKIT_IANA_REGISTRY` points at another copy, and a path set there must be readable.
 //!
-//! Before a release, run `cargo test --test iana_registry -- --nocapture` on a machine holding a freshly fetched
-//! registry and confirm that no line says SKIP. A newer revision fails until every pinned value has been re-read.
+//! The release workflow (`.github/workflows/release.yml`) fetches the registry from IANA and runs these tests against
+//! it, so a tag is not published unrechecked. It looks for the `: IANA dns-parameters revision` line of each registry
+//! test by test name: renaming one means updating the workflow. A newer revision fails until every pinned value has
+//! been re-read.
 //!
 //! The registry does not assign the positions of QR, OPCODE and RCODE in the header (RFC 1035 4.1.1), the layout of
 //! the OPT TTL (RFC 6891 6.1.3), or size and length limits.

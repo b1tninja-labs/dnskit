@@ -2,7 +2,9 @@ name: release
 # Publishes dnskit to crates.io with Trusted Publishing (OIDC): no API token is stored in this repository.
 # A `v<version>` tag publishes the crate only when the tag equals the workspace version in Cargo.toml and that
 # version is not on crates.io yet; otherwise the job fails or skips with a message.
-# It runs only when a version tag is pushed, and only after the same checks as `ci` pass.
+# It runs only when a version tag is pushed, and only after the same checks as `ci` pass. `verify` also fetches the
+# IANA DNS parameters registry and fails unless `tests/iana_registry.rs` passes against it: a download that fails, or
+# a registry revision other than the pinned one, stops the release until every pinned value has been re-read.
 # The crates.io trusted-publisher setup and the `release` environment are the owner's one-time step. While
 # `publish = false` is set in crates/dnskit/Cargo.toml, `cargo publish` refuses, which is the intended safety.
 # Adapted from the rdpkit release workflow, reduced to a single crate.
@@ -26,6 +28,20 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      - name: Recheck the IANA DNS registry
+        # `cargo test` above skips the registry tests here: this is the step that runs them, on a fresh copy.
+        shell: bash # pipefail, so that `tee` does not hide a test failure
+        run: |
+          registry="${RUNNER_TEMP}/dns-parameters.xml"
+          log="${RUNNER_TEMP}/iana_registry.log"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 3 --max-time 60 --output "${registry}" \
+            https://www.iana.org/assignments/dns-parameters/dns-parameters.xml
+          DNSKIT_IANA_REGISTRY="${registry}" cargo test -p dnskit --test iana_registry -- --nocapture 2>&1 | tee "${log}"
+          # A passing run is not enough: each registry test must say it read the registry, and none may skip.
+          grep -F "constants_match_registry: IANA dns-parameters revision" "${log}"
+          grep -F "bits_and_bare_numbers_match_registry: IANA dns-parameters revision" "${log}"
+          if grep -F "SKIP" "${log}"; then exit 1; fi
       - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
