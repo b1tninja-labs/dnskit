@@ -37,7 +37,7 @@ use dnskit::zone::{Zone, ZoneSet};
 
 const DEFAULT_PATH: &str = r"D:\reference\iana\dns-parameters.xml";
 /// The `<updated>` date of the registry copy the values below were read from.
-const REVISION: &str = "2026-12-03";
+const REVISION: &str = "2026-12-07";
 const CODES_RS: &str = include_str!("../src/wire/codes.rs");
 
 fn norm(s: &str) -> String {

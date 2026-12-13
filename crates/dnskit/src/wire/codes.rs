@@ -1,5 +1,5 @@
 //! Numeric code spaces. Each is a newtype over the raw integer so unknown values stay representable; named constants
-//! come from RFC 1035 and the IANA registry (`dns-parameters.xml`, updated 2026-12-03).
+//! come from RFC 1035 and the IANA registry (`dns-parameters.xml`, updated 2026-12-07).
 
 macro_rules! code_type {
     ($(#[$m:meta])* $name:ident($inner:ty) { $($(#[$cm:meta])* $c:ident = $v:literal => $s:literal,)* }) => {

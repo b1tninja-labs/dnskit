@@ -2,7 +2,7 @@
 //!
 //! Everything here is sans-I/O and total: decoding takes a byte slice and returns an [`Error`] or a value, and never
 //! panics, whatever the bytes. Numeric constants come from RFC 1035, RFC 3596, RFC 6891 and the IANA DNS parameters
-//! registry (`dns-parameters.xml`, registry updated 2026-12-03).
+//! registry (`dns-parameters.xml`, registry updated 2026-12-07).
 
 mod codes;
 mod error;
