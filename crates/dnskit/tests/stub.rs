@@ -784,3 +784,326 @@ fn name_from_presentation() {
     }
     assert!(p(&"x".repeat(64)).is_err());
 }
+
+/// Ask `name`, reply with `answers`, and return the resolution.
+fn replied(s: &mut StubResolver, name: &str, answers: Vec<Record>) -> Resolution {
+    let mut q = start(s, name);
+    let sent = send(&mut q, s, secs(0));
+    let mut reply = sent.reply();
+    reply.answers = answers;
+    take(&mut q, s, &reply);
+    q
+}
+
+#[test]
+fn stub_server_records_for_a_special_name_are_not_taken() {
+    // RFC 7686 2, RFC 6761 6.3 and 6.4: the reply carries records for the target too.
+    let mut s = stub(Policy::default(), 1);
+    for target in ["x.onion", "x.invalid"] {
+        let mut q = replied(&mut s, "a.test", vec![cname("a.test", target), a(target)]);
+        let answer = done(&mut q, &mut s, secs(0)).unwrap();
+        assert_eq!(
+            (answer.rcode, answer.source),
+            (Rcode::NXDOMAIN, Source::Local)
+        );
+        assert_eq!(answer.records, Vec::<Record>::new());
+    }
+    let mut q = replied(
+        &mut s,
+        "a.test",
+        vec![cname("a.test", "x.localhost"), a("x.localhost")],
+    );
+    let answer = done(&mut q, &mut s, secs(0)).unwrap();
+    assert_eq!(answer.records[0].rdata, Rdata::A(Ipv4Addr::LOCALHOST));
+    assert!(!answer.authentic_data);
+    // In the middle of a chain too.
+    let mut q = replied(
+        &mut s,
+        "a.test",
+        vec![
+            cname("a.test", "p.local"),
+            cname("p.local", "b.test"),
+            a("b.test"),
+        ],
+    );
+    assert_eq!(done(&mut q, &mut s, secs(0)), Err(Failure::MulticastName));
+    assert_eq!(q.name(), &n("p.local"));
+}
+
+#[test]
+fn stub_max_cnames_is_honoured_within_one_reply() {
+    let chain = |hops: usize| {
+        let name = |i: usize| format!("c{i}.test");
+        let mut answers: Vec<Record> = (0..hops).map(|i| cname(&name(i), &name(i + 1))).collect();
+        answers.push(a(&name(hops)));
+        answers
+    };
+    let long = Policy {
+        max_cnames: 16,
+        ..Policy::default()
+    };
+    let mut s = stub(long, 1);
+    let mut q = replied(&mut s, "c0.test", chain(12));
+    let answer = done(&mut q, &mut s, secs(0)).unwrap();
+    assert_eq!((answer.cname_chain.len(), answer.records.len()), (12, 1));
+    let mut q = replied(&mut s, "c0.test", chain(17));
+    assert_eq!(done(&mut q, &mut s, secs(0)), Err(Failure::ChainTooLong));
+}
+
+#[test]
+fn stub_a_cname_beside_ns_records_is_followed() {
+    let one = Policy {
+        attempts: 1,
+        ..Policy::default()
+    };
+    let mut s = stub(one, 1);
+    let mut q = start(&s, "a.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut reply = sent.reply();
+    reply.header.ad = true;
+    reply.answers = vec![cname("a.test", "b.other")];
+    reply.authority = vec![record("other", Rdata::Ns(n("ns.other")))];
+    take(&mut q, &mut s, &reply);
+    assert_eq!(send(&mut q, &mut s, secs(0)).name(), "b.other.");
+}
+
+#[test]
+fn stub_a_referral_does_not_count_towards_ad() {
+    let mut s = stub(Policy::default(), 2);
+    let mut q = start(&s, "host.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut referral = sent.reply();
+    referral.authority = vec![record("test", Rdata::Ns(n("ns.test")))];
+    take(&mut q, &mut s, &referral);
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut reply = sent.reply();
+    reply.header.ad = true;
+    reply.answers = vec![a("host.test")];
+    take(&mut q, &mut s, &reply);
+    assert!(done(&mut q, &mut s, secs(0)).unwrap().authentic_data);
+}
+
+#[test]
+fn stub_one_outage_is_one_failure() {
+    let mut s = stub(Policy::default(), 1);
+    let mut lookups: Vec<Resolution> = (0..7).map(|_| start(&s, "host.test")).collect();
+    for q in &mut lookups {
+        send(q, &mut s, secs(0));
+    }
+    for q in &mut lookups {
+        silent(q, &mut s, secs(0)).1.unwrap_err();
+    }
+    assert_eq!(fail_at(&mut s, "host.test", secs(4)), Err(Failure::Cached));
+    assert_ne!(fail_at(&mut s, "host.test", secs(5)), Err(Failure::Cached));
+}
+
+#[test]
+fn stub_an_old_failure_does_not_lengthen_a_new_one() {
+    let mut s = stub(Policy::default(), 1);
+    fail_at(&mut s, "host.test", secs(0)).unwrap_err();
+    // More than `max` after it ran out.
+    fail_at(&mut s, "host.test", secs(1000)).unwrap_err();
+    assert_ne!(
+        fail_at(&mut s, "host.test", secs(1005)),
+        Err(Failure::Cached)
+    );
+}
+
+#[test]
+fn stub_nothing_sent_is_nothing_to_remember() {
+    let mut s = stub(Policy::default(), 1);
+    let mut q = start(&s, "host.test");
+    assert_eq!(done(&mut q, &mut s, secs(31)), Err(Failure::Deadline));
+    assert_ne!(fail_at(&mut s, "host.test", secs(32)), Err(Failure::Cached));
+}
+
+#[test]
+fn stub_a_success_ending_in_a_local_name_forgets_the_failure() {
+    let mut s = stub(Policy::default(), 1);
+    fail_at(&mut s, "a.test", secs(0)).unwrap_err();
+    let mut q = s.resolve(n("a.test"), Type::A, secs(5)).unwrap();
+    let sent = send(&mut q, &mut s, secs(5));
+    let mut reply = sent.reply();
+    reply.answers = vec![cname("a.test", "x.onion")];
+    take(&mut q, &mut s, &reply);
+    done(&mut q, &mut s, secs(5)).unwrap();
+    fail_at(&mut s, "a.test", secs(6)).unwrap_err();
+    assert_ne!(fail_at(&mut s, "a.test", secs(11)), Err(Failure::Cached));
+}
+
+#[test]
+fn stub_a_useless_truncated_reply_is_not_an_answer_without_tcp() {
+    let never = Policy {
+        tcp: TcpUse::Never,
+        ..Policy::default()
+    };
+    let mut s = stub(never, 2);
+    let mut q = start(&s, "host.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut cut = sent.reply();
+    cut.header.tc = true;
+    cut.header.ad = true;
+    take(&mut q, &mut s, &cut);
+    let sent = send(&mut q, &mut s, secs(0));
+    assert_eq!(sent.server, 1);
+    // With records it is taken, but AD says nothing about what was cut off.
+    let mut partial = sent.reply();
+    partial.header.tc = true;
+    partial.header.ad = true;
+    partial.answers = vec![a("host.test")];
+    take(&mut q, &mut s, &partial);
+    let answer = done(&mut q, &mut s, secs(0)).unwrap();
+    assert!(answer.truncated && !answer.authentic_data);
+}
+
+#[test]
+fn stub_truncated_over_tcp_is_unusable_and_tcp_does_not_stick() {
+    let mut s = stub(Policy::default(), 2);
+    let mut q = start(&s, "host.test");
+    let mut sent = send(&mut q, &mut s, secs(0));
+    for _ in 0..2 {
+        let mut cut = sent.reply();
+        cut.header.tc = true;
+        take(&mut q, &mut s, &cut);
+        sent = send(&mut q, &mut s, secs(0));
+    }
+    assert_eq!((sent.server, sent.transport), (1, Transport::Udp));
+
+    // An unanswered TCP send does not leave the next server on TCP either.
+    let mut q = start(&s, "other.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut cut = sent.reply();
+    cut.header.tc = true;
+    take(&mut q, &mut s, &cut);
+    send(&mut q, &mut s, secs(0));
+    let next = send(&mut q, &mut s, secs(0));
+    assert_eq!((next.server, next.transport), (1, Transport::Udp));
+}
+
+#[test]
+fn stub_a_new_name_in_the_chain_starts_the_servers_again() {
+    let one = Policy {
+        attempts: 1,
+        ..Policy::default()
+    };
+    let mut s = stub(one, 2);
+    let mut q = start(&s, "a.test");
+    send(&mut q, &mut s, secs(0));
+    let second = send(&mut q, &mut s, secs(0));
+    assert_eq!(second.server, 1);
+    let mut reply = second.reply();
+    reply.answers = vec![cname("a.test", "b.test")];
+    take(&mut q, &mut s, &reply);
+    let (sends, _) = silent(&mut q, &mut s, secs(0));
+    let seen: Vec<_> = sends.iter().map(|x| (x.server, x.name())).collect();
+    assert_eq!(seen, [(0, "b.test.".into()), (1, "b.test.".into())]);
+}
+
+#[test]
+fn stub_only_class_in_records_and_none_with_nxdomain() {
+    let mut s = stub(Policy::default(), 1);
+    let mut other = a("host.test");
+    other.class = dnskit::wire::Class(3);
+    let mut q = replied(&mut s, "host.test", vec![other]);
+    assert_eq!(
+        done(&mut q, &mut s, secs(0)).unwrap().records,
+        Vec::<Record>::new()
+    );
+    let mut q = start(&s, "gone.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut reply = sent.reply();
+    reply.header.rcode = Rcode::NXDOMAIN;
+    reply.answers = vec![a("gone.test")];
+    take(&mut q, &mut s, &reply);
+    assert_eq!(
+        done(&mut q, &mut s, secs(0)).unwrap().records,
+        Vec::<Record>::new()
+    );
+}
+
+#[test]
+fn response_negative_checks_class_and_soa_owner() {
+    let base = || {
+        let q = dnskit::client::Query::new(1, n("a.test"), Type::A).unwrap();
+        let mut m = q.to_message();
+        m.header.qr = true;
+        m
+    };
+    let of = |m: Message| Response::from_message(m).unwrap().negative();
+    let mut m = base();
+    let mut other = a("a.test");
+    other.class = dnskit::wire::Class(3);
+    m.answers = vec![other];
+    assert_eq!(of(m), Some(Negative::NoData { ttl: None }));
+    // An SOA of a zone the name is not in says nothing about it (RFC 2308 3).
+    for (owner, ttl) in [
+        ("unrelated.example", None),
+        ("a.test", Some(30)),
+        ("test", Some(30)),
+        (".", Some(30)),
+    ] {
+        let mut m = base();
+        m.authority = vec![soa(owner, 90, 30)];
+        assert_eq!(of(m), Some(Negative::NoData { ttl }), "{owner}");
+    }
+}
+
+#[test]
+fn special_use_link_local_reverse_names_are_multicast() {
+    // RFC 6762 4.
+    for name in [
+        "1.2.254.169.in-addr.arpa",
+        "254.169.IN-ADDR.ARPA",
+        "1.8.e.f.ip6.arpa",
+        "9.e.f.ip6.arpa",
+        "0.0.a.E.F.ip6.arpa",
+        "b.e.f.ip6.arpa",
+    ] {
+        assert_eq!(SpecialUse::of(&n(name)), Some(SpecialUse::Local), "{name}");
+    }
+    for name in [
+        "1.253.169.in-addr.arpa",
+        "169.in-addr.arpa",
+        "7.e.f.ip6.arpa",
+        "c.e.f.ip6.arpa",
+        "e.f.ip6.arpa",
+        "254.169.in-addr.arpa.test",
+    ] {
+        assert_eq!(SpecialUse::of(&n(name)), None, "{name}");
+    }
+}
+
+#[test]
+fn stub_departures_cover_a_useless_cache_and_a_flat_wait() {
+    let none = Policy {
+        failures: Some(FailureCaching {
+            capacity: 0,
+            ..FailureCaching::default()
+        }),
+        ..Policy::default()
+    };
+    assert_eq!(none.departures(), [Departure::NoFailureCache]);
+    let flat = Policy {
+        max_timeout: secs(5),
+        attempts: 3,
+        ..Policy::default()
+    };
+    assert_eq!(flat.departures(), [Departure::NoBackoff]);
+}
+
+#[test]
+fn stub_a_new_name_has_its_own_send_count() {
+    let three = Policy {
+        attempts: 3,
+        ..Policy::default()
+    };
+    let mut s = stub(three, 1);
+    let mut q = start(&s, "a.test");
+    send(&mut q, &mut s, secs(0));
+    send(&mut q, &mut s, secs(0));
+    let third = send(&mut q, &mut s, secs(0));
+    let mut reply = third.reply();
+    reply.answers = vec![cname("a.test", "b.test")];
+    take(&mut q, &mut s, &reply);
+    assert_eq!(send(&mut q, &mut s, secs(0)).name(), "b.test.");
+}

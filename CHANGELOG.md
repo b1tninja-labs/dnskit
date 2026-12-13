@@ -12,7 +12,7 @@ All notable changes to this project are recorded here. The format follows
 - `client::stub`: a sans-I/O stub resolver with a configurable `Policy` (retries, timeouts, TCP, EDNS fallback, CNAME
   limit, special-use names, failure cache); `Policy::departures` lists what a policy does against an RFC.
 - `client::SpecialUse`, `client::Negative` with `Response::negative`, and `wire::Name::from_presentation`, which reads
-  the `\.` and `\DDD` escapes.
+  the `\.` and `\DDD` escapes. Link-local reverse names count as `.local`.
 - Example `resolve`: the stub resolver on real sockets.
 
 ### Changed

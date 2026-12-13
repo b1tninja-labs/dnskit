@@ -1236,3 +1236,37 @@ fn resp_onion_is_nxdomain_whatever_is_loaded() {
         assert_eq!(m.header.rcode, Rcode::REFUSED, "{name}");
     }
 }
+
+#[test]
+fn resp_onion_targets_are_not_followed() {
+    // RFC 7686 2: nothing under .onion is served, whatever leads there.
+    let onion = Zone::builder(n("hidden.onion"))
+        .allow_non_test_origin("RFC 7686 test")
+        .add(n("hidden.onion"), 60, soa(60))
+        .add(n("www.hidden.onion"), 60, Rdata::A(Ipv4Addr::LOCALHOST))
+        .build()
+        .unwrap();
+    let lab = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 60, soa(60))
+        .add(n("alias.lab.test"), 60, Rdata::Cname(n("www.hidden.onion")))
+        .add(
+            n("mail.lab.test"),
+            60,
+            Rdata::Mx {
+                preference: 10,
+                exchange: n("www.hidden.onion"),
+            },
+        )
+        .build()
+        .unwrap();
+    let mut set = ZoneSet::new();
+    set.insert(onion).unwrap();
+    set.insert(lab).unwrap();
+    let r = Responder::new(set, Config::default());
+    let m = parse(&udp(&r, &Req::new("alias.lab.test", Type::A)));
+    assert_eq!(m.answers.len(), 1, "the CNAME alone");
+    assert_eq!(m.answers[0].rtype(), Type::CNAME);
+    let m = parse(&udp(&r, &Req::new("mail.lab.test", Type::MX)));
+    assert_eq!(m.answers.len(), 1);
+    assert_eq!(m.additional, Vec::new());
+}

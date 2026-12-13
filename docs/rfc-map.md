@@ -31,7 +31,7 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 | RFC 6672 | DNAME Redirection in the DNS | Proposed Standard, current; obsoletes RFC 2672; updates RFC 3363 | 2012-06 | 2 verified (none on 2.4) | no data below a DNAME (2.4), why `zone.types.refused` refuses it |
 | RFC 6840 | DNSSEC Clarifications | Proposed Standard, current; updates RFC 4033, 4034, 4035, 5155; updated by RFC 8749 | 2013-02 | 3 verified (none on 5.7) | AD in a query (5.7) for `client.ad-do` |
 | RFC 9520 | Negative Caching of DNS Resolution Failures | Proposed Standard, current | 2023-12 | 1 verified (none on 3) | at most three sends, failures cached 1 s to 5 min (3) for `client.stub`; it speaks of "resolvers", and applying it to a stub with no response cache is our reading |
-| RFC 6762 | Multicast DNS | Proposed Standard, current | 2013-02 | 0 verified (2 on file) | `.local` belongs to multicast DNS (3) for `client.special-use` |
+| RFC 6762 | Multicast DNS | Proposed Standard, current | 2013-02 | 0 verified (2 on file) | `.local` and the link-local reverse names belong to multicast DNS (3, 4) for `client.special-use` |
 | RFC 9499 (BCP 219) | DNS Terminology | Best Current Practice, current; obsoletes RFC 8499; updates RFC 2308 | 2024-03 | 0 verified (1 on file) | status only; the vocabulary |
 
 ## Documents checked for status and **not built** (see `PLAN.md`)

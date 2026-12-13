@@ -75,6 +75,43 @@ pub struct Response {
     pub addresses: Vec<ResolvedAddress>,
 }
 
+/// Whether `name` is `zone` or below it.
+fn at_or_under(name: &Name, zone: &Name) -> bool {
+    let name: Vec<&[u8]> = name.labels().collect();
+    let zone: Vec<&[u8]> = zone.labels().collect();
+    name.len() >= zone.len()
+        && name[name.len() - zone.len()..]
+            .iter()
+            .zip(&zone)
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// The CNAME targets from the question name on, at most `limit` of them, and how the walk ended.
+pub(super) fn walk_cnames(message: &Message, limit: usize) -> (Vec<Name>, ChainStatus) {
+    let Some(question) = message.questions.first() else {
+        return (Vec::new(), ChainStatus::Complete);
+    };
+    let mut names: Vec<&Name> = vec![&question.name];
+    let mut status = ChainStatus::Complete;
+    while let Some(&cur) = names.last() {
+        let next = message.answers.iter().find_map(|r| match &r.rdata {
+            Rdata::Cname(t) if r.class == Class::IN && r.name == *cur => Some(t),
+            _ => None,
+        });
+        let Some(target) = next else { break };
+        if names.contains(&target) {
+            status = ChainStatus::Loop;
+            break;
+        }
+        if names.len() > limit {
+            status = ChainStatus::TooLong;
+            break;
+        }
+        names.push(target);
+    }
+    (names.into_iter().skip(1).cloned().collect(), status)
+}
+
 impl Response {
     /// Decode `bytes` and read the addresses, clamping TTLs to [`DEFAULT_TTL_CAP`].
     ///
@@ -116,28 +153,14 @@ impl Response {
         let rcode = message.rcode();
         let truncated = message.header.tc;
 
-        let mut names: Vec<&Name> = Vec::new();
-        let mut chain_status = ChainStatus::Complete;
-        if let Some(q) = message.questions.first() {
-            names.push(&q.name);
-            while let Some(&cur) = names.last() {
-                let next = message.answers.iter().find_map(|r| match &r.rdata {
-                    Rdata::Cname(t) if r.class == Class::IN && r.name == *cur => Some(t),
-                    _ => None,
-                });
-                let Some(target) = next else { break };
-                if names.contains(&target) {
-                    chain_status = ChainStatus::Loop;
-                    break;
-                }
-                if names.len() > MAX_CNAME_CHAIN {
-                    chain_status = ChainStatus::TooLong;
-                    break;
-                }
-                names.push(target);
-            }
-        }
-        let cname_chain = names.iter().skip(1).map(|&n| n.clone()).collect();
+        let (cname_chain, chain_status) = walk_cnames(&message, MAX_CNAME_CHAIN);
+        let names: Vec<&Name> = message
+            .questions
+            .first()
+            .map(|q| &q.name)
+            .into_iter()
+            .chain(&cname_chain)
+            .collect();
 
         let addresses = message
             .answers
@@ -156,6 +179,7 @@ impl Response {
                 })
             })
             .collect();
+        drop(names);
 
         Ok(Self {
             message,
@@ -184,7 +208,9 @@ impl Response {
                 && (question.qtype == Type::ANY || r.rdata.rtype() == question.qtype)
         });
         let ttl = self.message.authority.iter().find_map(|r| match &r.rdata {
-            Rdata::Soa(soa) => Some(r.ttl.capped(DEFAULT_TTL_CAP).get().min(soa.minimum)),
+            Rdata::Soa(soa) if at_or_under(end, &r.name) => {
+                Some(r.ttl.capped(DEFAULT_TTL_CAP).get().min(soa.minimum))
+            }
             _ => None,
         });
         if self.rcode == Rcode::NXDOMAIN {

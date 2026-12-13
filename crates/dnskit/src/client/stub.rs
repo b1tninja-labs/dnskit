@@ -31,6 +31,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
+use super::parse::walk_cnames;
 use super::{
     ChainStatus, Error, IgnoreReason, MIN_EDNS_PAYLOAD, Negative, Outcome, Pending, Query,
     Response, SpecialUse, Transport,
@@ -50,7 +51,9 @@ pub enum TcpUse {
 }
 
 /// When a query is sent again without its OPT record. Never while [`Policy::dnssec_ok`] is set, whatever this says:
-/// DO can only be asked for in an OPT, so there is nothing to fall back to (RFC 6891 6.2.2).
+/// DO can only be asked for in an OPT, so there is nothing to fall back to (RFC 6891 6.2.2). A FORMERR with no
+/// question section does not match the query (RFC 5452 9.1), so a server that answers that way needs
+/// [`EdnsFallback::OnFormErrOrTimeout`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EdnsFallback {
     /// When the server answers FORMERR with no OPT, as one without EDNS does (RFC 6891 7). The default.
@@ -67,7 +70,9 @@ pub enum EdnsFallback {
 pub struct FailureCaching {
     /// How long the first failure of a question is remembered. Default 5 seconds; at least 1 second is required.
     pub first: Duration,
-    /// Each further failure doubles the time, up to this. Default 5 minutes, which is the most allowed.
+    /// Each further failure doubles the time, up to this; a failure more than this long after the last one ran out
+    /// starts again at [`FailureCaching::first`]. Default 5 minutes, which is the most allowed. Under `first`, `first`
+    /// is used.
     pub max: Duration,
     /// The most questions remembered; the one that expires first makes room. Default 1024.
     pub capacity: usize,
@@ -119,7 +124,8 @@ pub struct Policy {
     pub backoff: u32,
     /// The longest single wait. Default 10 seconds.
     pub max_timeout: Duration,
-    /// The longest a whole resolution may take, CNAME queries included. Default 30 seconds.
+    /// The longest a whole resolution may take, CNAME queries included. Default 30 seconds, in which the default
+    /// waits reach about six servers.
     pub deadline: Duration,
     /// The UDP payload size stated with EDNS(0), or no OPT at all. Default 1232.
     pub edns_payload: Option<u16>,
@@ -205,14 +211,20 @@ impl Policy {
         });
         [
             (self.attempts > 3, Departure::TooManyAttempts),
-            (self.failures.is_none(), Departure::NoFailureCache),
+            (
+                self.failures.is_none_or(|f| f.capacity == 0),
+                Departure::NoFailureCache,
+            ),
             (failure_time, Departure::FailureTime),
             (!self.local_names.onion, Departure::OnionSent),
             (!self.local_names.local, Departure::LocalSent),
             (self.tcp == TcpUse::Never, Departure::NoTcp),
             (!self.local_names.localhost, Departure::LocalhostSent),
             (!self.local_names.invalid, Departure::InvalidSent),
-            (self.backoff < 2 && self.attempts > 1, Departure::NoBackoff),
+            (
+                self.attempts > 1 && (self.backoff < 2 || self.max_timeout <= self.timeout),
+                Departure::NoBackoff,
+            ),
         ]
         .into_iter()
         .filter_map(|(departs, what)| departs.then_some(what))
@@ -387,24 +399,29 @@ impl StubResolver {
             sent: vec![[0; 2]; self.servers],
             no_edns: vec![false; self.servers],
             authentic_data: true,
+            asked: false,
             last_rcode: None,
             flight: None,
             done,
         })
     }
 
-    fn remember(&mut self, key: (Name, u16), now: Duration) {
+    /// Remember a failure of a resolution that began at `started`.
+    fn remember(&mut self, key: (Name, u16), started: Duration, now: Duration) {
         let Some(caching) = self.policy.failures else {
             return;
         };
         if caching.capacity == 0 {
             return;
         }
-        let held = self
-            .failed
-            .get(&key)
-            .map_or(caching.first, |f| f.held.saturating_mul(2))
-            .min(caching.max.max(caching.first));
+        let max = caching.max.max(caching.first);
+        let held = match self.failed.get(&key) {
+            // Another lookup that was already under way: the same outage, and nothing new about it.
+            Some(f) if started < f.expires => return,
+            Some(f) if now.saturating_sub(f.expires) <= max => f.held.saturating_mul(2),
+            _ => caching.first,
+        }
+        .min(max);
         if !self.failed.contains_key(&key) && self.failed.len() >= caching.capacity {
             let oldest = self
                 .failed
@@ -441,12 +458,22 @@ pub struct Resolution {
     sent: Vec<[u32; 2]>,
     no_edns: Vec<bool>,
     authentic_data: bool,
+    /// Something was sent: only then does a failure say anything about the servers.
+    asked: bool,
     last_rcode: Option<Rcode>,
     flight: Option<Flight>,
     done: Option<Result<Answer, Failure>>,
 }
 
 impl Resolution {
+    /// The name being asked about: the question's, or the last CNAME target followed. After
+    /// [`Failure::MulticastName`] it is the one to ask over multicast DNS.
+    #[must_use]
+    pub fn name(&self) -> &Name {
+        // The chain starts with the question and only grows.
+        &self.chain[self.chain.len() - 1]
+    }
+
     /// What to do now. `id` is used only for a send and must be unpredictable (RFC 5452 9.2). A send still in flight
     /// is given up.
     pub fn step(&mut self, stub: &mut StubResolver, now: Duration, id: u16) -> Step {
@@ -466,7 +493,7 @@ impl Resolution {
                 return Step::Done(done.clone());
             }
             if let Some(answer) = self.local(stub.policy.local_names) {
-                self.done = Some(answer);
+                self.settle(stub, answer);
                 continue;
             }
             let elapsed = now.saturating_sub(self.started);
@@ -502,6 +529,7 @@ impl Resolution {
                 continue;
             };
             *count += 1;
+            self.asked = true;
             let edns = !self.no_edns.get(self.server).copied().unwrap_or(false);
             let Some((query, message)) = self.query(&stub.policy, id, edns) else {
                 self.fail(stub, now, Failure::NoAnswer { rcode: None });
@@ -547,6 +575,12 @@ impl Resolution {
                     self.over_tcp = true;
                     return None;
                 }
+                // Nothing to make do with, and nowhere to get it from this server.
+                if response.message.answers.is_empty() {
+                    self.flight = None;
+                    self.advance(stub);
+                    return None;
+                }
                 response
             }
             Outcome::Response(response) => response,
@@ -566,11 +600,13 @@ impl Resolution {
         let unusable = !matches!(response.rcode, Rcode::NOERROR | Rcode::NXDOMAIN)
             || (response.truncated && transport == Transport::Tcp);
         if unusable {
-            self.last_rcode = Some(response.rcode);
+            if response.rcode != Rcode::NOERROR {
+                self.last_rcode = Some(response.rcode);
+            }
             self.advance(stub);
             return None;
         }
-        self.read(stub, now, &response);
+        self.read(stub, now, *response);
         None
     }
 
@@ -603,10 +639,18 @@ impl Resolution {
     }
 
     fn fail(&mut self, stub: &mut StubResolver, now: Duration, failure: Failure) {
-        if let Some(name) = self.chain.first() {
-            stub.remember((name.clone(), self.qtype.0), now);
+        if let Some(name) = self.chain.first().filter(|_| self.asked) {
+            stub.remember((name.clone(), self.qtype.0), self.started, now);
         }
         self.done = Some(Err(failure));
+    }
+
+    /// End with `outcome`; an answer clears what was remembered against the question.
+    fn settle(&mut self, stub: &mut StubResolver, outcome: Result<Answer, Failure>) {
+        if let (Ok(_), Some(name)) = (&outcome, self.chain.first()) {
+            stub.failed.remove(&(name.clone(), self.qtype.0));
+        }
+        self.done = Some(outcome);
     }
 
     /// The answer for a special-use name the policy keeps local.
@@ -648,10 +692,12 @@ impl Resolution {
     }
 
     /// Take a usable response: an answer, a referral, or a CNAME chain to carry on with.
-    fn read(&mut self, stub: &mut StubResolver, now: Duration, response: &Response) {
+    fn read(&mut self, stub: &mut StubResolver, now: Duration, mut response: Response) {
         // CNAME and ANY are asked about the name itself, so nothing is followed.
         let follow = !matches!(self.qtype, Type::CNAME | Type::ANY);
         if follow {
+            (response.cname_chain, response.chain) =
+                walk_cnames(&response.message, stub.policy.max_cnames);
             let failure = match response.chain {
                 ChainStatus::Complete => None,
                 ChainStatus::Loop => Some(Failure::CnameLoop),
@@ -668,9 +714,12 @@ impl Resolution {
                     return self.fail(stub, now, Failure::ChainTooLong);
                 }
                 self.chain.push(target.clone());
+                // Whatever the server says about a name kept local is not taken.
+                if let Some(answer) = self.local(stub.policy.local_names) {
+                    return self.settle(stub, answer);
+                }
             }
         }
-        self.authentic_data &= response.message.header.ad;
         let Some(owner) = self.chain.last().cloned() else {
             return;
         };
@@ -692,20 +741,19 @@ impl Resolution {
         } else {
             None
         };
-        if negative == Some(Negative::Referral) {
+        let moved = follow && !response.cname_chain.is_empty();
+        if negative == Some(Negative::Referral) && !moved {
             self.advance(stub);
             return;
         }
+        // AD on a truncated reply says nothing about what was cut off.
+        self.authentic_data &= response.message.header.ad && !response.truncated;
         let negative_ttl = match negative {
             Some(Negative::NxDomain { ttl } | Negative::NoData { ttl }) => ttl,
             _ => None,
         };
         // The reply stopped part way down the chain with nothing to say about its end: ask about that name.
-        let partial = !nxdomain
-            && records.is_empty()
-            && negative_ttl.is_none()
-            && !response.cname_chain.is_empty()
-            && follow;
+        let partial = !nxdomain && records.is_empty() && negative_ttl.is_none() && moved;
         if partial {
             self.pass = 0;
             self.server = 0;
@@ -713,10 +761,7 @@ impl Resolution {
             self.sent.fill([0; 2]);
             return;
         }
-        if let Some(name) = self.chain.first() {
-            stub.failed.remove(&(name.clone(), self.qtype.0));
-        }
-        self.done = Some(Ok(Answer {
+        let answer = Answer {
             name: owner,
             cname_chain: self.chain.iter().skip(1).cloned().collect(),
             rcode: response.rcode,
@@ -725,6 +770,7 @@ impl Resolution {
             authentic_data: self.authentic_data,
             truncated: response.truncated,
             source: Source::Server(self.server),
-        }));
+        };
+        self.settle(stub, Ok(answer));
     }
 }

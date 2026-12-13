@@ -383,7 +383,10 @@ impl Responder {
                     let Some(Rdata::Cname(target)) = rrset.rdata().first() else {
                         return body;
                     };
-                    if seen.contains(target) || self.zones.find_zone(target).is_none() {
+                    if seen.contains(target)
+                        || is_onion(target)
+                        || self.zones.find_zone(target).is_none()
+                    {
                         return body;
                     }
                     seen.push(target.clone());
@@ -418,7 +421,7 @@ impl Responder {
             else {
                 continue;
             };
-            if !done.insert(target) {
+            if !done.insert(target) || is_onion(target) {
                 continue;
             }
             let Some(node) = self.zones.find_zone(target).and_then(|z| z.node(target)) else {
