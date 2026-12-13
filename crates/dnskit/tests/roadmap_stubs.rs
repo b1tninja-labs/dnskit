@@ -61,9 +61,7 @@ fn src_capture() {}
 // resp.any: built; see ROADMAP.md for the test file.
 // resp.additional: built; see ROADMAP.md for the test file.
 // resp.soa.ttl: built; see ROADMAP.md for the test file.
-#[test]
-#[ignore = "resp.uefi.a-aaaa: not built"]
-fn resp_uefi_a_aaaa() {}
+// resp.uefi.a-aaaa: built; see ROADMAP.md for the test file.
 
 // resp.rcode-select: built; see ROADMAP.md for the test file.
 // conf.rfc8906: built; see ROADMAP.md for the test file.
