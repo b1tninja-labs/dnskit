@@ -846,6 +846,7 @@ fn a_burst_of_closed_client_sockets_does_not_slow_the_server() {
     // next `recv_from`. A 5 ms sleep per error capped service near 200 datagrams a second, so a burst of 5000
     // closed-socket queries left a live client without an answer for over 10 s (measured 2026-12-05 against the
     // sleeping version; 0.0 s without it). Elsewhere there are no such errors and this only checks the answer.
+    // Not reliable as a guard: on 2026-12-13 the sleeping version passed, because only 81 reset errors arrived.
     let srv = Server::start(&[]);
     for id in 0..5000u16 {
         let s = UdpSocket::bind("127.0.0.1:0").expect("bind");
@@ -858,9 +859,17 @@ fn a_burst_of_closed_client_sockets_does_not_slow_the_server() {
         .expect("send");
     }
     let sock = srv.udp();
+    sock.set_read_timeout(Some(Duration::from_millis(100)))
+        .expect("timeout");
     let mut buf = vec![0u8; 65_535];
     let start = Instant::now();
-    udp_roundtrip(&sock, 0xffff, &mut buf).expect("answered after the burst");
+    // UDP may drop: on Linux the burst can overflow the server's receive buffer, so ask again until answered.
+    while let Err(e) = udp_roundtrip(&sock, 0xffff, &mut buf) {
+        assert!(
+            start.elapsed() < Duration::from_millis(2500),
+            "no answer after the burst: {e}"
+        );
+    }
     let took = start.elapsed();
     assert!(
         took < Duration::from_millis(2500),
