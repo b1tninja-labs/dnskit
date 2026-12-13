@@ -165,6 +165,24 @@ requested with an EDNS payload of 4096 over UDP came back truncated; the same qu
 records. A client must be ready to retry over TCP whatever buffer size it states. The lab zone is small, so the lab
 rarely hits this, but a boot client with a long TXT or many A records will.
 
+### How many addresses one name holds over UDP
+
+For a zone builder, with the default `Config` and a name as short as `boot.lab.test` (15 octets on the wire), these are
+the most records a UDP reply carries. One more and the reply is TC with no records at all.
+
+| Query | Request octets | A | AAAA |
+| --- | --- | --- | --- |
+| no EDNS | 31 | 7 | 4 |
+| EDNS, no options (payload size 1232 or 4096) | 42 | 10 | 6 |
+| EDNS with an 8-octet client cookie | 54 | 13 | 7 |
+
+The limit is the amplification multiple, so it moves with the length of the request. TCP is not affected: the same
+query over TCP returns every record. To change it, set `Config::amplification_multiple` (the `serve` example has no
+option for it). With the multiple out of the way, the size limits alone allow 30 A or 17 AAAA without EDNS (512 octets),
+and 74 or 42 with EDNS at 1232. A CNAME in front of the set, or a longer name, can leave room for fewer than the table
+says. The numbers are pinned by `hostile_amplify_boundary_for_address_records_of_a_short_lab_name` in
+`crates/dnskit/tests/server_basic.rs`.
+
 ## What the library does not do
 
 The socket layer owns every item here; the example does only the ones marked.

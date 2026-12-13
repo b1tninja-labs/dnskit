@@ -6,8 +6,11 @@
 //! to get NOERROR with the bit not echoed, but 3.1.3 says an unintelligible request "should" get FORMERR with the
 //! unknown flags zeroed. This table uses the section 8 expectation (NOERROR, bit cleared).
 //!
-//! Not applicable, because they need DNSSEC data this unsigned static server has none of:
-//! - E7 (8.2.7, a DNSKEY record set over 512 octets forcing TC with an OPT),
+//! E7 (8.2.7, a DNSKEY record set over 512 octets forcing TC with an OPT) is outside the table, in
+//! `conf_rfc8906_e7_truncated_reply_keeps_the_opt`: the zone is unsigned and holds the DNSKEY records as opaque RDATA,
+//! which is enough for what the case is after, the OPT in a truncated reply.
+//!
+//! Not applicable, because they need DNSSEC support this unsigned static server does not have:
 //! - the DO echo in E8 and E9 (the reply may carry DO only "if the server supports DNSSEC"; this one does not, so
 //!   the table asserts that no flag other than DO is set and that DO is absent),
 //! - the AD and CD semantics in B3 and B4 (their values are not checked by the RFC; this server clears both).
@@ -18,9 +21,10 @@
 #[path = "lab/mod.rs"]
 mod common;
 
-use common::{AD, CD, Opt, RD, Req, Z, parse, responder, send};
-use dnskit::server::{RequestContext, Transport};
-use dnskit::wire::{Opcode, Rcode, Type};
+use common::{AD, CD, DO, Opt, RD, Req, Z, n, parse, responder, send, soa, udp};
+use dnskit::server::{Config, RequestContext, Responder, Transport};
+use dnskit::wire::{Opcode, Rcode, Rdata, Type};
+use dnskit::zone::{Zone, ZoneSet};
 
 /// What a correct reply looks like.
 struct Expect {
@@ -198,6 +202,52 @@ fn cases() -> Vec<Case> {
         )
     });
     v
+}
+
+#[test]
+fn conf_rfc8906_e7_truncated_reply_keeps_the_opt() {
+    // 8.2.7: DNSKEY at the apex, DO set, a 512-octet buffer, an answer too big for it.
+    let dnskey = Type(48);
+    let mut b = Zone::builder(n("lab.test")).add(n("lab.test"), 3600, soa(300));
+    for i in 0..3u8 {
+        b = b.add(
+            n("lab.test"),
+            3600,
+            Rdata::Unknown {
+                rtype: dnskey,
+                data: vec![i; 260],
+            },
+        );
+    }
+    let mut set = ZoneSet::new();
+    set.insert(b.build().unwrap()).unwrap();
+    let q = apex(dnskey).opt(Opt {
+        payload: 512,
+        flags: DO,
+        ..Opt::default()
+    });
+    // The default multiple truncates this query, and so does the 512 limit on its own with the multiple raised.
+    for amplification_multiple in [Config::default().amplification_multiple, 1000] {
+        let config = Config {
+            amplification_multiple,
+            ..Config::default()
+        };
+        let r = Responder::new(set.clone(), config);
+        let reply = udp(&r, &q);
+        let msg = parse(&reply);
+        assert!(reply.len() <= 512);
+        assert_eq!(msg.rcode(), Rcode::NOERROR);
+        assert!(msg.header.qr && msg.header.aa && msg.header.tc);
+        assert!(!msg.header.ad);
+        assert_eq!(msg.additional.len(), 1, "one OPT in the truncated reply");
+        let opt = msg.edns().unwrap().expect("OPT");
+        assert_eq!(
+            (opt.version, opt.flags),
+            (0, 0),
+            "no DNSSEC here: DO is clear"
+        );
+        assert!(opt.options.is_empty(), "no option in the reply");
+    }
 }
 
 #[test]

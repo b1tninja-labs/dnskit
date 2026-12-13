@@ -526,6 +526,94 @@ fn resp_any() {
 }
 
 #[test]
+fn resp_any_single_rrset_is_the_same_on_both_transports() {
+    // There is one ANY policy for both transports: what `resp_any` shows for HINFO holds for a single RRset too.
+    let r = responder_with(Config {
+        any: AnyPolicy::SingleRrset,
+        ..Config::default()
+    });
+    for (name, rtype, count) in [
+        ("multi.lab.test", Type::A, 3),
+        ("alias.lab.test", Type::CNAME, 1),
+        ("lab.test", Type::NS, 1),
+    ] {
+        let q = Req::new(name, Type::ANY);
+        let over_udp = udp(&r, &q);
+        assert_eq!(over_udp, tcp(&r, &q), "{name}");
+        let m = parse(&over_udp);
+        assert!(!m.header.tc, "{name}");
+        assert_eq!(m.answers.len(), count, "{name}");
+        assert!(m.answers.iter().all(|rr| rr.rtype() == rtype), "{name}");
+    }
+}
+
+#[test]
+fn hostile_amplify_boundary_for_address_records_of_a_short_lab_name() {
+    // How many A or AAAA records `boot.lab.test` holds before the UDP reply of a default responder is TC. The
+    // amplification multiple decides: with it out of the way, the 512 and 1232 size limits allow far more.
+    let serve = |count: u8, v6: bool, config: Config| {
+        let mut b = Zone::builder(n("lab.test")).add(n("lab.test"), 3600, soa(300));
+        for i in 0..count {
+            let rdata = if v6 {
+                Rdata::Aaaa(std::net::Ipv6Addr::from([
+                    0x2001,
+                    0xdb8,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    u16::from(i),
+                ]))
+            } else {
+                a(i)
+            };
+            b = b.add(n("boot.lab.test"), 3600, rdata);
+        }
+        let mut set = ZoneSet::new();
+        set.insert(b.build().unwrap()).unwrap();
+        Responder::new(set, config)
+    };
+    let wide = Config {
+        amplification_multiple: 1000,
+        ..Config::default()
+    };
+    // A DNS COOKIE option holding a client cookie (code 10, 8 octets): it lengthens the request by 12 octets.
+    let cookie = Opt {
+        payload: 1232,
+        options: vec![(10, vec![1; 8])],
+        ..Opt::default()
+    };
+    for v6 in [false, true] {
+        let t = if v6 { Type::AAAA } else { Type::A };
+        let plain = Req::new("boot.lab.test", t);
+        // (query, its length, most A and AAAA records at the default, the same with the multiple out of the way)
+        let cases = [
+            (plain.clone(), 31, [7, 4], [30, 17]),
+            (plain.clone().edns(1232), 42, [10, 6], [74, 42]),
+            (plain.clone().edns(4096), 42, [10, 6], [74, 42]),
+            (plain.opt(cookie.clone()), 54, [13, 7], [74, 42]),
+        ];
+        for (q, len, at_default, at_wide) in cases {
+            assert_eq!(q.bytes().len(), len);
+            for (config, most) in [(Config::default(), at_default), (wide, at_wide)] {
+                let most: u8 = most[usize::from(v6)];
+                let whole = parse(&udp(&serve(most, v6, config), &q));
+                assert!(!whole.header.tc, "{t:?} {len} octets, {most} records");
+                assert_eq!(whole.answers.len(), usize::from(most));
+                let over = serve(most + 1, v6, config);
+                let cut = parse(&udp(&over, &q));
+                assert!(cut.header.tc, "{t:?} {len} octets, {most} + 1 records");
+                assert!(cut.answers.is_empty(), "no partial set");
+                let full = parse(&tcp(&over, &q));
+                assert!(!full.header.tc);
+                assert_eq!(full.answers.len(), usize::from(most) + 1);
+            }
+        }
+    }
+}
+
+#[test]
 fn resp_additional() {
     let r = responder();
     // Two MX records with one exchange: its A and AAAA are added once.
