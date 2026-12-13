@@ -154,7 +154,7 @@ a stream means the peer is not a normal client (a response, or a non-unicast sou
 | --- | --- | --- |
 | UDP cap, also the OPT payload size the reply advertises | 1232 (floor 512) | `Config::udp_cap` |
 | Amplification multiple | 4 (floor 1) | `Config::amplification_multiple` |
-| ANY | one synthesised HINFO (RFC 8482) | `Config::any` |
+| ANY | one synthesised HINFO (RFC 8482); a CNAME owner gets its CNAME | `Config::any` |
 | UDP limit without an OPT in the query | 512 | RFC 1035 4.2.1, `server.rs` |
 | TCP message size | 65535 | `stream::MAX_MESSAGE_LEN`; `Reassembler::new` takes a lower cap |
 

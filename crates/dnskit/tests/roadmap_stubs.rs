@@ -1,9 +1,7 @@
 //! One ignored stub per `[open]` ROADMAP.md row whose Test column names this file. A stub is deleted
 //! (and the row's pointer updated) when the row is built; the reason names the row id.
 
-#[test]
-#[ignore = "src.iana: not built"]
-fn src_iana() {}
+// src.iana: built, see crates/dnskit/tests/iana_registry.rs
 
 #[test]
 #[ignore = "src.uefi-dns: not built"]
