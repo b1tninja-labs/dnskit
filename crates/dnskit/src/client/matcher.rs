@@ -193,7 +193,8 @@ impl<K: Eq> Pending<K> {
 pub enum SetFull {
     /// The set already holds its maximum.
     Full,
-    /// A query with the same peer, transport, ID and question is already outstanding.
+    /// Over UDP, a query with the same peer, ID and question is already outstanding; over TCP, one with the same
+    /// connection and ID, whatever its question (RFC 7766 6.2.1).
     Duplicate,
 }
 
@@ -232,13 +233,15 @@ impl<K: Eq> PendingSet<K> {
     /// Add a query.
     ///
     /// # Errors
-    /// [`SetFull::Duplicate`] for a query indistinguishable from one outstanding; [`SetFull::Full`] at the cap.
+    /// [`SetFull::Duplicate`] for a query indistinguishable from one outstanding, or for an ID already in flight on the
+    /// same TCP connection, which a client MUST NOT reuse (RFC 7766 6.2.1); choose another ID and encode again.
+    /// [`SetFull::Full`] at the cap.
     pub fn insert(&mut self, p: Pending<K>) -> Result<(), SetFull> {
         if self.entries.iter().any(|e| {
             e.peer == p.peer
                 && e.transport == p.transport
                 && e.id == p.id
-                && e.same_question(&p.question)
+                && (p.transport == Transport::Tcp || e.same_question(&p.question))
         }) {
             return Err(SetFull::Duplicate);
         }

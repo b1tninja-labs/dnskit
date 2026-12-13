@@ -27,6 +27,9 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 | RFC 2132 | DHCP Options and BOOTP Vendor Extensions | Draft Standard, current | 1997-03 | 2 verified | option 6, the DNS server list (3.8), for `int.dhcp-option6`; the same document as in `pxekit/docs/rfc-map.md` |
 | RFC 5452 | Measures for Making DNS More Resilient against Forged Answers | Proposed Standard, current; updates RFC 2181 | 2009-01 | none | matching a response to its query by address, port, ID and question (4.2, 9.1, 9.2; read by a research subagent) for `client.match` |
 | RFC 8020 | NXDOMAIN: There Really Is Nothing Underneath | Proposed Standard, current; updates RFC 1034, 2308 | 2016-11 | 0 verified (1 on file) | status and abstract only; names under an NXDOMAIN name are also NXDOMAIN |
+| RFC 7686 | The ".onion" Special-Use Domain Name | Proposed Standard, current | 2015-10 | 0 verified (1 on file) | authoritative servers answer NXDOMAIN (2) for `resp.onion` |
+| RFC 6672 | DNAME Redirection in the DNS | Proposed Standard, current; obsoletes RFC 2672; updates RFC 3363 | 2012-06 | 2 verified (none on 2.4) | no data below a DNAME (2.4), why `zone.types.refused` refuses it |
+| RFC 6840 | DNSSEC Clarifications | Proposed Standard, current; updates RFC 4033, 4034, 4035, 5155; updated by RFC 8749 | 2013-02 | 3 verified (none on 5.7) | AD in a query (5.7) for `client.ad-do` |
 | RFC 9499 (BCP 219) | DNS Terminology | Best Current Practice, current; obsoletes RFC 8499; updates RFC 2308 | 2024-03 | 0 verified (1 on file) | status only; the vocabulary |
 
 ## Documents checked for status and **not built** (see `PLAN.md`)
@@ -52,7 +55,7 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 | RFC 8914 | Extended DNS Errors | Proposed Standard, current | status only; not built |
 | RFC 10029 | DNS Multiple QTYPEs | Proposed Standard (2026-07) | an EDNS option; does **not** change QDCOUNT or RFC 9619; not built |
 | RFC 10001 (BCP 91) | DNS Transport in Mixed IPv4/IPv6 Environments | Best Current Practice (2026-08), obsoletes RFC 3901 | status only |
-| RFC 1123 (STD 3) | Requirements for Internet Hosts | Internet Standard, current; updated by RFC 2181, 7766 and others | status only; RFC 7766 5 updates its 6.1.3.2 |
+| RFC 1123 (STD 3) | Requirements for Internet Hosts | Internet Standard, current; updated by RFC 2181, 7766 and others | 6.1.3.6 read (MD and MF must not be loaded; its one verified erratum on that section is editorial), the rest status only; RFC 7766 5 updates its 6.1.3.2 |
 
 ## Obsolete: do not cite
 

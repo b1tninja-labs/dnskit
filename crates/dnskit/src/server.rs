@@ -27,8 +27,11 @@
 //!
 //! - A QCLASS other than IN is REFUSED, as is a name below no loaded zone, and AXFR and IXFR. REFUSED never says
 //!   which zones exist.
-//! - OPCODE other than 0 is NOTIMP with the question echoed when it is one parseable question, whatever the body
-//!   (RFC 8906 7). A query type the zone does not hold is NODATA (or NXDOMAIN for a missing name). The query-only
+//! - A name in `.onion` is NXDOMAIN with AA clear, loaded zones notwithstanding (RFC 7686 2).
+//! - The OPT record is judged first: a malformed or second OPT is FORMERR and a higher EDNS version is BADVERS,
+//!   whatever the opcode and question count (RFC 6891 6.1.1, 6.1.3).
+//! - OPCODE other than 0 is otherwise NOTIMP with the question echoed when it is one parseable question, whatever
+//!   the body (RFC 8906 7). A query type the zone does not hold is NODATA (or NXDOMAIN for a missing name). The query-only
 //!   and meta types OPT, TKEY, TSIG, MAILB and MAILA are NOTIMP once the name is inside a loaded zone.
 //! - A request of one or two octets is dropped (there is no flags octet to tell a query from a response, and a
 //!   12-octet reply to two octets would be an amplifier); a request of 3 to 11 octets that is not a response gets a
@@ -276,15 +279,8 @@ impl Responder {
                 .and_then(Option::as_ref)
                 .map_or(0, |e| e.udp_payload),
         };
-        // RFC 8906 7: an opcode this server does not implement is NOTIMP, body unprocessed.
-        if h.opcode != Opcode::QUERY {
-            return self.render(&frame, Body::rcode(Rcode::NOTIMP), ctx, req_len);
-        }
-        // RFC 9619 4 (QDCOUNT above one) and decision D11 (zero).
-        let Some(q) = frame.question.clone() else {
-            return self.render(&frame, Body::rcode(Rcode::FORMERR), ctx, req_len);
-        };
-        // RFC 6891 7: a problem inside the OPT is FORMERR with an OPT; 6.1.3: a higher version is BADVERS.
+        // RFC 6891 comes before the opcode and question count: a problem inside the OPT, a second OPT included, is
+        // FORMERR with an OPT (6.1.1, 7), and a version this server does not implement MUST be BADVERS (6.1.3).
         match edns {
             Err(_) => {
                 frame.opt = true;
@@ -295,6 +291,14 @@ impl Responder {
             }
             Ok(_) => {}
         }
+        // RFC 8906 7: an opcode this server does not implement is NOTIMP, body unprocessed.
+        if h.opcode != Opcode::QUERY {
+            return self.render(&frame, Body::rcode(Rcode::NOTIMP), ctx, req_len);
+        }
+        // RFC 9619 4 (QDCOUNT above one) and decision D11 (zero).
+        let Some(q) = frame.question.clone() else {
+            return self.render(&frame, Body::rcode(Rcode::FORMERR), ctx, req_len);
+        };
         let body = self.resolve(&q);
         self.render(&frame, body, ctx, req_len)
     }
@@ -304,6 +308,11 @@ impl Responder {
         let refused = || Body::rcode(Rcode::REFUSED);
         if matches!(q.qtype, Type::AXFR | Type::IXFR) || q.qclass != Class::IN {
             return refused();
+        }
+        // RFC 7686 2: an authoritative server MUST answer NXDOMAIN for `.onion`, whatever zones are loaded. No zone
+        // here is its authority, so AA is clear and there is no SOA.
+        if is_onion(&q.name) {
+            return Body::rcode(Rcode::NXDOMAIN);
         }
         let Some(zone) = self.zones.find_zone(&q.name) else {
             return refused();
@@ -561,6 +570,13 @@ impl Responder {
             })
             .to_vec()
     }
+}
+
+/// Whether `name` is `onion` or below it.
+fn is_onion(name: &Name) -> bool {
+    name.labels()
+        .last()
+        .is_some_and(|label| label.eq_ignore_ascii_case(b"onion"))
 }
 
 fn header_for(frame: &Frame, body: &Body, tc: bool) -> Header {

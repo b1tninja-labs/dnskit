@@ -397,8 +397,9 @@ const EXTENDED: u8 = 0b01;
 const UNALLOCATED: u8 = 0b10;
 const COMPRESSED: u8 = 0b11;
 /// Types the code writes as bare numbers and has no public constant for.
-const BARE_TYPES: [(u32, &str); 4] = [
+const BARE_TYPES: [(u32, &str); 5] = [
     (0, "Reserved"),
+    (39, "DNAME"),
     (128, "NXNAME"),
     (249, "TKEY"),
     (65535, "Reserved"),
@@ -694,7 +695,7 @@ fn query_and_meta_types_are_pinned() {
             .is_ok()
     };
     for t in [
-        0, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
+        0, 3, 4, 39, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
     ] {
         assert!(!stores(t), "type {t} stored");
     }
@@ -752,7 +753,7 @@ fn zone_text_type_numbers_are_pinned() {
     )
     .unwrap();
     assert_eq!(zone.soa().0.minimum, 5);
-    for (t, names) in [(3, 1), (4, 1), (7, 1), (8, 1), (9, 1), (14, 2)] {
+    for (t, names) in [(7, 1), (8, 1), (9, 1), (14, 2)] {
         let line = format!("x TYPE{t} \\# {} {}", 3 * names, "016100".repeat(names));
         let rdata = loaded(&line, "x.lab.test", t);
         assert!(
@@ -761,7 +762,7 @@ fn zone_text_type_numbers_are_pinned() {
         );
     }
     for t in [
-        0, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
+        0, 3, 4, 39, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
     ] {
         assert_eq!(
             load(&format!("x TYPE{t} \\# 0")).err(),

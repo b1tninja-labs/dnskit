@@ -499,9 +499,9 @@ fn generic_syntax_for_known_types_is_the_known_type() {
         Rdata::Txt(vec![b"hi".to_vec(), b"o".to_vec()])
     );
     assert_eq!(
-        generic_one("x TYPE3 \\# 5 0161016200"),
+        generic_one("x TYPE7 \\# 5 0161016200"),
         Rdata::Names {
-            rtype: Type::MD,
+            rtype: Type::MB,
             names: vec![n("a.b")]
         }
     );
@@ -582,9 +582,9 @@ fn generic_syntax_refusals() {
         k("x TYPE \\# 0"),
         TextErrorKind::UnsupportedType("TYPE".into())
     );
-    // refused types: reserved, OPT, NXNAME, TKEY, TSIG and the query types.
+    // refused types: reserved, MD, MF, DNAME, OPT, NXNAME, TKEY, TSIG and the query types.
     for t in [
-        0u16, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
+        0u16, 3, 4, 39, 41, 128, 129, 248, 249, 250, 251, 252, 253, 254, 255, 65535,
     ] {
         assert_eq!(
             k(&format!("x TYPE{t} \\# 0")),

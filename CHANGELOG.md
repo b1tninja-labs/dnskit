@@ -6,7 +6,23 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `client::Query::authentic_data` and `Query::dnssec_ok` set AD and DO in a query. Nothing validates DNSSEC.
+
+### Changed
+
+- `client::PendingSet::insert` returns `SetFull::Duplicate` for an ID already in flight on the same TCP connection,
+  whatever its question (RFC 7766 section 6.2.1). A caller that pipelines must choose another ID.
+- Zones no longer load MD (3) or MF (4) records, which RFC 1123 section 6.1.3.6 forbids, or DNAME (39), which the
+  responder would have served without substituting it (RFC 6672).
+
 ### Fixed
+
+- The responder answers NXDOMAIN for `.onion` names, not REFUSED or zone data (RFC 7686 section 2).
+- The responder judges the OPT record before the opcode and question count: an unsupported EDNS version is now
+  BADVERS and a second or malformed OPT is FORMERR on a message that used to get NOTIMP or a QDCOUNT FORMERR
+  (RFC 6891 sections 6.1.1 and 6.1.3).
 
 - The responder no longer answers QTYPE ANY with a synthesised HINFO at a name (or wildcard) that owns a CNAME, which
   RFC 8482 section 4.2 does not permit. It answers with the CNAME alone, without following it. A long CNAME over UDP is

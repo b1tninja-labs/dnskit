@@ -123,9 +123,8 @@ fn six_queries() -> Vec<Query> {
         query(11, "a-only.lab.test", Type::AAAA),
         query(12, "big.lab.test", Type::TXT),
         query(13, "nope.lab.test", Type::A),
-        // The same ID twice with different questions is legal on a stream; ID plus question tells them apart.
         query(14, "multi.lab.test", Type::A),
-        query(14, "mx.lab.test", Type::A),
+        query(15, "mx.lab.test", Type::A),
     ]
 }
 
@@ -152,7 +151,7 @@ fn pipelined_queries_are_answered_in_order_on_the_same_stream_and_matched_out_of
 
     let replies = drain_messages(&mut c.s2c, &mut c.client_re, 4096);
     assert_eq!(replies, expected);
-    // Deliver in a scrambled order: IDs 14 (mx), 12, 10, 14 (multi), 13, 11.
+    // Deliver in a scrambled order: IDs 15, 12, 10, 14, 13, 11.
     let order = [5usize, 2, 0, 4, 3, 1];
     let mut got = Vec::new();
     for (step, &i) in order.iter().enumerate() {
@@ -175,23 +174,6 @@ fn pipelined_queries_are_answered_in_order_on_the_same_stream_and_matched_out_of
         c.client_accept(&replies[0]),
         Outcome::Ignore(IgnoreReason::NoMatch)
     );
-}
-
-#[test]
-fn same_id_different_question_is_not_confused_by_the_matcher() {
-    let r = responder();
-    let mut c = Conn1::new(&r, 1);
-    let a = query(14, "multi.lab.test", Type::A);
-    let b = query(14, "mx.lab.test", Type::A);
-    let (ra, rb) = (c.send(&a), c.send(&b));
-    let (ya, yb) = (direct(&r, &ra), direct(&r, &rb));
-    // Only `b` is outstanding after `a`'s reply; `a`'s reply again is NoMatch/WrongQuestion, not a second accept.
-    assert!(matches!(c.client_accept(&ya), Outcome::Response(_)));
-    assert_eq!(
-        c.client_accept(&ya),
-        Outcome::Ignore(IgnoreReason::WrongQuestion)
-    );
-    assert!(matches!(c.client_accept(&yb), Outcome::Response(_)));
 }
 
 #[test]

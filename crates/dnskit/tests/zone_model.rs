@@ -256,6 +256,34 @@ fn zone_validate_refused_type_ranges() {
 }
 
 #[test]
+fn zone_validate_obsolete_and_unserved_types() {
+    // RFC 1123 6.1.3.6: a name server MUST NOT load MD or MF, typed or opaque. RFC 6672: DNAME (39) would be served
+    // without its substitution, so it is refused too.
+    for rtype in [Type::MD, Type::MF] {
+        let typed = base().add(
+            n("h.lab.test"),
+            1,
+            Rdata::Names {
+                rtype,
+                names: vec![n("a.lab.test")],
+            },
+        );
+        assert_eq!(err(typed).kind, ZoneErrorKind::InvalidType, "{rtype:?}");
+    }
+    for t in [3, 4, 39] {
+        let opaque = base().add(
+            n("h.lab.test"),
+            1,
+            Rdata::Unknown {
+                rtype: Type(t),
+                data: vec![0],
+            },
+        );
+        assert_eq!(err(opaque).kind, ZoneErrorKind::InvalidType, "type {t}");
+    }
+}
+
+#[test]
 fn zone_unknown_rdata_compared_by_bytes() {
     // RFC 3597 6: unknown RDATA is equal only octet for octet. Two records that differ in ASCII case (which would be
     // one name if the octets were read as a name) or by a trailing zero are distinct; identical octets are one record.

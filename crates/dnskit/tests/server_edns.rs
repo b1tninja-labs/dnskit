@@ -238,3 +238,42 @@ fn edns_do() {
     assert_eq!(m.authority.len(), 1);
     assert_eq!(m.authority[0].rtype(), Type::SOA);
 }
+
+#[test]
+fn edns_is_judged_before_opcode_and_question_count() {
+    // RFC 6891 6.1.3: an unimplemented VERSION MUST be BADVERS; 6.1.1: a second OPT MUST be FORMERR. Neither waits
+    // for a standard opcode or a single question.
+    let r = responder();
+    let versioned = Req::new("a-only.lab.test", Type::A).opt(Opt {
+        payload: 1232,
+        version: 1,
+        ..Opt::default()
+    });
+    let m = parse(&udp(&r, &versioned.clone().opcode(2)));
+    assert_eq!(m.rcode(), Rcode::BADVERS, "opcode 2");
+
+    let mut two_questions = versioned.bytes();
+    let q_end = 12 + versioned.qname_wire().len() + 4;
+    let second = two_questions[12..q_end].to_vec();
+    two_questions.splice(q_end..q_end, second);
+    two_questions[5] = 2;
+    let m = parse(&send(&r, &two_questions, RequestContext::udp()));
+    assert_eq!(m.rcode(), Rcode::BADVERS, "QDCOUNT 2");
+    assert_eq!(opt_of(&m).version, 0);
+
+    let mut two_opts = Req::new("a-only.lab.test", Type::A)
+        .edns(1232)
+        .opcode(2)
+        .bytes();
+    two_opts.extend_from_slice(&EMPTY_OPT);
+    two_opts[11] = 2;
+    let m = parse(&send(&r, &two_opts, RequestContext::udp()));
+    assert_eq!(m.header.rcode, Rcode::FORMERR, "two OPTs, opcode 2");
+
+    // A version this server implements still leaves the opcode to NOTIMP.
+    let m = parse(&udp(
+        &r,
+        &Req::new("a-only.lab.test", Type::A).edns(1232).opcode(2),
+    ));
+    assert_eq!(m.rcode(), Rcode::NOTIMP);
+}

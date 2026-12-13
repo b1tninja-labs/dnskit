@@ -305,16 +305,76 @@ fn match_tcp_out_of_order_by_id_and_question() {
 }
 
 #[test]
+fn match_set_tcp_refuses_an_id_in_flight_on_the_connection() {
+    // RFC 7766 6.2.1: a client MUST NOT reuse the ID of an in-flight query on one connection, whatever it asks.
+    let server = peer(1, 53);
+    let qa = query(9, "a.test", Type::A);
+    let qb = query(9, "b.test", Type::AAAA);
+    let mut set = PendingSet::new(8);
+    set.insert(Pending::from_query(server, Transport::Tcp, &qa))
+        .unwrap();
+    assert_eq!(
+        set.insert(Pending::from_query(server, Transport::Tcp, &qb)),
+        Err(SetFull::Duplicate)
+    );
+    // Another connection, or the other transport, is free to use it.
+    set.insert(Pending::from_query(peer(2, 53), Transport::Tcp, &qb))
+        .unwrap();
+    set.insert(Pending::from_query(server, Transport::Udp, &qb))
+        .unwrap();
+    // Once answered, the ID is free again.
+    let out = set.accept(&server, Transport::Tcp, &enc(&response_to(&qa, Vec::new())));
+    assert!(matches!(out, Outcome::Response(_)), "{out:?}");
+    set.insert(Pending::from_query(server, Transport::Tcp, &qb))
+        .unwrap();
+}
+
+#[test]
+fn query_ad_and_do_are_set_only_when_asked() {
+    let plain = query(1, "a.test", Type::A);
+    let m = Message::decode(&plain.encode().unwrap()).unwrap();
+    assert!(!m.header.ad);
+    assert!(m.edns().unwrap().is_none());
+
+    let ad = plain.clone().authentic_data(true);
+    let m = Message::decode(&ad.encode().unwrap()).unwrap();
+    assert!(m.header.ad);
+    assert!(m.edns().unwrap().is_none(), "AD needs no OPT");
+
+    let signed = plain.clone().dnssec_ok(true);
+    assert_eq!(signed.edns_payload(), Some(512));
+    let e = Message::decode(&signed.encode().unwrap())
+        .unwrap()
+        .edns()
+        .unwrap()
+        .expect("OPT");
+    assert!(e.dnssec_ok());
+    assert_eq!(e.udp_payload, 512);
+
+    // The stated size wins, in either order.
+    for q in [
+        plain.clone().dnssec_ok(true).edns(1232).unwrap(),
+        plain.clone().edns(1232).unwrap().dnssec_ok(true),
+    ] {
+        let e = q.to_message().edns().unwrap().expect("OPT");
+        assert!(e.dnssec_ok());
+        assert_eq!(e.udp_payload, 1232);
+    }
+    let cleared = signed.dnssec_ok(false).to_message();
+    assert!(!cleared.edns().unwrap().expect("OPT stays").dnssec_ok());
+}
+
+#[test]
 fn match_set_same_id_is_split_by_question() {
     let server = peer(1, 53);
     let qa = query(9, "a.test", Type::A);
     let qb = query(9, "b.test", Type::A);
     let mut set = PendingSet::new(8);
-    set.insert(Pending::from_query(server, Transport::Tcp, &qa))
+    set.insert(Pending::from_query(server, Transport::Udp, &qa))
         .unwrap();
-    set.insert(Pending::from_query(server, Transport::Tcp, &qb))
+    set.insert(Pending::from_query(server, Transport::Udp, &qb))
         .unwrap();
-    let out = set.accept(&server, Transport::Tcp, &enc(&response_to(&qb, Vec::new())));
+    let out = set.accept(&server, Transport::Udp, &enc(&response_to(&qb, Vec::new())));
     let Outcome::Response(r) = out else {
         panic!("{out:?}")
     };
@@ -324,7 +384,7 @@ fn match_set_same_id_is_split_by_question() {
     let other = query(9, "c.test", Type::A);
     let out = set.accept(
         &server,
-        Transport::Tcp,
+        Transport::Udp,
         &enc(&response_to(&other, Vec::new())),
     );
     assert_eq!(out, Outcome::Ignore(IgnoreReason::WrongQuestion));

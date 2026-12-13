@@ -253,8 +253,8 @@ pub enum ZoneErrorKind {
     },
     /// Two equal records.
     DuplicateRecord,
-    /// A type that cannot be stored: OPT, a meta type or query-only type, or an opaque RDATA for a type the codec
-    /// structures.
+    /// A type that cannot be stored: MD, MF, DNAME, OPT, a meta type or query-only type, or an opaque RDATA for a
+    /// type the codec structures.
     InvalidType,
     /// An `RRset` whose records cannot be sent together in one TCP message: its encoding exceeds
     /// [`MAX_RRSET_WIRE_LEN`]. Such an answer could only be sent truncated, and truncation over TCP has no retry path.
@@ -512,10 +512,12 @@ fn fits_one_message(owner: &Name, set: &RrSet) -> bool {
     msg.encode(&opts).is_ok_and(|e| e.complete)
 }
 
-/// Types a zone cannot hold: reserved 0 and 65535, OPT (41, found only inside a message), and 128 to 255, which
-/// RFC 6895 3.1 sets aside for query and meta types and RFC 3597 2 does not count as unknown types.
+/// Types a zone cannot hold: reserved 0 and 65535; MD (3) and MF (4), which a name server MUST NOT load (RFC 1123
+/// 6.1.3.6); DNAME (39), because this server does not substitute it and data below it must not exist (RFC 6672 2.4,
+/// 3.2); OPT (41, found only inside a message); and 128 to 255, which RFC 6895 3.1 sets aside for query and meta
+/// types and RFC 3597 2 does not count as unknown types.
 pub(crate) const fn refused_type(rtype: Type) -> bool {
-    matches!(rtype.0, 0 | 41 | 128..=255 | 65535)
+    matches!(rtype.0, 0 | 3 | 4 | 39 | 41 | 128..=255 | 65535)
 }
 
 /// Whether a record may be stored in a zone.

@@ -7,7 +7,10 @@ use crate::wire::{
 pub const MIN_EDNS_PAYLOAD: u16 = 512;
 
 /// A standard query: OPCODE 0, one question, RD as asked, a caller-supplied ID, and optionally an OPT record with the
-/// stated UDP payload size and DO clear (RFC 1035 4.1.1, 4.1.2; RFC 6891 6.1).
+/// stated UDP payload size (RFC 1035 4.1.1, 4.1.2; RFC 6891 6.1). AD and DO are clear unless asked for.
+///
+/// Nothing here validates DNSSEC. The AD bit of a response is only the answering server's claim: rely on it only when
+/// that server is a trusted security-aware recursive resolver reached over a secure channel (RFC 4035 4.9.3).
 ///
 /// The library draws no random numbers: the ID is an argument. Choosing it unpredictably is the caller's duty
 /// (RFC 5452 9.2).
@@ -17,6 +20,8 @@ pub struct Query {
     question: Question,
     rd: bool,
     edns_payload: Option<u16>,
+    authentic_data: bool,
+    dnssec_ok: bool,
 }
 
 impl Query {
@@ -37,6 +42,8 @@ impl Query {
             },
             rd: true,
             edns_payload: None,
+            authentic_data: false,
+            dnssec_ok: false,
         })
     }
 
@@ -54,7 +61,27 @@ impl Query {
         self
     }
 
-    /// Add an OPT record stating `payload` as the largest UDP message the caller will accept. DO stays clear.
+    /// Set or clear AD, which in a query says that the caller understands the AD bit of the reply and wants it
+    /// (RFC 6840 5.7).
+    #[must_use]
+    pub fn authentic_data(mut self, ad: bool) -> Self {
+        self.authentic_data = ad;
+        self
+    }
+
+    /// Set or clear DO, which asks for DNSSEC records (RFC 3225 3). DO travels in the OPT record, so setting it adds
+    /// one stating [`MIN_EDNS_PAYLOAD`] unless [`Query::edns`] states another size, before or after this call.
+    /// Clearing it keeps the OPT.
+    #[must_use]
+    pub fn dnssec_ok(mut self, dnssec_ok: bool) -> Self {
+        self.dnssec_ok = dnssec_ok;
+        if dnssec_ok {
+            self.edns_payload.get_or_insert(MIN_EDNS_PAYLOAD);
+        }
+        self
+    }
+
+    /// Add an OPT record stating `payload` as the largest UDP message the caller will accept.
     ///
     /// # Errors
     /// [`Error::EdnsPayloadTooSmall`] under 512.
@@ -94,7 +121,7 @@ impl Query {
                     udp_payload,
                     extended_rcode: 0,
                     version: 0,
-                    flags: 0,
+                    flags: if self.dnssec_ok { 0x8000 } else { 0 },
                     options: Vec::new(),
                 }
                 .to_record()
@@ -107,6 +134,7 @@ impl Query {
                 qr: false,
                 opcode: Opcode::QUERY,
                 rd: self.rd,
+                ad: self.authentic_data,
                 rcode: Rcode::NOERROR,
                 ..Header::default()
             },

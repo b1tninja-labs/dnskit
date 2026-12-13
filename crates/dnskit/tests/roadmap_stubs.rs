@@ -95,3 +95,31 @@ fn int_uefi_capture() {}
 #[test]
 #[ignore = "int.limits: not built"]
 fn int_limits() {}
+
+#[test]
+#[ignore = "resp.special-use: not built"]
+fn resp_special_use() {}
+
+#[test]
+#[ignore = "dns.rdata.decompress: not built"]
+fn dns_rdata_decompress() {}
+
+#[test]
+#[ignore = "zone.ns-mx: not built"]
+fn zone_ns_mx() {}
+
+#[test]
+#[ignore = "dns.rdata.mail: not built"]
+fn dns_rdata_mail() {}
+
+#[test]
+#[ignore = "client.negative: not built"]
+fn client_negative() {}
+
+#[test]
+#[ignore = "client.special-use: not built"]
+fn client_special_use() {}
+
+#[test]
+#[ignore = "client.name-text: not built"]
+fn client_name_text() {}

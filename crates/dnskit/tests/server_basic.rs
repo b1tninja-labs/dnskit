@@ -1208,3 +1208,31 @@ fn resp_any_long_cname_obeys_the_amplification_cap() {
     assert_eq!(m.answers.len(), 1);
     assert_eq!(m.answers[0].rdata, Rdata::Cname(target));
 }
+
+#[test]
+fn resp_onion_is_nxdomain_whatever_is_loaded() {
+    // RFC 7686 2: authoritative servers MUST answer NXDOMAIN for .onion, even with a zone loaded for it.
+    let origin = n("hidden.onion");
+    let zone = Zone::builder(origin.clone())
+        .allow_non_test_origin("RFC 7686 test")
+        .add(origin.clone(), 60, soa(60))
+        .add(n("www.hidden.onion"), 60, Rdata::A(Ipv4Addr::LOCALHOST))
+        .build()
+        .unwrap();
+    let mut set = ZoneSet::new();
+    set.insert(zone).unwrap();
+    let r = Responder::new(set, Config::default());
+    for name in ["onion", "www.hidden.onion", "other.OnIoN"] {
+        for qtype in [Type::A, Type::ANY] {
+            let m = parse(&udp(&r, &Req::new(name, qtype)));
+            assert_eq!(m.header.rcode, Rcode::NXDOMAIN, "{name} {qtype:?}");
+            assert!(!m.header.aa);
+            assert!(m.answers.is_empty() && m.authority.is_empty());
+        }
+    }
+    // Only the last label counts.
+    for name in ["onion.example", "bunion", "a.onion.test"] {
+        let m = parse(&udp(&r, &Req::new(name, Type::A)));
+        assert_eq!(m.header.rcode, Rcode::REFUSED, "{name}");
+    }
+}
