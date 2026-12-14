@@ -29,7 +29,7 @@
 //!   which zones exist.
 //! - A name in `.onion` or `.invalid` is NXDOMAIN, and a name in `.localhost` is the loopback address for A and AAAA
 //!   and no data for any other type, loaded zones notwithstanding (RFC 7686 2; RFC 6761 6.3, 6.4). AA is clear, there is
-//!   no SOA and the TTL is 0. A CNAME, NS or MX target under one of the three is not looked up.
+//!   no SOA and the TTL is 0. A CNAME, NS, MX or SRV target under one of the three is not looked up.
 //! - The OPT record is judged first: a malformed or second OPT is FORMERR and a higher EDNS version is BADVERS,
 //!   whatever the opcode and question count (RFC 6891 6.1.1, 6.1.3).
 //! - OPCODE other than 0 is otherwise NOTIMP with the question echoed when it is one parseable question, whatever
@@ -413,19 +413,22 @@ impl Responder {
         body
     }
 
-    /// RFC 1034 4.3.2 step 6: A and AAAA of the targets of NS and MX answers, when they are loaded.
+    /// RFC 1034 4.3.2 step 6: A and AAAA of the targets of NS and MX answers, when they are loaded, and of SRV answers
+    /// (RFC 2782, "Target").
     fn additional_for(&self, rrset: &RrSet, body: &mut Body) {
-        if !matches!(rrset.rtype(), Type::NS | Type::MX) {
+        if !matches!(rrset.rtype(), Type::NS | Type::MX | Type::SRV) {
             return;
         }
         let mut done: BTreeSet<&Name> = BTreeSet::new();
         for rd in rrset.rdata() {
-            let (Rdata::Ns(target)
-            | Rdata::Mx {
-                exchange: target, ..
-            }) = rd
-            else {
-                continue;
+            let target = match rd {
+                Rdata::Ns(target)
+                | Rdata::Mx {
+                    exchange: target, ..
+                } => target,
+                // The target "." says there is no such service (RFC 2782): there is no host to give addresses for.
+                Rdata::Srv { target, .. } if !target.is_root() => target,
+                _ => continue,
             };
             if !done.insert(target) || answered_by_rule(target) {
                 continue;

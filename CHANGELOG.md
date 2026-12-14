@@ -18,6 +18,9 @@ All notable changes to this project are recorded here. The format follows
 - `client::SpecialUse`, `client::Negative` with `Response::negative`, and `wire::Name::from_presentation`, which reads
   the `\.` and `\DDD` escapes. Link-local reverse names count as `.local`.
 - Example `resolve`: the stub resolver on real sockets.
+- The responder adds the loaded A and AAAA records of SRV targets to the additional section (RFC 2782), as it does for
+  NS and MX targets. SRV replies are larger for it, so over UDP one can now exceed the amplification cap and come back
+  with TC set where it used to be sent whole.
 - A zone load warns when the origin has no NS records (`ZoneWarningKind::MissingApexNs`), and when an NS, MX or SRV target
   inside the zone is an alias (`TargetIsAlias`) or has no A or AAAA record (`TargetHasNoAddress`) (RFC 2181 sections
   6.1 and 10.3). Such zones still load, but `Zone::warnings` now returns more. `ZoneWarningKind` is exhaustive, so a
@@ -45,7 +48,7 @@ All notable changes to this project are recorded here. The format follows
 - The responder answers `.localhost` and `.invalid` names itself (RFC 6761 sections 6.3 and 6.4): the loopback address
   for A and AAAA queries of a `.localhost` name and no data for other types, and NXDOMAIN for `.invalid`. They used to
   be REFUSED, or served from a loaded zone. A zone loaded under either name still loads but its records are no longer
-  served, and a CNAME, NS or MX target under either name is no longer followed or added.
+  served, and a CNAME, NS, MX or SRV target under either name is no longer followed or added.
 - The responder judges the OPT record before the opcode and question count: an unsupported EDNS version is now
   BADVERS and a second or malformed OPT is FORMERR on a message that used to get NOTIMP or a QDCOUNT FORMERR
   (RFC 6891 sections 6.1.1 and 6.1.3).

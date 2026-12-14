@@ -7,7 +7,7 @@ use common::{
     AD, CD, Opt, Req, Z, hex, lab_zone, n, parse, responder, responder_with, send, soa, tcp, udp,
 };
 use dnskit::server::{AnyPolicy, Config, DropReason, Reply, RequestContext, Responder, Transport};
-use dnskit::wire::{Class, Message, Opcode, Rcode, Rdata, Type};
+use dnskit::wire::{Class, Message, Name, Opcode, Rcode, Rdata, Type};
 use dnskit::zone::{Zone, ZoneSet};
 use std::net::Ipv4Addr;
 
@@ -666,6 +666,108 @@ fn resp_additional() {
     assert!(!m.header.tc, "additional data never sets TC");
     assert_eq!((m.answers.len(), m.additional.len()), (1, 0));
     // Over TCP all forty fit.
+    assert_eq!(parse(&tcp(&r, &q)).additional.len(), 40);
+}
+
+#[test]
+fn resp_additional_srv() {
+    // RFC 2782, "Target": the address records of the targets are returned in the additional section.
+    let srv = |target: &str| Rdata::Srv {
+        priority: 0,
+        weight: 0,
+        port: 5060,
+        target: n(target),
+    };
+    let zone = |origin: &str| Zone::builder(n(origin)).add(n(origin), 60, soa(60));
+    let v6 = || Rdata::Aaaa("2001:db8::2".parse().unwrap());
+    let lab = zone("lab.test")
+        // Two records with one target: its addresses are added once.
+        .add(n("_sip.lab.test"), 60, srv("h.lab.test"))
+        .add(
+            n("_sip.lab.test"),
+            60,
+            Rdata::Srv {
+                priority: 1,
+                weight: 0,
+                port: 5061,
+                target: n("H.lab.test"),
+            },
+        )
+        .add(n("_sip.lab.test"), 60, srv("j.lab.test"))
+        .add(n("h.lab.test"), 60, a(1))
+        .add(n("h.lab.test"), 60, v6())
+        .add(n("j.lab.test"), 60, a(2))
+        .add(n("to-sip.lab.test"), 60, Rdata::Cname(n("_sip.lab.test")))
+        // Targets that draw nothing: an alias, names answered by rule, and a name in no loaded zone.
+        .add(n("_none.lab.test"), 60, srv("alias.lab.test"))
+        .add(n("_none.lab.test"), 60, srv("h.localhost"))
+        .add(n("_none.lab.test"), 60, srv("h.invalid"))
+        .add(n("_none.lab.test"), 60, srv("h.onion"))
+        .add(n("_none.lab.test"), 60, srv("h.example.org"))
+        .add(n("alias.lab.test"), 60, Rdata::Cname(n("h.lab.test")));
+    let mut set = ZoneSet::new();
+    set.insert(lab.build().unwrap()).unwrap();
+    // Zones loaded under the rule names, so that only the rule keeps their addresses out.
+    for origin in ["localhost", "invalid", "onion"] {
+        let z = zone(origin).add(n(&format!("h.{origin}")), 60, a(9));
+        set.insert(z.build().unwrap()).unwrap();
+    }
+    let r = Responder::new(set, Config::default());
+    for (name, answers) in [("_sip.lab.test", 3), ("to-sip.lab.test", 4)] {
+        // Over TCP, so that the amplification cap on UDP plays no part.
+        let m = parse(&tcp(&r, &Req::new(name, Type::SRV)));
+        assert_eq!(m.answers.len(), answers, "{name}");
+        assert_eq!(
+            m.additional
+                .iter()
+                .map(|rr| (rr.name.clone(), rr.rdata.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (n("h.lab.test"), a(1)),
+                (n("h.lab.test"), v6()),
+                (n("j.lab.test"), a(2))
+            ],
+            "{name}"
+        );
+    }
+    let m = parse(&tcp(&r, &Req::new("_none.lab.test", Type::SRV)));
+    assert_eq!(m.answers.len(), 5);
+    assert!(m.additional.is_empty(), "{:?}", m.additional);
+}
+
+#[test]
+fn resp_additional_srv_root_target_and_size() {
+    let srv = |target: Name| Rdata::Srv {
+        priority: 0,
+        weight: 0,
+        port: 0,
+        target,
+    };
+    // The target "." says the service is not available (RFC 2782), so a root zone's own addresses are not added.
+    let root = Zone::builder(Name::root())
+        .add(Name::root(), 60, soa(60))
+        .add(Name::root(), 60, a(1))
+        .add(n("_no.test"), 60, srv(Name::root()));
+    let mut set = ZoneSet::new();
+    set.insert(root.build().unwrap()).unwrap();
+    let r = Responder::new(set, Config::default());
+    let m = parse(&udp(&r, &Req::new("_no.test", Type::SRV)));
+    assert_eq!(m.answers.len(), 1);
+    assert!(m.additional.is_empty(), "{:?}", m.additional);
+    // An additional RRset that does not fit is dropped whole and TC stays clear (RFC 2181 9).
+    let mut b = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 60, soa(60))
+        .add(n("_s.lab.test"), 60, srv(n("h.lab.test")));
+    for i in 0..40 {
+        b = b.add(n("h.lab.test"), 60, a(i));
+    }
+    let mut set = ZoneSet::new();
+    set.insert(b.build().unwrap()).unwrap();
+    let r = Responder::new(set, Config::default());
+    let q = Req::new("_s.lab.test", Type::SRV);
+    let m = parse(&udp(&r, &q));
+    assert!(!m.header.tc, "additional data never sets TC");
+    assert_eq!((m.answers.len(), m.additional.len()), (1, 0));
     assert_eq!(parse(&tcp(&r, &q)).additional.len(), 40);
 }
 
