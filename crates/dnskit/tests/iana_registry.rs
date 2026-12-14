@@ -397,8 +397,16 @@ const EXTENDED: u8 = 0b01;
 const UNALLOCATED: u8 = 0b10;
 const COMPRESSED: u8 = 0b11;
 /// Types the code writes as bare numbers and has no public constant for.
-const BARE_TYPES: [(u32, &str); 5] = [
+const BARE_TYPES: [(u32, &str); 13] = [
     (0, "Reserved"),
+    (17, "RP"),
+    (18, "AFSDB"),
+    (21, "RT"),
+    (24, "SIG"),
+    (26, "PX"),
+    (30, "NXT"),
+    (33, "SRV"),
+    (35, "NAPTR"),
     (39, "DNAME"),
     (128, "NXNAME"),
     (249, "TKEY"),

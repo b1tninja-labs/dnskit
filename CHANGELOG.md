@@ -17,6 +17,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- The names inside RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV RDATA are decompressed on receipt (RFC 3597 section 4),
+  so their `Rdata::Unknown` octets may differ from the wire and decoding then encoding is no longer byte-exact for them.
+  A message holding malformed RDATA of these types no longer decodes. Opaque RDATA holding a compression pointer, or not
+  matching its type's layout, is refused by `Message::encode` and by `ZoneBuilder` (`InvalidType`).
 - `client::PendingSet::insert` returns `SetFull::Duplicate` for an ID already in flight on the same TCP connection,
   whatever its question (RFC 7766 section 6.2.1). A caller that pipelines must choose another ID.
 - Zones no longer load MD (3) or MF (4) records, which RFC 1123 section 6.1.3.6 forbids, or DNAME (39), which the
@@ -24,6 +28,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A compression pointer in the RDATA of one of those eight types is no longer copied into another message, where it
+  pointed at unrelated data.
 - The responder answers NXDOMAIN for `.onion` names, not REFUSED or zone data (RFC 7686 section 2).
 - The responder judges the OPT record before the opcode and question count: an unsupported EDNS version is now
   BADVERS and a second or malformed OPT is FORMERR on a message that used to get NOTIMP or a QDCOUNT FORMERR

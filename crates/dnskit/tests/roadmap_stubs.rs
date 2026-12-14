@@ -100,9 +100,7 @@ fn int_limits() {}
 #[ignore = "resp.special-use: not built"]
 fn resp_special_use() {}
 
-#[test]
-#[ignore = "dns.rdata.decompress: not built"]
-fn dns_rdata_decompress() {}
+// dns.rdata.decompress: built, see crates/dnskit/tests/rdata_decompress.rs
 
 #[test]
 #[ignore = "zone.ns-mx: not built"]

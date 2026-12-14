@@ -23,7 +23,8 @@ use std::fmt;
 pub mod text;
 
 use crate::wire::{
-    Class, EncodeOptions, MAX_NAME_LEN, Message, Name, Rdata, Record, Soa, Ttl, Type,
+    Class, EncodeOptions, MAX_NAME_LEN, Message, Name, Rdata, Record, Soa, Ttl, Type, check_opaque,
+    is_structured,
 };
 
 /// Writes the ASCII case-folded wire form of `name` into `buf` and returns it. Folding the length octets is harmless:
@@ -526,26 +527,10 @@ fn storable(rdata: &Rdata) -> bool {
         return false;
     }
     match rdata {
-        // An opaque payload for a type the codec structures would bypass the checks on that type.
-        Rdata::Unknown { rtype, .. } => {
-            let structured = matches!(
-                *rtype,
-                Type::A
-                    | Type::AAAA
-                    | Type::NS
-                    | Type::CNAME
-                    | Type::PTR
-                    | Type::MX
-                    | Type::SOA
-                    | Type::TXT
-                    | Type::MD
-                    | Type::MF
-                    | Type::MB
-                    | Type::MG
-                    | Type::MR
-                    | Type::MINFO
-            );
-            !structured
+        // An opaque payload for a type the codec structures would bypass the checks on that type, and one holding a
+        // compression pointer or a bad layout could never be sent.
+        Rdata::Unknown { rtype, data } => {
+            !is_structured(*rtype) && check_opaque(*rtype, data).is_ok()
         }
         _ => true,
     }

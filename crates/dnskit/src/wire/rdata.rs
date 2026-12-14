@@ -79,7 +79,9 @@ pub struct EdnsOption {
     pub data: Vec<u8>,
 }
 
-/// Typed RDATA. Types the codec has no structure for are [`Rdata::Unknown`] and are carried bit-exact (RFC 3597).
+/// Typed RDATA. Types the codec has no structure for are [`Rdata::Unknown`] and are carried bit-exact (RFC 3597),
+/// except that for RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV the names inside are decompressed on receipt
+/// (RFC 3597 4), so their octets may differ from the ones received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rdata {
     /// A, four octets.
@@ -129,8 +131,87 @@ fn names_arity(t: Type) -> Option<usize> {
     }
 }
 
+/// One field of the RDATA of a type that stays opaque although it holds names.
+#[derive(Clone, Copy)]
+enum Field {
+    /// A fixed number of octets.
+    Octets(usize),
+    /// A domain name, which may arrive compressed.
+    Name,
+    /// A character-string: a length octet and that many octets (RFC 1035 3.3).
+    CharString,
+    /// Whatever is left.
+    Rest,
+}
+
+/// The RDATA layout of each type RFC 3597 4 says a receiver SHOULD decompress and that has no structured variant:
+/// RP and AFSDB (RFC 1183), RT (RFC 1183), SIG (RFC 2535 4.1), PX (RFC 2163 4), NXT (RFC 2535 5.2), SRV (RFC 2782)
+/// and NAPTR (RFC 3403 4.1).
+fn layout(t: Type) -> Option<&'static [Field]> {
+    use Field::{CharString, Name, Octets, Rest};
+    Some(match t.0 {
+        17 => &[Name, Name],
+        18 | 21 => &[Octets(2), Name],
+        24 => &[Octets(18), Name, Rest],
+        26 => &[Octets(2), Name, Name],
+        30 => &[Name, Rest],
+        33 => &[Octets(6), Name],
+        35 => &[Octets(4), CharString, CharString, CharString, Name],
+        _ => return None,
+    })
+}
+
+/// The RDATA window `msg[start..end]` of a type with a [`layout`], with every name written out in full. `Ok(None)` for
+/// any other type. No sender may compress these names (RFC 3597 4), so the result is what gets sent on.
+fn expand(msg: &[u8], start: usize, end: usize, rtype: Type) -> Result<Option<Vec<u8>>, Error> {
+    let Some(fields) = layout(rtype) else {
+        return Ok(None);
+    };
+    let mismatch = Error::RdataLengthMismatch { rtype: rtype.0 };
+    let mut pos = start;
+    let mut out = Vec::new();
+    for &field in fields {
+        let octets = match field {
+            Field::Octets(n) => n,
+            Field::CharString => {
+                let l = usize::from(*msg.get(pos).filter(|_| pos < end).ok_or(mismatch.clone())?);
+                l + 1
+            }
+            Field::Rest => end - pos,
+            Field::Name => {
+                let (name, next) = Name::decode(msg, pos, end)?;
+                pos = next;
+                out.extend_from_slice(name.as_wire());
+                continue;
+            }
+        };
+        out.extend_from_slice(take(msg, &mut pos, end, octets).map_err(|_| mismatch.clone())?);
+    }
+    if pos != end {
+        return Err(mismatch);
+    }
+    Ok(Some(out))
+}
+
+/// Whether `data` may be sent or stored as the opaque RDATA of `rtype`: it must be what a decoder hands back, so valid
+/// for the type where the codec knows its shape, and free of compression pointers, which mean nothing outside the
+/// message they came in (RFC 3597 4).
+pub(crate) fn check_opaque(rtype: Type, data: &[u8]) -> Result<(), Error> {
+    let canonical = if is_structured(rtype) {
+        let mut plain = Vec::new();
+        Rdata::decode(data, 0, data.len(), rtype)?.write(&mut plain, None)?;
+        Some(plain)
+    } else {
+        expand(data, 0, data.len(), rtype)?
+    };
+    if canonical.is_some_and(|c| c != data) {
+        return Err(Error::RdataLengthMismatch { rtype: rtype.0 });
+    }
+    Ok(())
+}
+
 /// Types [`Rdata::decode`] turns into a structured variant rather than [`Rdata::Unknown`].
-fn is_structured(t: Type) -> bool {
+pub(crate) fn is_structured(t: Type) -> bool {
     matches!(
         t,
         Type::A
@@ -272,7 +353,11 @@ impl Rdata {
                 Self::Names { rtype: t, names }
             }
             _ => {
-                let data = take(msg, &mut pos, end, len)?.to_vec();
+                let data = match expand(msg, start, end, rtype)? {
+                    Some(data) => data,
+                    None => msg.get(start..end).ok_or(Error::Truncated)?.to_vec(),
+                };
+                pos = end;
                 Self::Unknown { rtype, data }
             }
         };
@@ -333,10 +418,7 @@ impl Rdata {
                 }
             }
             Self::Unknown { rtype, data } => {
-                if is_structured(*rtype) {
-                    // Opaque data under a type the decoder structures must be what the decoder accepts.
-                    Self::decode(data, 0, data.len(), *rtype)?;
-                }
+                check_opaque(*rtype, data)?;
                 out.extend_from_slice(data);
             }
         }
