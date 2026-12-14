@@ -1,7 +1,7 @@
 //! Shared fixtures for `zone_wildcard.rs` and `server_wildcard.rs`: the RFC 4592 2.2.1 example zone.
 #![allow(dead_code)]
 
-use dnskit::wire::{Name, Rdata, Soa, Type};
+use dnskit::wire::{Name, Rdata, Soa};
 use dnskit::zone::{Zone, ZoneBuilder, ZoneSet};
 use std::net::Ipv4Addr;
 
@@ -37,9 +37,11 @@ fn mx(host: &str) -> Rdata {
 }
 
 fn srv() -> Rdata {
-    Rdata::Unknown {
-        rtype: Type(33),
-        data: vec![0, 0, 0, 1, 0, 9, 0],
+    Rdata::Srv {
+        priority: 0,
+        weight: 1,
+        port: 9,
+        target: Name::root(),
     }
 }
 

@@ -80,8 +80,8 @@ pub struct EdnsOption {
 }
 
 /// Typed RDATA. Types the codec has no structure for are [`Rdata::Unknown`] and are carried bit-exact (RFC 3597),
-/// except that for RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV the names inside are decompressed on receipt
-/// (RFC 3597 4), so their octets may differ from the ones received.
+/// except that for RP, AFSDB, RT, SIG, PX, NXT and NAPTR the names inside are decompressed on receipt (RFC 3597 4),
+/// so their octets may differ from the ones received.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Rdata {
     /// A, four octets.
@@ -105,6 +105,28 @@ pub enum Rdata {
     Soa(Soa),
     /// TXT: one or more character-strings.
     Txt(Vec<Vec<u8>>),
+    /// SRV (RFC 2782). The target is decompressed on receipt and never compressed on output (RFC 3597 4).
+    Srv {
+        /// Priority.
+        priority: u16,
+        /// Weight.
+        weight: u16,
+        /// Port.
+        port: u16,
+        /// Target; the root name means the service is not available.
+        target: Name,
+    },
+    /// TLSA (RFC 6698 2.1).
+    Tlsa {
+        /// Certificate usage.
+        usage: u8,
+        /// Selector.
+        selector: u8,
+        /// Matching type.
+        matching: u8,
+        /// Certificate association data. It may be empty on the wire; zone text requires some.
+        data: Vec<u8>,
+    },
     /// The other RFC 1035 types made only of names: MD, MF, MB, MG, MR (one name) and MINFO (two). Compressed like NS.
     Names {
         /// The record type.
@@ -145,8 +167,8 @@ enum Field {
 }
 
 /// The RDATA layout of each type RFC 3597 4 says a receiver SHOULD decompress and that has no structured variant:
-/// RP and AFSDB (RFC 1183), RT (RFC 1183), SIG (RFC 2535 4.1), PX (RFC 2163 4), NXT (RFC 2535 5.2), SRV (RFC 2782)
-/// and NAPTR (RFC 3403 4.1).
+/// RP and AFSDB (RFC 1183), RT (RFC 1183), SIG (RFC 2535 4.1), PX (RFC 2163 4), NXT (RFC 2535 5.2) and NAPTR
+/// (RFC 3403 4.1). SRV is on that list too, and is structured.
 fn layout(t: Type) -> Option<&'static [Field]> {
     use Field::{CharString, Name, Octets, Rest};
     Some(match t.0 {
@@ -155,7 +177,6 @@ fn layout(t: Type) -> Option<&'static [Field]> {
         24 => &[Octets(18), Name, Rest],
         26 => &[Octets(2), Name, Name],
         30 => &[Name, Rest],
-        33 => &[Octets(6), Name],
         35 => &[Octets(4), CharString, CharString, CharString, Name],
         _ => return None,
     })
@@ -222,6 +243,8 @@ pub(crate) fn is_structured(t: Type) -> bool {
             | Type::MX
             | Type::SOA
             | Type::TXT
+            | Type::SRV
+            | Type::TLSA
             | Type::OPT
     ) || names_arity(t).is_some()
 }
@@ -246,6 +269,34 @@ pub(super) fn read_u32(msg: &[u8], pos: &mut usize, end: usize) -> Result<u32, E
     Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
+/// The SRV (RFC 2782) or TLSA (RFC 6698 2.1) RDATA from `*pos` to `end`, as `rtype` says.
+fn decode_mail(msg: &[u8], pos: &mut usize, end: usize, rtype: Type) -> Result<Rdata, Error> {
+    let mismatch = Error::RdataLengthMismatch { rtype: rtype.0 };
+    if rtype == Type::TLSA {
+        let b = take(msg, pos, end, 3).map_err(|_| mismatch)?;
+        let (usage, selector, matching) = (b[0], b[1], b[2]);
+        let rest = end - *pos;
+        return Ok(Rdata::Tlsa {
+            usage,
+            selector,
+            matching,
+            data: take(msg, pos, end, rest)?.to_vec(),
+        });
+    }
+    let mut v = [0u16; 3];
+    for slot in &mut v {
+        *slot = read_u16(msg, pos, end).map_err(|_| mismatch.clone())?;
+    }
+    let (target, next) = Name::decode(msg, *pos, end)?;
+    *pos = next;
+    Ok(Rdata::Srv {
+        priority: v[0],
+        weight: v[1],
+        port: v[2],
+        target,
+    })
+}
+
 impl Rdata {
     /// The record type this RDATA belongs to.
     #[must_use]
@@ -259,6 +310,8 @@ impl Rdata {
             Self::Mx { .. } => Type::MX,
             Self::Soa(_) => Type::SOA,
             Self::Txt(_) => Type::TXT,
+            Self::Srv { .. } => Type::SRV,
+            Self::Tlsa { .. } => Type::TLSA,
             Self::Opt(_) => Type::OPT,
             Self::Names { rtype, .. } | Self::Unknown { rtype, .. } => *rtype,
         }
@@ -329,6 +382,7 @@ impl Rdata {
                 }
                 Self::Txt(strings)
             }
+            Type::SRV | Type::TLSA => decode_mail(msg, &mut pos, end, rtype)?,
             Type::OPT => {
                 let mut options = Vec::new();
                 while pos < end {
@@ -400,6 +454,26 @@ impl Rdata {
                     out.push(u8::try_from(s.len()).map_err(|_| Error::CharStringTooLong)?);
                     out.extend_from_slice(s);
                 }
+            }
+            Self::Srv {
+                priority,
+                weight,
+                port,
+                target,
+            } => {
+                for v in [priority, weight, port] {
+                    out.extend_from_slice(&v.to_be_bytes());
+                }
+                target.write(out, None);
+            }
+            Self::Tlsa {
+                usage,
+                selector,
+                matching,
+                data,
+            } => {
+                out.extend_from_slice(&[*usage, *selector, *matching]);
+                out.extend_from_slice(data);
             }
             Self::Names { rtype, names } => {
                 if names_arity(*rtype) != Some(names.len()) {

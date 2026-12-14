@@ -17,8 +17,10 @@
 //! * Names: labels separated by dots, `\DDD` (decimal octet) and `\X` escapes (RFC 1035 5.1). A name that ends in an
 //!   unescaped dot is absolute.
 //! * Parentheses group lines into one entry (RFC 1035 5.1), so a multi-line SOA is one record.
-//! * RDATA for `SOA`, `NS`, `A`, `AAAA`, `CNAME`, `PTR`, `MX` and `TXT`. TXT strings are bare words or `"quoted"`
-//!   strings with `\"`, `\\`, `\DDD` and `\X` escapes; a quoted string must close on its own line.
+//! * RDATA for `SOA`, `NS`, `A`, `AAAA`, `CNAME`, `PTR`, `MX`, `TXT`, `SRV` (RFC 2782) and `TLSA`. TXT strings are bare
+//!   words or `"quoted"` strings with `\"`, `\\`, `\DDD` and `\X` escapes; a quoted string must close on its own line.
+//!   TLSA is three decimal fields, then at least one octet of hex in any number of words, which may split an octet
+//!   (RFC 6698 2.2).
 //! * The generic syntax of RFC 3597 5: a type written `TYPEnnn` and RDATA written `\# <length> <hex words>`. A type
 //!   this parser has no text for becomes [`Rdata::Unknown`], carried bit-exact; a known type written that way
 //!   (`TYPE1 \# 4 c0000201`) becomes its typed RDATA. `TYPE1` and `CLASS1` also stand for `A` and `IN`. Wire-format
@@ -638,6 +640,18 @@ impl Loader {
                 }
                 Rdata::Txt(strings)
             }
+            b"SRV" => Rdata::Srv {
+                priority: number(it.next(), "SRV priority")?,
+                weight: number(it.next(), "SRV weight")?,
+                port: number(it.next(), "SRV port")?,
+                target: single_name(&mut it)?,
+            },
+            b"TLSA" => Rdata::Tlsa {
+                usage: number(it.next(), "TLSA certificate usage")?,
+                selector: number(it.next(), "TLSA selector")?,
+                matching: number(it.next(), "TLSA matching type")?,
+                data: association_data(it.by_ref())?,
+            },
             _ => return Err(TextErrorKind::UnsupportedType(shown(rtype))),
         };
         if it.next().is_some() {
@@ -712,6 +726,8 @@ fn type_number(upper: &[u8]) -> Result<Option<u16>, TextErrorKind> {
         b"MX" => Some(15),
         b"TXT" => Some(16),
         b"AAAA" => Some(28),
+        b"SRV" => Some(33),
+        b"TLSA" => Some(52),
         _ => None,
     })
 }
@@ -727,6 +743,8 @@ const fn mnemonic(code: u16) -> Option<&'static [u8]> {
         15 => b"MX",
         16 => b"TXT",
         28 => b"AAAA",
+        33 => b"SRV",
+        52 => b"TLSA",
         _ => return None,
     })
 }
@@ -766,6 +784,29 @@ fn hex_digit(b: Option<u8>) -> Result<u8, TextErrorKind> {
         Some(c @ b'A'..=b'F') => Ok(c - b'A' + 10),
         _ => Err(TextErrorKind::BadHex),
     }
+}
+
+/// TLSA certificate association data: hex in one or more words. Whitespace may split an octet (RFC 6698 2.2), so the
+/// words are joined before they are paired.
+fn association_data<'a>(words: impl Iterator<Item = &'a Token>) -> Result<Vec<u8>, TextErrorKind> {
+    let mut digits = Vec::new();
+    for w in words {
+        if w.quoted {
+            return Err(TextErrorKind::BadHex);
+        }
+        digits.extend_from_slice(&w.raw);
+    }
+    if digits.is_empty() {
+        return Err(TextErrorKind::MissingRdata("certificate association data"));
+    }
+    digits
+        .chunks(2)
+        .map(|pair| {
+            let hi = hex_digit(pair.first().copied())?;
+            let lo = hex_digit(pair.get(1).copied())?;
+            Ok(hi << 4 | lo)
+        })
+        .collect()
 }
 
 /// An uncompressed wire-format name at `*pos`. There is no message for a compression pointer to point into.
@@ -872,25 +913,58 @@ fn typed_rdata(code: u16, data: Vec<u8>) -> Result<Rdata, TextErrorKind> {
                 minimum: v[4],
             })
         }
-        16 => {
-            let bad = TextErrorKind::BadRdata("TXT");
-            let mut strings = Vec::new();
-            while pos < data.len() {
-                let l = usize::from(data[pos]);
-                pos += 1;
-                strings.push(data.get(pos..pos + l).ok_or_else(|| bad.clone())?.to_vec());
-                pos += l;
-            }
-            if strings.is_empty() {
-                return Err(bad);
-            }
-            Rdata::Txt(strings)
-        }
+        16 => txt_rdata(&data)?,
+        33 | 52 => mail_rdata(code, &data)?,
         _ => Rdata::Unknown {
             rtype: Type(code),
             data,
         },
     })
+}
+
+/// The TXT RDATA of a generic-form record: one or more character-strings.
+fn txt_rdata(data: &[u8]) -> Result<Rdata, TextErrorKind> {
+    let bad = TextErrorKind::BadRdata("TXT");
+    let mut pos = 0usize;
+    let mut strings = Vec::new();
+    while pos < data.len() {
+        let l = usize::from(data[pos]);
+        pos += 1;
+        strings.push(data.get(pos..pos + l).ok_or_else(|| bad.clone())?.to_vec());
+        pos += l;
+    }
+    if strings.is_empty() {
+        return Err(bad);
+    }
+    Ok(Rdata::Txt(strings))
+}
+
+/// The SRV (33) or TLSA (52) RDATA of a generic-form record. A TLSA with no association data is refused here as it is
+/// in its own text form.
+fn mail_rdata(code: u16, data: &[u8]) -> Result<Rdata, TextErrorKind> {
+    match (code, data) {
+        (52, [usage, selector, matching, rest @ ..]) if !rest.is_empty() => Ok(Rdata::Tlsa {
+            usage: *usage,
+            selector: *selector,
+            matching: *matching,
+            data: rest.to_vec(),
+        }),
+        (33, [p0, p1, w0, w1, port0, port1, ..]) => {
+            let mut pos = 6;
+            let target = wire_name(data, &mut pos)?;
+            if pos != data.len() {
+                return Err(TextErrorKind::BadRdata("SRV"));
+            }
+            Ok(Rdata::Srv {
+                priority: u16::from_be_bytes([*p0, *p1]),
+                weight: u16::from_be_bytes([*w0, *w1]),
+                port: u16::from_be_bytes([*port0, *port1]),
+                target,
+            })
+        }
+        (33, _) => Err(TextErrorKind::BadRdata("SRV")),
+        _ => Err(TextErrorKind::BadRdata("TLSA")),
+    }
 }
 
 /// One TXT character-string: the token with its escapes resolved.

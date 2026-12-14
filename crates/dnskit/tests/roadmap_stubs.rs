@@ -106,6 +106,4 @@ fn resp_special_use() {}
 #[ignore = "zone.ns-mx: not built"]
 fn zone_ns_mx() {}
 
-#[test]
-#[ignore = "dns.rdata.mail: not built"]
-fn dns_rdata_mail() {}
+// dns.rdata.mail: built, see crates/dnskit/tests/rdata_mail.rs

@@ -9,6 +9,10 @@ All notable changes to this project are recorded here. The format follows
 ### Added
 
 - `client::Query::authentic_data` and `Query::dnssec_ok` set AD and DO in a query. Nothing validates DNSSEC.
+- `wire::Rdata::Srv` and `wire::Rdata::Tlsa`, `wire::Type::SRV` and `wire::Type::TLSA`, and their zone-text forms. This
+  breaks an exhaustive match on `Rdata`. Records of types 33 and 52 are no longer `Rdata::Unknown`: code matching that
+  variant for them stops matching, the builder refuses it (`InvalidType`), and a message holding a malformed SRV or a
+  TLSA under three octets no longer decodes.
 - `client::stub`: a sans-I/O stub resolver with a configurable `Policy` (retries, timeouts, TCP, EDNS fallback, CNAME
   limit, special-use names, failure cache); `Policy::departures` lists what a policy does against an RFC.
 - `client::SpecialUse`, `client::Negative` with `Response::negative`, and `wire::Name::from_presentation`, which reads
@@ -18,7 +22,8 @@ All notable changes to this project are recorded here. The format follows
 ### Changed
 
 - The names inside RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV RDATA are decompressed on receipt (RFC 3597 section 4),
-  so their `Rdata::Unknown` octets may differ from the wire and decoding then encoding is no longer byte-exact for them.
+  so what is held may differ from the wire (the `Rdata::Unknown` octets, or the SRV target, which is typed: see Added)
+  and decoding then encoding is no longer byte-exact for them.
   A message holding malformed RDATA of these types no longer decodes. Opaque RDATA holding a compression pointer, or not
   matching its type's layout, is refused by `Message::encode` and by `ZoneBuilder` (`InvalidType`).
 - `client::PendingSet::insert` returns `SetFull::Duplicate` for an ID already in flight on the same TCP connection,

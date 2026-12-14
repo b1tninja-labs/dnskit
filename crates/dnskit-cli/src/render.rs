@@ -87,6 +87,18 @@ fn rdata_text(r: &Rdata) -> String {
             s.minimum
         ),
         Rdata::Txt(parts) => txt_text(parts),
+        Rdata::Srv {
+            priority,
+            weight,
+            port,
+            target,
+        } => format!("{priority} {weight} {port} {}", name_text(target)),
+        Rdata::Tlsa {
+            usage,
+            selector,
+            matching,
+            data,
+        } => format!("{usage} {selector} {matching} {}", hex(data)),
         Rdata::Names { names, .. } => names.iter().map(name_text).collect::<Vec<_>>().join(" "),
         Rdata::Opt(opts) => format!("; {} option(s)", opts.len()),
         // RFC 3597 5: the generic presentation form.
@@ -288,6 +300,37 @@ mod tests {
         );
         loopy.truncate(14);
         assert!(decode_report(&loopy).is_err());
+    }
+
+    #[test]
+    fn srv_and_tlsa_are_written_in_their_own_form() {
+        let record = |rdata| Record {
+            name: Name::from_dotted("a.test").unwrap(),
+            class: dnskit::wire::Class::IN,
+            ttl: Ttl::from_wire(60),
+            rdata,
+        };
+        let mut m = Message::default();
+        m.header.qr = true;
+        m.answers.push(record(Rdata::Srv {
+            priority: 1,
+            weight: 2,
+            port: 25,
+            target: Name::from_dotted("mail.test").unwrap(),
+        }));
+        m.answers.push(record(Rdata::Tlsa {
+            usage: 3,
+            selector: 1,
+            matching: 1,
+            data: vec![0xab, 0x01],
+        }));
+        let bytes = m
+            .encode(&dnskit::wire::EncodeOptions::default())
+            .unwrap()
+            .bytes;
+        let r = decode_report(&bytes).unwrap();
+        assert!(r.contains("\tIN\tSRV\t1 2 25 mail.test."), "{r}");
+        assert!(r.contains("\tIN\tTLSA\t3 1 1 ab01"), "{r}");
     }
 
     #[test]

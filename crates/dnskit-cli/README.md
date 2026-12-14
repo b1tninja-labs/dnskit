@@ -55,7 +55,7 @@ garbage hex, a 3 MiB file, a pointer to itself and a forward pointer.
 
 `answer` loads a zone written in a subset of the RFC 1035 master-file format (`$ORIGIN`, `$TTL`, `@`, relative and
 absolute names, blank owner, optional TTL and class `IN`, comments, parenthesised continuation; `SOA`, `NS`, `A`,
-`AAAA`, `CNAME`, `PTR`, `MX` and `TXT`; no `$INCLUDE`, no `$GENERATE`, no other types), builds the query with the
+`AAAA`, `CNAME`, `PTR`, `MX`, `TXT`, `SRV` and `TLSA`; no `$INCLUDE`, no `$GENERATE`, no other types), builds the query with the
 client codec, runs it through the library's `Responder` and prints the reply. The file is read with a limit of 1 MiB.
 
 ```text

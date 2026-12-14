@@ -37,9 +37,9 @@ answer: it handles all of those cases.
 ## Scope
 
 - **Wire codec** (`dnskit::wire`): the 12-octet header, question, resource record, the name encoding with **name
-  compression on read and on write**, RDATA for the types a lab zone uses (A, AAAA, NS, CNAME, SOA, PTR, MX, TXT) and
-  opaque RDATA for every other type (RFC 3597). EDNS(0) OPT pseudo-record (RFC 6891): UDP payload size, extended RCODE,
-  version, DO flag, option list kept as raw option-code/data pairs and otherwise ignored.
+  compression on read and on write**, RDATA for the types a lab zone uses (A, AAAA, NS, CNAME, SOA, PTR, MX, TXT), for the
+  mail family (SRV, TLSA), and opaque RDATA for every other type (RFC 3597). EDNS(0) OPT pseudo-record (RFC 6891): UDP
+  payload size, extended RCODE, version, DO flag, option list kept as raw option-code/data pairs and otherwise ignored.
 - **Message layer** (`dnskit::message`): query and response as typed values with checked invariants; a query builder and a
   response parser that a test (or `pxeserve`'s self-check) can use as a client. The codec builds a query and matches a
   response to it (ID, QNAME, QCLASS, QTYPE).

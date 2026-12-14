@@ -57,8 +57,12 @@ code_type! {
         TXT = 16 => "TXT",
         /// IPv6 address.
         AAAA = 28 => "AAAA",
+        /// Service location (RFC 2782).
+        SRV = 33 => "SRV",
         /// EDNS(0) OPT pseudo-record.
         OPT = 41 => "OPT",
+        /// TLS certificate association (RFC 6698).
+        TLSA = 52 => "TLSA",
         /// Transaction signature (query-only).
         TSIG = 250 => "TSIG",
         /// Incremental zone transfer (query-only).

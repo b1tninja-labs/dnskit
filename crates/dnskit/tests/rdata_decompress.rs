@@ -29,6 +29,22 @@ fn message(rtype: u16, rdata: &[u8]) -> Vec<u8> {
     m
 }
 
+/// The record as it must be held: SRV is structured (row `dns.rdata.mail`), the others stay opaque.
+fn held_as(t: u16, data: Vec<u8>) -> Rdata {
+    if t == 33 {
+        return Rdata::Srv {
+            priority: 1,
+            weight: 2,
+            port: 3,
+            target: n("foo.example.test"),
+        };
+    }
+    Rdata::Unknown {
+        rtype: Type(t),
+        data,
+    }
+}
+
 /// (type, RDATA as received, RDATA as it must be held).
 fn compressed_cases() -> Vec<(u16, Vec<u8>, Vec<u8>)> {
     let sig_fixed: &[u8] = &[0, 1, 5, 2, 0, 0, 0, 60, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
@@ -64,14 +80,7 @@ fn compressed_cases() -> Vec<(u16, Vec<u8>, Vec<u8>)> {
 fn decompress_expands_names_on_receipt() {
     for (t, received, held) in compressed_cases() {
         let m = Message::decode(&message(t, &received)).unwrap();
-        assert_eq!(
-            m.answers[0].rdata,
-            Rdata::Unknown {
-                rtype: Type(t),
-                data: held
-            },
-            "type {t}"
-        );
+        assert_eq!(m.answers[0].rdata, held_as(t, held), "type {t}");
     }
 }
 
@@ -86,11 +95,7 @@ fn decompress_survives_reencoding_at_other_offsets() {
         }];
         let bytes = m.encode(&EncodeOptions::default()).unwrap().bytes;
         let again = Message::decode(&bytes).unwrap();
-        let want = Rdata::Unknown {
-            rtype: Type(t),
-            data: held,
-        };
-        assert_eq!(again.answers[0].rdata, want, "type {t}");
+        assert_eq!(again.answers[0].rdata, held_as(t, held), "type {t}");
     }
 }
 
@@ -183,7 +188,8 @@ fn decompress_compressed_opaque_rdata_is_not_sent_or_stored() {
             .add(n("lab.test"), 60, soa())
             .add(n("x.lab.test"), 60, rdata)
             .build();
-        assert!(zone.is_ok(), "type {t}: {zone:?}");
+        // SRV is structured, and the builder takes a structured type only in its typed form.
+        assert_eq!(zone.is_ok(), t != 33, "type {t}: {zone:?}");
     }
 }
 

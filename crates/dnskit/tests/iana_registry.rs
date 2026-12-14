@@ -98,7 +98,7 @@ fn pinned() -> Vec<Pin> {
     pins!(out, Type,
         A = "A", 1; NS = "NS", 2; MD = "MD", 3; MF = "MF", 4; CNAME = "CNAME", 5; SOA = "SOA", 6; MB = "MB", 7;
         MG = "MG", 8; MR = "MR", 9; NULL = "NULL", 10; WKS = "WKS", 11; PTR = "PTR", 12; HINFO = "HINFO", 13;
-        MINFO = "MINFO", 14; MX = "MX", 15; TXT = "TXT", 16; AAAA = "AAAA", 28; OPT = "OPT", 41;
+        MINFO = "MINFO", 14; MX = "MX", 15; TXT = "TXT", 16; AAAA = "AAAA", 28; SRV = "SRV", 33; OPT = "OPT", 41; TLSA = "TLSA", 52;
         TSIG = "TSIG", 250; IXFR = "IXFR", 251; AXFR = "AXFR", 252; MAILB = "MAILB", 253; MAILA = "MAILA", 254;
         ANY = "*", 255;);
     pins!(out, Class, IN = "IN", 1; CH = "CH", 3; HS = "HS", 4; NONE = "NONE", 254; ANY = "ANY", 255;);
@@ -397,7 +397,7 @@ const EXTENDED: u8 = 0b01;
 const UNALLOCATED: u8 = 0b10;
 const COMPRESSED: u8 = 0b11;
 /// Types the code writes as bare numbers and has no public constant for.
-const BARE_TYPES: [(u32, &str); 13] = [
+const BARE_TYPES: [(u32, &str); 12] = [
     (0, "Reserved"),
     (17, "RP"),
     (18, "AFSDB"),
@@ -405,7 +405,6 @@ const BARE_TYPES: [(u32, &str); 13] = [
     (24, "SIG"),
     (26, "PX"),
     (30, "NXT"),
-    (33, "SRV"),
     (35, "NAPTR"),
     (39, "DNAME"),
     (128, "NXNAME"),
@@ -740,6 +739,8 @@ fn zone_text_type_numbers_are_pinned() {
             "::1",
             "16 00000000000000000000000000000001",
         ),
+        ("SRV", 33, "x", "1 2 3 a.", "9 000100020003016100"),
+        ("TLSA", 52, "x", "3 1 1 ab", "4 030101ab"),
     ];
     for (mnemonic, t, owner, plain, hex) in rows {
         let full = if owner == "@" {
