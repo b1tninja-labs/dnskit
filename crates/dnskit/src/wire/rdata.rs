@@ -145,7 +145,7 @@ pub enum Rdata {
     },
 }
 
-fn names_arity(t: Type) -> Option<usize> {
+pub(crate) fn names_arity(t: Type) -> Option<usize> {
     match t {
         Type::MD | Type::MF | Type::MB | Type::MG | Type::MR => Some(1),
         Type::MINFO => Some(2),

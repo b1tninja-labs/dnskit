@@ -24,7 +24,7 @@ pub mod text;
 
 use crate::wire::{
     Class, EncodeOptions, MAX_NAME_LEN, Message, Name, Rdata, Record, Soa, Ttl, Type, check_opaque,
-    is_structured,
+    is_structured, names_arity,
 };
 
 /// Writes the ASCII case-folded wire form of `name` into `buf` and returns it. Folding the length octets is harmless:
@@ -257,6 +257,9 @@ pub enum ZoneErrorKind {
     /// A type that cannot be stored: MD, MF, DNAME, OPT, a meta type or query-only type, or an opaque RDATA for a
     /// type the codec structures.
     InvalidType,
+    /// RDATA that cannot be written in wire form, and why: a TXT with no character-string or one over 255 octets, or
+    /// [`Rdata::Names`] that does not fit its type.
+    BadRdata(&'static str),
     /// An `RRset` whose records cannot be sent together in one TCP message: its encoding exceeds
     /// [`MAX_RRSET_WIRE_LEN`]. Such an answer could only be sent truncated, and truncation over TCP has no retry path.
     RrsetTooLarge,
@@ -383,9 +386,7 @@ impl ZoneBuilder {
                 kind,
             };
             let ttl = Ttl::new(ttl).map_err(|_| err(ZoneErrorKind::TtlOutOfRange(ttl)))?;
-            if !storable(&rdata) {
-                return Err(err(ZoneErrorKind::InvalidType));
-            }
+            check_rdata(&rdata).map_err(err)?;
             let mut kbuf = [0u8; MAX_NAME_LEN];
             let key = fold(&owner, &mut kbuf).to_vec();
             if !is_at_or_below(&key, &origin_key) {
@@ -549,6 +550,30 @@ fn storable(rdata: &Rdata) -> bool {
             !is_structured(*rtype) && check_opaque(*rtype, data).is_ok()
         }
         _ => true,
+    }
+}
+
+/// Refuse a record that cannot be stored, or whose RDATA has no wire form.
+fn check_rdata(rdata: &Rdata) -> Result<(), ZoneErrorKind> {
+    if !storable(rdata) {
+        return Err(ZoneErrorKind::InvalidType);
+    }
+    unwritable(rdata).map_or(Ok(()), |what| Err(ZoneErrorKind::BadRdata(what)))
+}
+
+/// Why the RDATA of a storable record has no wire form, if it has none.
+fn unwritable(rdata: &Rdata) -> Option<&'static str> {
+    match rdata {
+        Rdata::Txt(strings) if strings.is_empty() => Some("TXT record with no character-strings"),
+        Rdata::Txt(strings) if strings.iter().any(|s| s.len() > 255) => {
+            Some("character-string longer than 255 octets")
+        }
+        Rdata::Names { rtype, names } => match names_arity(*rtype) {
+            None => Some("not a type whose RDATA is names"),
+            Some(n) if n != names.len() => Some("wrong number of names for the type"),
+            Some(_) => None,
+        },
+        _ => None,
     }
 }
 

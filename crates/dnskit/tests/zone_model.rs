@@ -234,6 +234,37 @@ fn zone_validate_unstorable_types() {
 }
 
 #[test]
+fn zone_validate_says_what_is_wrong_with_rdata() {
+    // RFC 1035 3.3.14 and 3.3: one or more character-strings, each of at most 255 octets; MB has one name, MINFO two.
+    let names = |rtype, count| Rdata::Names {
+        rtype,
+        names: vec![n("x.lab.test"); count],
+    };
+    for (rdata, what) in [
+        (Rdata::Txt(vec![]), "TXT record with no character-strings"),
+        (
+            Rdata::Txt(vec![b"a".to_vec(), vec![b'x'; 256]]),
+            "character-string longer than 255 octets",
+        ),
+        (names(Type::MB, 0), "wrong number of names for the type"),
+        (names(Type::MINFO, 1), "wrong number of names for the type"),
+        (names(Type::TXT, 1), "not a type whose RDATA is names"),
+    ] {
+        let e = err(base().add(n("h.lab.test"), 1, rdata.clone()));
+        assert_eq!(e.kind, ZoneErrorKind::BadRdata(what), "{rdata:?}");
+        assert!(e.to_string().contains(what), "{e}");
+    }
+    let good = base()
+        .add(
+            n("h.lab.test"),
+            1,
+            Rdata::Txt(vec![vec![b'x'; 255], vec![]]),
+        )
+        .add(n("h.lab.test"), 1, names(Type::MINFO, 2));
+    assert!(good.build().is_ok());
+}
+
+#[test]
 fn zone_validate_refused_type_ranges() {
     // RFC 6895 3.1: 0 and 65535 are reserved and 128 to 255 are for query and meta types, which RFC 3597 2 does not
     // count as unknown types. OPT (41) is only found inside a message.

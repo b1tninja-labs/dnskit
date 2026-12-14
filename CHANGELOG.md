@@ -28,10 +28,10 @@ All notable changes to this project are recorded here. The format follows
 ### Changed
 
 - Breaking since 0.1.0: `zone::text::TextErrorKind` has the new variants `RefusedType`, `BadHex`,
-  `GenericLengthMismatch`, `GenericTooLong` and `BadRdata`, and `zone::ZoneErrorKind` has `RrsetTooLarge`. A `match`
-  on either needs new arms.
+  `GenericLengthMismatch`, `GenericTooLong` and `BadRdata`, and `zone::ZoneErrorKind` has `RrsetTooLarge` and
+  `BadRdata`. A `match` on either needs new arms.
 - `ZoneBuilder` refuses an empty TXT, a TXT string over 255 octets and `Rdata::Names` with the wrong number of names,
-  which 0.1.0 accepted. The error it reports for these is `RrsetTooLarge`.
+  which 0.1.0 accepted. The error it reports for these is `BadRdata`, which says what is wrong.
 - On UDP, additional records that the amplification cap has no room for are left out, as records that do not fit the
   size limit already were. Before, the whole reply became an empty one with TC set.
 - The names inside RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV RDATA are decompressed on receipt (RFC 3597 section 4),

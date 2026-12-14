@@ -18,4 +18,4 @@ pub(crate) use message::peek_question;
 pub use message::{EncodeOptions, Encoded, Message, Question};
 pub use name::{MAX_LABEL_LEN, MAX_NAME_LEN, Name, PresentationError};
 pub use rdata::{Edns, EdnsOption, Rdata, Record, Soa, Ttl};
-pub(crate) use rdata::{check_opaque, is_structured};
+pub(crate) use rdata::{check_opaque, is_structured, names_arity};
