@@ -6,10 +6,11 @@
 
 mod common;
 
-use common::{XorShift, fixtures, run_corpus, run_corpus_over};
+use common::{NAMED_RDATA_TYPES, XorShift, fixtures, run_corpus, run_corpus_over};
 use dnskit::client::{Outcome, Pending, PendingSet, Response, Transport};
 use dnskit::stream::{Reassembler, frame};
-use dnskit::wire::{EncodeOptions, Message};
+use dnskit::wire::{EncodeOptions, Message, Name, Record, Ttl};
+use dnskit::zone::Zone;
 use std::time::{Duration, Instant};
 
 const SEED: u64 = 0x5eed_d15c_0ffe_e001;
@@ -83,6 +84,69 @@ fn fuzz_message_decode_and_reencode() {
         reencoded > 100,
         "re-encode path barely exercised: {reencoded}"
     );
+    assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
+}
+
+/// The decoders for names inside RDATA are reached by mutants, and what they hand back can be sent again and, when the
+/// TTL and the type allow, loaded into a zone.
+#[test]
+fn fuzz_rdata_with_names() {
+    let start = Instant::now();
+    let base: Vec<Vec<u8>> = fixtures()
+        .into_iter()
+        .filter(|m| {
+            Message::decode(m).is_ok_and(|m| {
+                m.answers
+                    .iter()
+                    .chain(&m.additional)
+                    .any(|r| r.rtype().0 == 52)
+            })
+        })
+        .collect();
+    assert_eq!(base.len(), 2, "the fixtures with every such type");
+    let mut reached = [0usize; NAMED_RDATA_TYPES.len()];
+    let origin = Name::from_dotted("lab.test").unwrap();
+    let soa = common::fixtures()
+        .iter()
+        .filter_map(|m| Message::decode(m).ok())
+        .flat_map(|m| m.authority)
+        .find(|r| r.rtype() == dnskit::wire::Type::SOA)
+        .expect("a fixture with an SOA")
+        .rdata;
+    run_corpus_over(&base, SEED ^ 0x3597, MUTATIONS, |bytes| {
+        let Ok(msg) = Message::decode(bytes) else {
+            return;
+        };
+        for record in msg.answers.iter().chain(&msg.additional) {
+            let Some(i) = NAMED_RDATA_TYPES
+                .iter()
+                .position(|&t| t == record.rtype().0)
+            else {
+                continue;
+            };
+            reached[i] += 1;
+            let alone = Message {
+                answers: vec![Record {
+                    ttl: Ttl::from_wire(60),
+                    ..record.clone()
+                }],
+                ..Message::default()
+            };
+            let sent = alone
+                .encode(&EncodeOptions::default())
+                .expect("a decoded record encodes")
+                .bytes;
+            assert_eq!(Message::decode(&sent).unwrap(), alone);
+            let zone = Zone::builder(origin.clone())
+                .add(origin.clone(), 60, soa.clone())
+                .add(origin.clone(), 60, record.rdata.clone())
+                .build();
+            assert!(zone.is_ok(), "{record:?}: {zone:?}");
+        }
+    });
+    for (t, n) in NAMED_RDATA_TYPES.iter().zip(reached) {
+        assert!(n > 1000, "type {t} decoded only {n} times");
+    }
     assert!(start.elapsed() < BUDGET, "took {:?}", start.elapsed());
 }
 

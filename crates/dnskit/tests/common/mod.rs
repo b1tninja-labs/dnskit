@@ -211,7 +211,52 @@ pub fn fixtures() -> Vec<Vec<u8>> {
     )];
     push(&nx, true);
 
+    out.push(compressed_rdata(true));
+    out.push(compressed_rdata(false));
+
     out
+}
+
+/// The types whose RDATA names are decompressed on receipt (RFC 3597 4), and the typed SRV and TLSA.
+pub const NAMED_RDATA_TYPES: [u16; 9] = [17, 18, 21, 24, 26, 30, 33, 35, 52];
+
+/// One record of each of [`NAMED_RDATA_TYPES`], written by hand because the encoder never compresses these names: each
+/// name is a pointer to the question, or a label and then that pointer. A response carries them as answers, a query as
+/// additional records.
+fn compressed_rdata(response: bool) -> Vec<u8> {
+    const PTR: &[u8] = &[0xC0, 0x0C];
+    const FOO: &[u8] = b"\x03foo\xC0\x0C";
+    let sig: &[u8] = &[0, 1, 5, 2, 0, 0, 0, 60, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    let records: [(u16, Vec<u8>); 9] = [
+        (17, [PTR, FOO].concat()),
+        (18, [&[0, 1], FOO].concat()),
+        (21, [&[0, 2], PTR].concat()),
+        (24, [sig, PTR, &[0xC0, 0x0C, 0xFF]].concat()),
+        (26, [&[0, 10], PTR, FOO].concat()),
+        (30, [FOO, &[0x40, 0x01]].concat()),
+        (33, [&[0, 1, 0, 2, 0, 3], FOO].concat()),
+        (
+            35,
+            [b"\x00\x64\x00\x0a\x01s\x07SIP+D2U\x00".as_slice(), PTR].concat(),
+        ),
+        (52, vec![3, 1, 1, 0xAB, 0xCD, 0xEF]),
+    ];
+    let count = u8::try_from(records.len()).unwrap();
+    let (flags, an, ar) = if response {
+        (0x80, count, 0)
+    } else {
+        (0x01, 0, count)
+    };
+    let mut m = vec![0, 6, flags, 0, 0, 1, 0, an, 0, 0, 0, ar];
+    m.extend_from_slice(b"\x07example\x04test\x00\x00\x01\x00\x01");
+    for (rtype, rdata) in records {
+        m.extend_from_slice(PTR);
+        m.extend_from_slice(&rtype.to_be_bytes());
+        m.extend_from_slice(&[0, 1, 0, 0, 0, 60]);
+        m.extend_from_slice(&u16::try_from(rdata.len()).unwrap().to_be_bytes());
+        m.extend_from_slice(&rdata);
+    }
+    m
 }
 
 /// One mutation of `buf`, chosen and parameterised by `rng`.

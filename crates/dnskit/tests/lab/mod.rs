@@ -87,6 +87,35 @@ pub fn lab_zone() -> Zone {
         }
     }
     z = z.add(n("bigalias.lab.test"), 60, Rdata::Cname(n("big.lab.test")));
+    z = z
+        .add(
+            n("_sip._udp.lab.test"),
+            3600,
+            Rdata::Srv {
+                priority: 0,
+                weight: 1,
+                port: 5060,
+                target: n("mx.lab.test"),
+            },
+        )
+        .add(
+            n("_443._tcp.lab.test"),
+            3600,
+            Rdata::Tlsa {
+                usage: 3,
+                selector: 1,
+                matching: 1,
+                data: vec![0xAB; 32],
+            },
+        )
+        .add(
+            n("rp.lab.test"),
+            3600,
+            Rdata::Unknown {
+                rtype: Type(17),
+                data: b"\x02ns\x03lab\x04test\x00\x00".to_vec(),
+            },
+        );
     z.build().unwrap()
 }
 

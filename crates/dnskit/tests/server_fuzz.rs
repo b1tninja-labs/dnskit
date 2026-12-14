@@ -43,6 +43,9 @@ const NAMES: &[&str] = &[
     "mid2.lab.test",
     "big.lab.test",
     "bigalias.lab.test",
+    "_sip._udp.lab.test",
+    "_443._tcp.lab.test",
+    "rp.lab.test",
     "nope.lab.test",
     "x.nope.lab.test",
     "www.example.org",
@@ -65,6 +68,9 @@ const TYPES: &[Type] = &[
     Type::OPT,
     Type::TSIG,
     Type::HINFO,
+    Type::SRV,
+    Type::TLSA,
+    Type(17),
     Type(65),
     Type(249),
     Type(0),
@@ -76,7 +82,16 @@ const TYPES: &[Type] = &[
 fn lab_requests() -> Vec<Vec<u8>> {
     let mut out = Vec::new();
     for name in NAMES {
-        for t in [Type::A, Type::AAAA, Type::TXT, Type::ANY, Type::MX] {
+        for t in [
+            Type::A,
+            Type::AAAA,
+            Type::TXT,
+            Type::ANY,
+            Type::MX,
+            Type::SRV,
+            Type::TLSA,
+            Type(17),
+        ] {
             out.push(Req::new(name, t).rd().bytes());
         }
     }

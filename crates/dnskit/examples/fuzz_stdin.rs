@@ -64,6 +64,10 @@ mx AAAA 2001:db8::25
 leaf.a.b.c A 192.0.2.99
 MixedCase A 192.0.2.77
 note TXT \"hello world\" plain \"say \\\"hi\\\"\"
+_sip._udp SRV 0 1 5060 mx
+_443._tcp TLSA 3 1 1 ( abababababababababababababababab
+    ab abababababababababababababababab )
+rp TYPE17 \\# 14 026e73036c616204746573740000
 ",
     );
     for (owner, count, len) in [("mid", 3u8, 80), ("mid2", 6, 80), ("big", 14, 100)] {
@@ -363,6 +367,9 @@ fn seed_corpus(dir: &Path) -> io::Result<()> {
         query(9, "www.elsewhere.test", Type::A, None),
         query(10, "mail.lab.test", Type::MX, None),
         query(11, "loop1.lab.test", Type::A, None),
+        query(13, "_sip._udp.lab.test", Type::SRV, None),
+        query(14, "_443._tcp.lab.test", Type::TLSA, Some(1232)),
+        query(15, "rp.lab.test", Type(17), None),
     ];
     // A TXT query with a 480-octet answer, plus a 500-octet option (code 12) in its OPT, so the amplification allowance
     // is large enough for a reply over 512 octets and the UDP size limit is actually exercised.
