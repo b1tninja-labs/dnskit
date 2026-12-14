@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "DNS over TLS for the dnskit stub resolver, with the server authenticated by a pinned public key."
+description = "DNS over TLS and over HTTPS for the dnskit stub resolver, with the server authenticated by a pinned public key."
 repository = "https://github.com/b1tninja-labs/dnskit"
 readme = "README.md"
 # The TLS dependencies stay out of the published library: this crate is not for crates.io.
@@ -12,11 +12,20 @@ publish = false
 
 [[bin]]
 name = "dnskit-dot"
-path = "src/main.rs"
+path = "src/bin/dnskit-dot.rs"
+doc = false
+
+[[bin]]
+name = "dnskit-doh"
+path = "src/bin/dnskit-doh.rs"
 doc = false
 
 [dependencies]
 dnskit = { version = "0.1.1", path = "../dnskit" }
+# PROTOTYPE: an absolute path to a local checkout, because `httpkit::client` is not pushed yet. It builds on one
+# machine only and breaks CI, so the branch that carries it must not be merged until httpkit is pushed and this
+# line names a version or a git revision.
+httpkit = { path = "D:/code/httpkit/crates/httpkit" }
 tlskit = "0.1.0"
 tlskit-io = "0.1.0"
 tlskit-pki = "0.1.0"

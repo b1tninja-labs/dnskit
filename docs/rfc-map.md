@@ -48,8 +48,8 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 | RFC 5936 | DNS Zone Transfer Protocol (AXFR) | Proposed Standard, current; updates RFC 1034, 1035; updated by RFC 9103 | AXFR is REFUSED |
 | RFC 1996 | DNS NOTIFY | Proposed Standard, current; updates RFC 1035 | NOTIFY opcode is NOTIMP |
 | RFC 2136 | DNS UPDATE | Proposed Standard, current; updates RFC 1035; updated by RFC 3007, 4033 to 4035 | UPDATE opcode is NOTIMP |
-| RFC 7858 | DNS over TLS | Proposed Standard, current; updated by RFC 8310 | not built |
-| RFC 8484 | DNS Queries over HTTPS | Proposed Standard, current | not built |
+| RFC 7858 | DNS over TLS | Proposed Standard, current; updated by RFC 8310 | client only, pinned key, in the unpublished `dnskit-tls` |
+| RFC 8484 | DNS Queries over HTTPS | Proposed Standard, current | prototype client only (POST over HTTP/1.1; `Age`, section 5.1) in `dnskit-tls` |
 | RFC 8490 | DNS Stateful Operations | Proposed Standard, current; updates RFC 1035, 7766 | not built; defines a new opcode |
 | RFC 7873 | DNS Cookies | Proposed Standard, current; updated by RFC 9018 | not built (decision D4); its section 5.2 was read to see what a server owes a cookie-bearing client |
 | RFC 9018 | Interoperable DNS Server Cookies | Proposed Standard, current; updates RFC 7873 | not built |
@@ -96,8 +96,8 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 ## Not in the RFC series
 
 The IANA DNS parameter registries (RR types, CLASSes, OPCODEs, RCODEs, EDNS0 option codes, header flags) are not an RFC and
-were not read: `src.iana`. UEFI 2.11 is on disk but not served by a tool; see [sources.md](sources.md). DNS cookie, DoT,
-DoH and zone-transfer behaviours are listed above for status only.
+were not read: `src.iana`. UEFI 2.11 is on disk but not served by a tool; see [sources.md](sources.md). DNS cookie and
+zone-transfer behaviours are listed above for status only, as are DoT and DoH for the library and the responder.
 
 ## Not read
 

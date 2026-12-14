@@ -72,7 +72,8 @@ answer: it handles all of those cases.
 - dnskit has **no DNS server binary** (D2 in `ROADMAP.md`). The intended consumer of the responder is `pxeserve`; a
   standalone `dnsserve` would be a second socket layer to maintain for a lab that already has one. The two binaries in the
   workspace are not servers: `dnskit-cli` (binary `dnskit`) opens no socket, and the unpublished `dnskit-tls` (binary
-  `dnskit-dot`) sends the stub resolver's queries over DNS over TLS.
+  `dnskit-dot` and
+  `dnskit-doh`) sends the stub resolver's queries over DNS over TLS or HTTPS.
 - The responder is authoritative-only. RA is always clear; a query with RD set is answered or refused from local data and
   never recursed (RFC 1035 4.1.1: recursive query support is optional).
 

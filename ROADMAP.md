@@ -142,7 +142,8 @@ verified erratum 2130 choosing unsigned.
 - **D2, no binary in v1.** `pxeserve` owns the sockets. Recommended: no `dnsserve`. Say if a standalone debug server for
   a developer workstation is wanted.
   *As built:* there is no DNS server binary (`examples/serve.rs` is an example). There are two other binaries:
-  `dnskit-cli` (`dnskit`, offline) and the unpublished `dnskit-tls` (`dnskit-dot`, a DNS over TLS client).
+  `dnskit-cli` (`dnskit`, offline) and the unpublished `dnskit-tls` (`dnskit-dot` and `dnskit-doh`, DNS over TLS and HTTPS
+  clients).
 - **D3, what "stub" means.** The brief says "authoritative/stub responder". This plan reads it as: an authoritative
   responder for static zones, plus a stub-**client** codec (query builder, response matcher) for tests and self-checks.
   If the intent was a stub **forwarder** (relay guest queries to an upstream resolver), that is a different, larger

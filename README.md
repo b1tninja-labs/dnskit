@@ -81,7 +81,7 @@ assert!(matches!(message.answers[0].rdata, Rdata::A(a) if a.to_string() == "192.
 The command-line tool `dnskit-cli` (binary `dnskit`) decodes messages, encodes queries and runs the same
 responder over a zone file: `dnskit answer --zone lab.zone boot.lab.test A`.
 
-`crates/dnskit-tls` (not published) carries the stub resolver over DNS over TLS, with the server's key pinned; its
+`crates/dnskit-tls` (not published) carries the stub resolver over DNS over TLS or HTTPS, with the server's key pinned; its
 TLS dependencies stay out of the library. See its `README.md`.
 
 ## Develop

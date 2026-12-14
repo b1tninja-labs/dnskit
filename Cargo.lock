@@ -24,10 +24,15 @@ name = "dnskit-tls"
 version = "0.1.1"
 dependencies = [
  "dnskit",
+ "httpkit",
  "tlskit",
  "tlskit-io",
  "tlskit-pki",
 ]
+
+[[package]]
+name = "httpkit"
+version = "0.1.0"
 
 [[package]]
 name = "pemkit"
