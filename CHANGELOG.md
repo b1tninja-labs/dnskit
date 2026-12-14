@@ -19,8 +19,7 @@ All notable changes to this project are recorded here. The format follows
   the `\.` and `\DDD` escapes. Link-local reverse names count as `.local`.
 - Example `resolve`: the stub resolver on real sockets.
 - The responder adds the loaded A and AAAA records of SRV targets to the additional section (RFC 2782), as it does for
-  NS and MX targets. SRV replies are larger for it, so over UDP one can now exceed the amplification cap and come back
-  with TC set where it used to be sent whole.
+  NS and MX targets.
 - A zone load warns when the origin has no NS records (`ZoneWarningKind::MissingApexNs`), and when an NS, MX or SRV target
   inside the zone is an alias (`TargetIsAlias`) or has no A or AAAA record (`TargetHasNoAddress`) (RFC 2181 sections
   6.1 and 10.3). Such zones still load, but `Zone::warnings` now returns more. `ZoneWarningKind` is exhaustive, so a
@@ -28,6 +27,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Breaking since 0.1.0: `zone::text::TextErrorKind` has the new variants `RefusedType`, `BadHex`,
+  `GenericLengthMismatch`, `GenericTooLong` and `BadRdata`, and `zone::ZoneErrorKind` has `RrsetTooLarge`. A `match`
+  on either needs new arms.
+- `ZoneBuilder` refuses an empty TXT, a TXT string over 255 octets and `Rdata::Names` with the wrong number of names,
+  which 0.1.0 accepted. The error it reports for these is `RrsetTooLarge`.
+- On UDP, additional records that the amplification cap has no room for are left out, as records that do not fit the
+  size limit already were. Before, the whole reply became an empty one with TC set.
 - The names inside RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV RDATA are decompressed on receipt (RFC 3597 section 4),
   so what is held may differ from the wire (the `Rdata::Unknown` octets, or the SRV target, which is typed: see Added)
   and decoding then encoding is no longer byte-exact for them. A record whose RDATA would pass 65535 octets once
@@ -64,6 +70,8 @@ All notable changes to this project are recorded here. The format follows
   248. A zone holding one of these types no longer loads.
 
 ## [0.1.1] - 2026-12-06
+
+Never published to crates.io: these changes ship with the next release.
 
 A patch release. 0.1.0 (published 2026-12-05) did not compile on Rust 1.85 although it declared that minimum, and had a
 zone-text TTL bug; both are fixed here. Consider 0.1.0 superseded.

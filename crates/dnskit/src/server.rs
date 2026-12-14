@@ -513,8 +513,19 @@ impl Responder {
                 }
             }
         };
-        // Optional part: additional RRsets, each whole or not at all, TC unaffected.
+        // On UDP the amplification cap: so many times the request, on top of the smallest reply.
+        let allowed = (ctx.transport == Transport::Udp).then(|| {
+            req_len
+                .saturating_mul(self.config.amplification_multiple)
+                .saturating_add(self.minimal(frame, &body, false).len())
+        });
+        // Optional part: additional RRsets, each whole or not at all, TC unaffected. They give way to the size limit
+        // and to the cap alike, so that they never cost the client the answer.
         if !tc {
+            let opts = EncodeOptions {
+                max_size: Some(allowed.map_or(limit, |a| a.min(limit))),
+                ..opts
+            };
             // The sizes of prefixes only grow (compression refers backwards), so the longest prefix of groups that
             // fits is found by bisection: O(log n) encodes rather than one per group.
             let mut fitting = 0usize;
@@ -533,14 +544,8 @@ impl Responder {
             additional.truncate(fitting);
             body.additional = additional;
         }
-        if ctx.transport == Transport::Udp {
-            let minimal = self.minimal(frame, &body, false);
-            let allowed = req_len
-                .saturating_mul(self.config.amplification_multiple)
-                .saturating_add(minimal.len());
-            if kept.len() > allowed {
-                return self.minimal(frame, &body, true);
-            }
+        if allowed.is_some_and(|allowed| kept.len() > allowed) {
+            return self.minimal(frame, &body, true);
         }
         kept
     }

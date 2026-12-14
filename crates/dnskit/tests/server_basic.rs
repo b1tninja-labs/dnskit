@@ -772,6 +772,53 @@ fn resp_additional_srv_root_target_and_size() {
 }
 
 #[test]
+fn resp_additional_gives_way_before_the_amplification_cap() {
+    // RFC 2181 9: TC is for a required RRset that was left out. Addresses the cap has no room for are optional.
+    let srv = |target: &str| Rdata::Srv {
+        priority: 0,
+        weight: 0,
+        port: 993,
+        target: n(target),
+    };
+    let mx = |exchange: &str| Rdata::Mx {
+        preference: 10,
+        exchange: n(exchange),
+    };
+    let mut b = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 60, soa(60))
+        .add(n("_imap.lab.test"), 60, srv("a.lab.test"))
+        .add(n("_imap.lab.test"), 60, srv("b.lab.test"))
+        .add(n("_imap.lab.test"), 60, srv("c.lab.test"))
+        .add(n("mail.lab.test"), 60, mx("a.lab.test"))
+        .add(n("mail.lab.test"), 60, mx("b.lab.test"))
+        .add(n("mail.lab.test"), 60, mx("c.lab.test"));
+    for target in ["a.lab.test", "b.lab.test", "c.lab.test"] {
+        b = b.add(n(target), 60, a(1)).add(
+            n(target),
+            60,
+            Rdata::Aaaa("2001:db8::1".parse().unwrap()),
+        );
+    }
+    let mut set = ZoneSet::new();
+    set.insert(b.build().unwrap()).unwrap();
+    let r = Responder::new(set, Config::default());
+    for (name, t) in [("_imap.lab.test", Type::SRV), ("mail.lab.test", Type::MX)] {
+        let q = Req::new(name, t);
+        let reply = udp(&r, &q);
+        let m = parse(&reply);
+        assert!(!m.header.tc, "{name}");
+        assert_eq!(m.answers.len(), 3, "{name}");
+        // The longest run of whole address RRsets that the cap has room for, and not all six records.
+        assert!(
+            !m.additional.is_empty() && m.additional.len() < 6,
+            "{name}: {}",
+            m.additional.len()
+        );
+        assert_eq!(parse(&tcp(&r, &q)).additional.len(), 6, "{name}");
+    }
+}
+
+#[test]
 fn resp_ent_plain_types() {
     // RFC 4592 2.2.2, RFC 2308 2.2: an empty non-terminal exists, so an ordinary query type for it is NODATA: NOERROR,
     // no answer, the zone's SOA in authority at the negative TTL. The ANY path is separate (resp_any).
