@@ -673,9 +673,11 @@ impl Resolution {
         self.done = Some(Err(failure));
     }
 
-    /// End with `outcome`; an answer clears what was remembered against the question.
+    /// End with `outcome`. An answer clears what was remembered against the question, and so does a chain into a
+    /// `.local` name: the server answered, and the rest is for multicast DNS.
     fn settle(&mut self, stub: &mut StubResolver, outcome: Result<Answer, Failure>) {
-        if let (Ok(_), Some(name)) = (&outcome, self.chain.first()) {
+        let answered = matches!(outcome, Ok(_) | Err(Failure::MulticastName));
+        if let Some(name) = self.chain.first().filter(|_| answered) {
             stub.failed.remove(&(name.clone(), self.qtype.0));
         }
         self.done = Some(outcome);

@@ -1471,7 +1471,8 @@ fn stub_a_truncated_noerror_reply_is_not_reported_as_the_refusal() {
 }
 
 #[test]
-fn stub_a_chain_into_a_multicast_name_does_not_forget_the_failure() {
+fn stub_a_chain_into_a_multicast_name_forgets_the_failure() {
+    // RFC 9520 2: the server answered, so what was remembered against the question no longer holds.
     let mut s = stub(Policy::default(), 1);
     fail_at(&mut s, "a.test", secs(0)).unwrap_err();
     let mut q = s.resolve(n("a.test"), Type::A, secs(5)).unwrap();
@@ -1480,9 +1481,9 @@ fn stub_a_chain_into_a_multicast_name_does_not_forget_the_failure() {
     reply.answers = vec![cname("a.test", "p.local")];
     take(&mut q, &mut s, &reply);
     assert_eq!(done(&mut q, &mut s, secs(5)), Err(Failure::MulticastName));
-    // Only an answer clears it, so the next failure is held for twice as long.
+    // The next failure starts again at the first time, not twice it.
     fail_at(&mut s, "a.test", secs(6)).unwrap_err();
-    assert_eq!(fail_at(&mut s, "a.test", secs(11)), Err(Failure::Cached));
+    assert_ne!(fail_at(&mut s, "a.test", secs(11)), Err(Failure::Cached));
 }
 
 #[test]
