@@ -48,6 +48,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit decode` and `answer` write a TLSA with no association data in the generic form of RFC 3597 (`\# 3 ...`), not as a
+  line with its last field missing. Zone text still refuses such a record in either form.
 - With RD set, the stub no longer takes as "no data" an empty NOERROR reply with RA and AA clear and no SOA; it asks the
   next server.
 - A stub lookup that a server answers with a CNAME to a `.local` name clears the failure remembered for the question.

@@ -98,7 +98,14 @@ fn rdata_text(r: &Rdata) -> String {
             selector,
             matching,
             data,
-        } => format!("{usage} {selector} {matching} {}", hex(data)),
+        } => {
+            if data.is_empty() {
+                // TLSA text needs association data (RFC 6698 2.2), so this is written generically (RFC 3597 5).
+                format!("\\# 3 {}", hex(&[*usage, *selector, *matching]))
+            } else {
+                format!("{usage} {selector} {matching} {}", hex(data))
+            }
+        }
         Rdata::Names { names, .. } => names.iter().map(name_text).collect::<Vec<_>>().join(" "),
         Rdata::Opt(opts) => format!("; {} option(s)", opts.len()),
         // RFC 3597 5: the generic presentation form.
@@ -331,6 +338,18 @@ mod tests {
         let r = decode_report(&bytes).unwrap();
         assert!(r.contains("\tIN\tSRV\t1 2 25 mail.test."), "{r}");
         assert!(r.contains("\tIN\tTLSA\t3 1 1 ab01"), "{r}");
+    }
+
+    #[test]
+    fn tlsa_without_association_data_is_written_in_generic_form() {
+        // RFC 6698 2.2 has no text for empty data; RFC 3597 5 writes such RDATA as `\#`.
+        let tlsa = Rdata::Tlsa {
+            usage: 3,
+            selector: 1,
+            matching: 10,
+            data: vec![],
+        };
+        assert_eq!(rdata_text(&tlsa), "\\# 3 03010a");
     }
 
     #[test]
