@@ -27,7 +27,9 @@ All notable changes to this project are recorded here. The format follows
 
 - The names inside RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV RDATA are decompressed on receipt (RFC 3597 section 4),
   so what is held may differ from the wire (the `Rdata::Unknown` octets, or the SRV target, which is typed: see Added)
-  and decoding then encoding is no longer byte-exact for them.
+  and decoding then encoding is no longer byte-exact for them. A record whose RDATA would pass 65535 octets once
+  written out (possible only for SIG and NXT, in a buffer longer than a transport delivers) is a decode error,
+  `RdataTooLong`.
   A message holding malformed RDATA of these types no longer decodes. Opaque RDATA holding a compression pointer, or not
   matching its type's layout, is refused by `Message::encode` and by `ZoneBuilder` (`InvalidType`).
 - `client::PendingSet::insert` returns `SetFull::Duplicate` for an ID already in flight on the same TCP connection,

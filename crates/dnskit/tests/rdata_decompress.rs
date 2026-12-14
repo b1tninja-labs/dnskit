@@ -206,3 +206,43 @@ fn decompress_leaves_other_types_bit_exact() {
         }
     );
 }
+
+/// A response whose question name is 255 octets and whose one answer, of type `rtype`, is `fixed`, a pointer to that
+/// name and `tail` octets, so the name is 253 octets longer held than received.
+fn message_with_long_name(rtype: u16, fixed: usize, tail: usize) -> Vec<u8> {
+    let labels = [[b'a'; 63], [b'b'; 63], [b'c'; 63]];
+    let mut name = Name::from_labels(labels).unwrap().as_wire().to_vec();
+    name.pop();
+    name.push(61);
+    name.extend_from_slice(&[b'd'; 61]);
+    name.push(0);
+    assert_eq!(name.len(), 255);
+    let mut m = vec![0, 1, 0x80, 0, 0, 1, 0, 1, 0, 0, 0, 0];
+    m.extend_from_slice(&name);
+    m.extend_from_slice(&[0, 1, 0, 1]);
+    m.extend_from_slice(PTR);
+    m.extend_from_slice(&rtype.to_be_bytes());
+    m.extend_from_slice(&[0, 1, 0, 0, 0, 60]);
+    m.extend_from_slice(&u16::try_from(fixed + 2 + tail).unwrap().to_be_bytes());
+    m.resize(m.len() + fixed, 1);
+    m.extend_from_slice(PTR);
+    m.resize(m.len() + tail, 2);
+    m
+}
+
+#[test]
+fn decompress_refuses_an_expansion_past_rdlength() {
+    // SIG and NXT end in opaque octets, so expanding their name can take RDATA past what RDLENGTH can say. Only a
+    // buffer longer than a transport delivers holds such a record, but whatever decodes must encode.
+    for (t, fixed) in [(24u16, 18usize), (30, 0)] {
+        let largest = 65_535 - fixed - 255;
+        let m = Message::decode(&message_with_long_name(t, fixed, largest)).unwrap();
+        let bytes = m.encode(&EncodeOptions::default()).unwrap().bytes;
+        assert_eq!(Message::decode(&bytes).unwrap(), m, "type {t}");
+        assert_eq!(
+            Message::decode(&message_with_long_name(t, fixed, largest + 1)),
+            Err(Error::RdataTooLong),
+            "type {t}"
+        );
+    }
+}

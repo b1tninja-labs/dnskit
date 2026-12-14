@@ -45,7 +45,7 @@ pub enum Error {
     EmptyTxt,
     /// A character-string over 255 octets (encode side).
     CharStringTooLong,
-    /// RDATA over 65535 octets (encode side).
+    /// RDATA over 65535 octets: on encode, or on decode once the names in it are written out in full.
     RdataTooLong,
     /// An OPT record whose owner is not the root name.
     OptOwnerNotRoot,
