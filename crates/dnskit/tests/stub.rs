@@ -1207,3 +1207,22 @@ fn stub_an_empty_truncated_reply_keeps_its_code_without_tcp() {
         }
     }
 }
+
+#[test]
+fn stub_a_lookup_that_overlapped_a_failure_is_still_remembered() {
+    // Two silent servers: each lookup takes 30 seconds, and the second began before the first had failed.
+    let mut s = stub(Policy::default(), 2);
+    let run = |q: &mut Resolution, s: &mut StubResolver, begun: u64| {
+        for after in [0, 5, 10, 20] {
+            send(q, s, secs(begun + after));
+        }
+        done(q, s, secs(begun + 30)).unwrap_err();
+    };
+    let mut first = s.resolve(n("host.test"), Type::A, secs(0)).unwrap();
+    let mut second = s.resolve(n("host.test"), Type::A, secs(20)).unwrap();
+    run(&mut first, &mut s, 0);
+    run(&mut second, &mut s, 20);
+    // RFC 9520 3.2: the failure at 50 s is cached, for the first time again and not twice it.
+    assert_eq!(fail_at(&mut s, "host.test", secs(54)), Err(Failure::Cached));
+    assert_ne!(fail_at(&mut s, "host.test", secs(55)), Err(Failure::Cached));
+}

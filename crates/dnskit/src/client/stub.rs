@@ -416,8 +416,8 @@ impl StubResolver {
         }
         let max = caching.max.max(caching.first);
         let held = match self.failed.get(&key) {
-            // Another lookup that was already under way: the same outage, and nothing new about it.
-            Some(f) if started < f.expires => return,
+            // Another lookup that was already under way: the same outage, so remembered from now but no longer.
+            Some(f) if started < f.expires => f.held,
             Some(f) if started.saturating_sub(f.expires) <= max => f.held.saturating_mul(2),
             _ => caching.first,
         }
