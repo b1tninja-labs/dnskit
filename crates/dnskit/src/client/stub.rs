@@ -70,7 +70,7 @@ pub enum EdnsFallback {
 pub struct FailureCaching {
     /// How long the first failure of a question is remembered. Default 5 seconds; at least 1 second is required.
     pub first: Duration,
-    /// Each further failure doubles the time, up to this; a failure more than this long after the last one ran out
+    /// Each further failure doubles the time, up to this; a lookup begun more than this long after the last one ran out
     /// starts again at [`FailureCaching::first`]. Default 5 minutes, which is the most allowed. Under `first`, `first`
     /// is used.
     pub max: Duration,
@@ -418,7 +418,7 @@ impl StubResolver {
         let held = match self.failed.get(&key) {
             // Another lookup that was already under way: the same outage, and nothing new about it.
             Some(f) if started < f.expires => return,
-            Some(f) if now.saturating_sub(f.expires) <= max => f.held.saturating_mul(2),
+            Some(f) if started.saturating_sub(f.expires) <= max => f.held.saturating_mul(2),
             _ => caching.first,
         }
         .min(max);
@@ -441,6 +441,16 @@ impl StubResolver {
 struct Flight {
     pending: Pending<usize>,
     edns: bool,
+}
+
+/// The special use of `name`, when the policy keeps it off the wire.
+fn kept_local(name: &Name, names: LocalNames) -> Option<SpecialUse> {
+    SpecialUse::of(name).filter(|special| match special {
+        SpecialUse::Onion => names.onion,
+        SpecialUse::Local => names.local,
+        SpecialUse::Localhost => names.localhost,
+        SpecialUse::Invalid => names.invalid,
+    })
 }
 
 /// One question in progress.
@@ -575,8 +585,8 @@ impl Resolution {
                     self.over_tcp = true;
                     return None;
                 }
-                // Nothing to make do with, and nowhere to get it from this server.
-                if response.message.answers.is_empty() {
+                // Nothing to make do with, and nowhere to get it from this server. An error code is still read below.
+                if response.message.answers.is_empty() && response.rcode == Rcode::NOERROR {
                     self.flight = None;
                     self.advance(stub);
                     return None;
@@ -656,11 +666,10 @@ impl Resolution {
     /// The answer for a special-use name the policy keeps local.
     fn local(&self, names: LocalNames) -> Option<Result<Answer, Failure>> {
         let name = self.chain.last()?;
-        let (rcode, address) = match SpecialUse::of(name)? {
-            SpecialUse::Onion if names.onion => (Rcode::NXDOMAIN, None),
-            SpecialUse::Invalid if names.invalid => (Rcode::NXDOMAIN, None),
-            SpecialUse::Local if names.local => return Some(Err(Failure::MulticastName)),
-            SpecialUse::Localhost if names.localhost => {
+        let (rcode, address) = match kept_local(name, names)? {
+            SpecialUse::Onion | SpecialUse::Invalid => (Rcode::NXDOMAIN, None),
+            SpecialUse::Local => return Some(Err(Failure::MulticastName)),
+            SpecialUse::Localhost => {
                 let address = match self.qtype {
                     Type::A => Some(Rdata::A(Ipv4Addr::LOCALHOST)),
                     Type::AAAA => Some(Rdata::Aaaa(Ipv6Addr::LOCALHOST)),
@@ -668,7 +677,6 @@ impl Resolution {
                 };
                 (Rcode::NOERROR, address)
             }
-            _ => return None,
         };
         let records = address
             .map(|rdata| Record {
@@ -696,8 +704,11 @@ impl Resolution {
         // CNAME and ANY are asked about the name itself, so nothing is followed.
         let follow = !matches!(self.qtype, Type::CNAME | Type::ANY);
         if follow {
+            let names = stub.policy.local_names;
             (response.cname_chain, response.chain) =
-                walk_cnames(&response.message, stub.policy.max_cnames);
+                walk_cnames(&response.message, stub.policy.max_cnames, |name| {
+                    kept_local(name, names).is_some()
+                });
             let failure = match response.chain {
                 ChainStatus::Complete => None,
                 ChainStatus::Loop => Some(Failure::CnameLoop),

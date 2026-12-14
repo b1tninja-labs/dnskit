@@ -86,8 +86,13 @@ fn at_or_under(name: &Name, zone: &Name) -> bool {
             .all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
-/// The CNAME targets from the question name on, at most `limit` of them, and how the walk ended.
-pub(super) fn walk_cnames(message: &Message, limit: usize) -> (Vec<Name>, ChainStatus) {
+/// The CNAME targets from the question name on, at most `limit` of them, and how the walk ended. A target that `last`
+/// accepts ends it: nothing the message says beyond that name is read.
+pub(super) fn walk_cnames(
+    message: &Message,
+    limit: usize,
+    last: impl Fn(&Name) -> bool,
+) -> (Vec<Name>, ChainStatus) {
     let Some(question) = message.questions.first() else {
         return (Vec::new(), ChainStatus::Complete);
     };
@@ -108,6 +113,9 @@ pub(super) fn walk_cnames(message: &Message, limit: usize) -> (Vec<Name>, ChainS
             break;
         }
         names.push(target);
+        if last(target) {
+            break;
+        }
     }
     (names.into_iter().skip(1).cloned().collect(), status)
 }
@@ -153,7 +161,7 @@ impl Response {
         let rcode = message.rcode();
         let truncated = message.header.tc;
 
-        let (cname_chain, chain_status) = walk_cnames(&message, MAX_CNAME_CHAIN);
+        let (cname_chain, chain_status) = walk_cnames(&message, MAX_CNAME_CHAIN, |_| false);
         let names: Vec<&Name> = message
             .questions
             .first()

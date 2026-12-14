@@ -1107,3 +1107,103 @@ fn stub_a_new_name_has_its_own_send_count() {
     take(&mut q, &mut s, &reply);
     assert_eq!(send(&mut q, &mut s, secs(0)).name(), "b.test.");
 }
+
+#[test]
+fn stub_records_after_a_local_name_do_not_count() {
+    // A loop, or more hops than allowed, beyond the name the stub takes over.
+    for target in ["x.onion", "p.local"] {
+        for after in [
+            vec![cname(target, target)],
+            vec![cname(target, "a.test")],
+            std::iter::once(cname(target, "h0.test"))
+                .chain((0..9).map(|i| cname(&format!("h{i}.test"), &format!("h{}.test", i + 1))))
+                .collect(),
+        ] {
+            let mut s = stub(Policy::default(), 1);
+            let mut answers = vec![cname("a.test", target)];
+            answers.extend(after);
+            let mut q = replied(&mut s, "a.test", answers);
+            match done(&mut q, &mut s, secs(0)) {
+                Ok(answer) => assert_eq!(answer.rcode, Rcode::NXDOMAIN),
+                Err(failure) => assert_eq!(failure, Failure::MulticastName),
+            }
+            assert_eq!(q.name(), &n(target));
+        }
+    }
+}
+
+#[test]
+fn stub_backoff_grows_when_a_lookup_outlasts_the_longest_hold() {
+    let short = Policy {
+        failures: Some(FailureCaching {
+            first: secs(1),
+            max: secs(10),
+            capacity: 8,
+        }),
+        ..Policy::default()
+    };
+    let mut s = stub(short, 1);
+    let mut at = secs(0);
+    for held in [1, 2, 4] {
+        // The lookup itself takes 15 seconds.
+        let mut q = s.resolve(n("host.test"), Type::A, at).unwrap();
+        send(&mut q, &mut s, at);
+        send(&mut q, &mut s, at + secs(5));
+        let end = at + secs(15);
+        done(&mut q, &mut s, end).unwrap_err();
+        let last = end + Duration::from_millis(held * 1000 - 1);
+        assert_eq!(
+            fail_at(&mut s, "host.test", last),
+            Err(Failure::Cached),
+            "{held} s"
+        );
+        at = end + secs(held);
+    }
+}
+
+#[test]
+fn stub_an_empty_truncated_reply_keeps_its_code_without_tcp() {
+    let never = Policy {
+        tcp: TcpUse::Never,
+        ..Policy::default()
+    };
+    let mut s = stub(never, 1);
+    let mut q = start(&s, "gone.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut cut = sent.reply();
+    cut.header.tc = true;
+    cut.header.rcode = Rcode::NXDOMAIN;
+    take(&mut q, &mut s, &cut);
+    let answer = done(&mut q, &mut s, secs(0)).unwrap();
+    assert_eq!((answer.rcode, answer.truncated), (Rcode::NXDOMAIN, true));
+
+    let mut q = start(&s, "old.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut cut = formerr(&sent);
+    cut.header.tc = true;
+    take(&mut q, &mut s, &cut);
+    assert!(send(&mut q, &mut s, secs(0)).edns().is_none());
+
+    let mut q = start(&s, "broken.test");
+    loop {
+        match q.step(&mut s, secs(0), 7) {
+            Step::Send { message, .. } => {
+                let sent = Sent {
+                    server: 0,
+                    transport: Transport::Udp,
+                    query: Message::decode(&message).unwrap(),
+                    timeout: secs(1),
+                };
+                let mut cut = sent.reply();
+                cut.header.tc = true;
+                cut.header.rcode = Rcode::SERVFAIL;
+                take(&mut q, &mut s, &cut);
+            }
+            Step::Done(end) => {
+                let rcode = Some(Rcode::SERVFAIL);
+                assert_eq!(end, Err(Failure::NoAnswer { rcode }));
+                break;
+            }
+        }
+    }
+}
