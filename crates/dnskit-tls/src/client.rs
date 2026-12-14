@@ -1,7 +1,7 @@
 //! What the two transports share: one server, the connection kept to it, and the stub resolver that drives both.
 
 use std::io::ErrorKind;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use dnskit::client::stub::{Answer, Failure, Policy, Step, StubResolver, TcpUse};
@@ -181,6 +181,14 @@ impl<P: Protocol> Client<P> {
     ) -> Result<Self, Error> {
         if pins.is_empty() {
             return Err(Error::Config("at least one pin is needed".into()));
+        }
+        // TLS takes a name with a colon for an address and sends no SNI, so a port here would pass unnoticed.
+        if let Some(name) = &server_name {
+            if name.contains(':') && name.parse::<IpAddr>().is_err() {
+                return Err(Error::Config(format!(
+                    "the server name {name:?} is neither a host name nor an address"
+                )));
+            }
         }
         let mut config = Config::builder();
         config.server_name = server_name;

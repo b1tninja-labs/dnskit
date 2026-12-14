@@ -807,6 +807,94 @@ fn doh_never_speaks_in_the_clear() {
     assert!(!all.windows(4).any(|w| w == b"POST"));
 }
 
+/// A server that sends its answer with the first octets of a second response's record, and the rest of that record
+/// only once the next request has arrived. `TcpDriver` writes whole records, so this one drives the engine itself.
+fn serve_half_a_record() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        let mut number = 0;
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let key::PrivateKey::P256(key) = key::from_pem(KEY).unwrap() else {
+                panic!("a P-256 key");
+            };
+            let config = ServerConfig {
+                certificate_chain: vec![certificate()],
+                alpn: vec![b"http/1.1".to_vec()],
+                ..ServerConfig::default()
+            };
+            let inputs = random::server_inputs(&config.groups).unwrap();
+            let mut server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
+            let mut held = Vec::new();
+            let mut buffer = vec![0; 65536];
+            loop {
+                let n = match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                server.handle_input(&buffer[..n]).unwrap();
+                let flight = server.take_output();
+                stream.write_all(&flight).unwrap();
+                while let Some(event) = server.poll_event() {
+                    let tlskit::tls13::Event::ApplicationData(data) = event else {
+                        continue;
+                    };
+                    let Some((_, body)) = request(&data) else {
+                        continue;
+                    };
+                    let mut out = Vec::new();
+                    if !held.is_empty() {
+                        out.append(&mut held);
+                    } else if number == 0 {
+                        server
+                            .send_application_data(&ok(&answer(&body, 1)))
+                            .unwrap();
+                        out = server.take_output();
+                        server.send_application_data(&ok(&answer_two())).unwrap();
+                        held = server.take_output();
+                        out.extend(held.drain(..3));
+                    } else {
+                        server
+                            .send_application_data(&ok(&answer(&body, 2)))
+                            .unwrap();
+                        out = server.take_output();
+                    }
+                    // The client may have dropped this connection already.
+                    let _ = stream.write_all(&out);
+                    number += 1;
+                }
+            }
+        }
+    });
+    address
+}
+
+/// An answer to the question for `two.example.test`, made before it is asked.
+fn answer_two() -> Vec<u8> {
+    let query = [
+        &[0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0][..],
+        b"\x03two\x07example\x04test\x00\x00\x01\x00\x01",
+    ]
+    .concat();
+    answer(&query, 9)
+}
+
+#[test]
+fn doh_drops_a_connection_holding_part_of_a_record() {
+    let mut client = client(serve_half_a_record());
+    assert_eq!(
+        address(&lookup(&mut client, "one.example.test").unwrap()),
+        1
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        address(&lookup(&mut client, "two.example.test").unwrap()),
+        2
+    );
+    assert_eq!(client.connections(), 2);
+}
+
 #[test]
 fn doh_refuses_what_it_cannot_send() {
     let server = "127.0.0.1:443".parse().unwrap();
@@ -824,7 +912,14 @@ fn doh_refuses_what_it_cannot_send() {
         let result = client_for(None, path, vec![pin()]);
         assert!(matches!(result, Err(Error::Config(_))), "{path:?}");
     }
-    for sni in ["", "dns.example.test.", "dns example", "a/b"] {
+    for sni in [
+        "",
+        "dns.example.test.",
+        "dns example",
+        "a/b",
+        "dns.example.test:443",
+        "[::1]",
+    ] {
         let result = client_for(Some(sni), DOH_PATH, vec![pin()]);
         assert!(matches!(result, Err(Error::Config(_))), "{sni:?}");
     }

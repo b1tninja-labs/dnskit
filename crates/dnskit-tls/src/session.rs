@@ -17,6 +17,42 @@ pub(crate) struct Session {
     tls: tls::Client<Pinned>,
     socket: TcpStream,
     buffer: Vec<u8>,
+    records: Records,
+}
+
+/// Where the octets read so far end among TLS records. `tlskit` 0.1.0 keeps the start of a record to itself, and does
+/// not say that it has one.
+#[derive(Default)]
+struct Records {
+    header: [u8; 5],
+    /// Octets of the next header read so far.
+    have: usize,
+    /// Octets of the current record still to come.
+    body: usize,
+}
+
+impl Records {
+    fn take(&mut self, data: &[u8]) {
+        for &octet in data {
+            if self.body > 0 {
+                self.body -= 1;
+                continue;
+            }
+            if let Some(slot) = self.header.get_mut(self.have) {
+                *slot = octet;
+                self.have += 1;
+            }
+            if self.have == self.header.len() {
+                let [.., high, low] = self.header;
+                self.body = usize::from(u16::from_be_bytes([high, low]));
+                self.have = 0;
+            }
+        }
+    }
+
+    fn at_boundary(&self) -> bool {
+        self.have == 0 && self.body == 0
+    }
 }
 
 /// The time to `end`, which a socket call may take.
@@ -54,6 +90,7 @@ impl Session {
             tls,
             socket,
             buffer: vec![0; 16 * 1024 + 512],
+            records: Records::default(),
         };
         loop {
             match session.next_event(end) {
@@ -102,6 +139,7 @@ impl Session {
                 }
                 Ok(n) => {
                     let data = self.buffer.get(..n).unwrap_or_default();
+                    self.records.take(data);
                     if let Err(error) = self.tls.handle_input(data) {
                         // The alert TLS queued goes out first; a dead socket does not hide the cause.
                         let _ = self.flush(end);
@@ -140,9 +178,13 @@ impl Session {
         self.tls.alpn_protocol()
     }
 
-    /// Whether an idle connection has nothing waiting on it: no octet, no close and no event. Does not block.
+    /// Whether an idle connection has nothing waiting on it: no octet, no part of a record, no close and no event. Does
+    /// not block.
     pub(crate) fn is_quiet(&mut self) -> bool {
-        if self.tls.poll_event().is_some() || self.socket.set_nonblocking(true).is_err() {
+        if self.tls.poll_event().is_some()
+            || !self.records.at_boundary()
+            || self.socket.set_nonblocking(true).is_err()
+        {
             return false;
         }
         let seen = self.socket.peek(&mut [0]);
