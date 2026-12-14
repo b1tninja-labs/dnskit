@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dnskit-tls` (not published) has a DNS over HTTPS client (RFC 8484), `DohClient` and the `dnskit-doh` binary: `POST`
+  over HTTP/1.1 to a server authenticated by a pinned key, with the same padding, time limits and connection reuse as its
+  DNS over TLS client, and TTLs reduced by the response's `Age`.
 - `client::Query::authentic_data` and `Query::dnssec_ok` set AD and DO in a query. Nothing validates DNSSEC.
 - `wire::Rdata::Srv` and `wire::Rdata::Tlsa`, `wire::Type::SRV` and `wire::Type::TLSA`, and their zone-text forms. This
   breaks an exhaustive match on `Rdata`. Records of types 33 and 52 are no longer `Rdata::Unknown`: code matching that

@@ -120,17 +120,33 @@ impl Session {
         self.flush(end)
     }
 
-    /// The next application data.
-    pub(crate) fn recv(&mut self, end: Instant) -> Result<Vec<u8>, DriveError> {
+    /// The next application data, or `None` once the server has closed with `close_notify`. That is the only way the
+    /// data ends: a connection that stops without it is an error, since anything read may have been cut short.
+    pub(crate) fn recv(&mut self, end: Instant) -> Result<Option<Vec<u8>>, DriveError> {
         loop {
             match self.next_event(end)? {
-                Event::ApplicationData(data) => return Ok(data),
-                Event::PeerClosed => return Err(DriveError::Closed),
+                Event::ApplicationData(data) => return Ok(Some(data)),
+                Event::PeerClosed => return Ok(None),
                 Event::AlertReceived(a) => return Err(DriveError::AlertReceived(a)),
                 Event::TruncatedClose => return Err(DriveError::Truncated),
                 Event::AuthenticationNeeded => return Err(DriveError::AuthenticationNeeded),
                 Event::HandshakeComplete | Event::AlertSent(_) | Event::LegacyProtocol(_) => {}
             }
         }
+    }
+
+    /// The protocol the server chose by ALPN. `tlskit` 0.1.0 does not check it against what was offered.
+    pub(crate) fn alpn(&self) -> Option<Vec<u8>> {
+        self.tls.alpn_protocol()
+    }
+
+    /// Whether an idle connection has nothing waiting on it: no octet, no close and no event. Does not block.
+    pub(crate) fn is_quiet(&mut self) -> bool {
+        if self.tls.poll_event().is_some() || self.socket.set_nonblocking(true).is_err() {
+            return false;
+        }
+        let seen = self.socket.peek(&mut [0]);
+        self.socket.set_nonblocking(false).is_ok()
+            && matches!(seen, Err(e) if e.kind() == ErrorKind::WouldBlock)
     }
 }
