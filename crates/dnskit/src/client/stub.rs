@@ -50,10 +50,10 @@ pub enum TcpUse {
     Never,
 }
 
-/// When a query is sent again without its OPT record. Never while [`Policy::dnssec_ok`] is set, whatever this says:
-/// DO can only be asked for in an OPT, so there is nothing to fall back to (RFC 6891 6.2.2). A FORMERR with no
-/// question section does not match the query (RFC 5452 9.1), so a server that answers that way needs
-/// [`EdnsFallback::OnFormErrOrTimeout`].
+/// When a query is sent again without its OPT record. Never while [`Policy::dnssec_ok`] or [`Policy::padding`] is set,
+/// whatever this says: DO and padding travel only in an OPT, so a query without one would not be the one asked for
+/// (RFC 6891 6.2.2). A server that needs the fallback is then passed over. A FORMERR with no question section does not
+/// match the query (RFC 5452 9.1), so a server that answers that way needs [`EdnsFallback::OnFormErrOrTimeout`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EdnsFallback {
     /// When the server answers FORMERR with no OPT, as one without EDNS does (RFC 6891 7). The default.
@@ -134,7 +134,8 @@ pub struct Policy {
     /// When to use TCP.
     pub tcp: TcpUse,
     /// Pad queries to a multiple of this many octets (RFC 7830), 1 to 1024. For encrypted transports, where
-    /// RFC 8467 4.1 recommends 128; the stub cannot tell what the caller sends over, so the default is `None`.
+    /// RFC 8467 4.1 recommends 128; the stub cannot tell what the caller sends over, so the default is `None`. While
+    /// set, no query goes without its OPT record: see [`EdnsFallback`].
     pub padding: Option<u16>,
     /// Set RD. Default true: a stub asks a recursive resolver.
     pub recursion_desired: bool,
@@ -207,6 +208,11 @@ impl Departure {
 }
 
 impl Policy {
+    /// Whether a query may ever be sent again without its OPT record.
+    fn may_drop_opt(&self) -> bool {
+        self.edns_fallback != EdnsFallback::Never && !self.dnssec_ok && self.padding.is_none()
+    }
+
     /// What this policy does against an RFC; empty for the default.
     #[must_use]
     pub fn departures(&self) -> Vec<Departure> {
@@ -499,7 +505,7 @@ impl Resolution {
     pub fn step(&mut self, stub: &mut StubResolver, now: Duration, id: u16) -> Step {
         if let Some(flight) = self.flight.take() {
             if stub.policy.edns_fallback == EdnsFallback::OnFormErrOrTimeout
-                && !stub.policy.dnssec_ok
+                && stub.policy.may_drop_opt()
                 && flight.edns
             {
                 if let Some(no_edns) = self.no_edns.get_mut(self.server) {
@@ -609,8 +615,7 @@ impl Resolution {
         if response.rcode == Rcode::FORMERR
             && response.edns.is_none()
             && edns
-            && stub.policy.edns_fallback != EdnsFallback::Never
-            && !stub.policy.dnssec_ok
+            && stub.policy.may_drop_opt()
         {
             if let Some(no_edns) = self.no_edns.get_mut(self.server) {
                 *no_edns = true;

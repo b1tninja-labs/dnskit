@@ -48,6 +48,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- The stub no longer retries without the OPT record while `Policy::padding` is set, which sent the query unpadded after a
+  FORMERR or, with `EdnsFallback::OnFormErrOrTimeout`, a timeout. A server without EDNS is passed over. This covers
+  `dnskit-tls`, which always pads.
 - A compression pointer in the RDATA of one of those eight types is no longer copied into another message, where it
   pointed at unrelated data.
 - The responder answers NXDOMAIN for `.onion` names, not REFUSED or zone data (RFC 7686 section 2).

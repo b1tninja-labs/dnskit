@@ -1276,18 +1276,6 @@ fn stub_queries_are_padded_when_the_policy_says_so() {
         send(&mut q, &mut s, secs(0)).edns().unwrap().udp_payload,
         512
     );
-    // The retry without an OPT record after FORMERR stays without one: padding does not bring it back.
-    let mut s = stub(
-        Policy {
-            padding: Some(128),
-            ..Policy::default()
-        },
-        1,
-    );
-    let mut q = start(&s, "a.test");
-    let sent = send(&mut q, &mut s, secs(0));
-    take(&mut q, &mut s, &formerr(&sent));
-    assert!(send(&mut q, &mut s, secs(0)).edns().is_none());
     for bad in [0, 1025] {
         let policy = Policy {
             padding: Some(bad),
@@ -1297,6 +1285,46 @@ fn stub_queries_are_padded_when_the_policy_says_so() {
             StubResolver::new(policy, 1).unwrap_err(),
             PolicyError::PaddingBlock(bad)
         );
+    }
+}
+
+#[test]
+fn stub_no_edns_fallback_while_queries_are_to_be_padded() {
+    // RFC 6891 6.2.2: padding is signalled only through EDNS, so a retry without OPT would go out unpadded.
+    for edns_fallback in [EdnsFallback::OnFormErr, EdnsFallback::OnFormErrOrTimeout] {
+        let policy = Policy {
+            edns_fallback,
+            padding: Some(128),
+            attempts: 1,
+            ..Policy::default()
+        };
+        let mut s = stub(policy.clone(), 2);
+        let mut q = start(&s, "a.test");
+        let sent = send(&mut q, &mut s, secs(0));
+        take(&mut q, &mut s, &formerr(&sent));
+        // The server that cannot take the padded query is passed over.
+        let next = send(&mut q, &mut s, secs(0));
+        assert_eq!(next.server, 1);
+        take(&mut q, &mut s, &formerr(&next));
+        assert_eq!(
+            done(&mut q, &mut s, secs(0)),
+            Err(Failure::NoAnswer {
+                rcode: Some(Rcode::FORMERR)
+            })
+        );
+
+        // Silence does not drop it either.
+        let mut s = stub(
+            Policy {
+                attempts: 2,
+                ..policy
+            },
+            1,
+        );
+        let mut q = start(&s, "a.test");
+        send(&mut q, &mut s, secs(0));
+        let again = send(&mut q, &mut s, secs(0));
+        assert_eq!(again.edns().expect("OPT").options.len(), 1);
     }
 }
 
