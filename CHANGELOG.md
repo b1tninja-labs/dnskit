@@ -40,6 +40,10 @@ All notable changes to this project are recorded here. The format follows
 - A compression pointer in the RDATA of one of those eight types is no longer copied into another message, where it
   pointed at unrelated data.
 - The responder answers NXDOMAIN for `.onion` names, not REFUSED or zone data (RFC 7686 section 2).
+- The responder answers `.localhost` and `.invalid` names itself (RFC 6761 sections 6.3 and 6.4): the loopback address
+  for A and AAAA queries of a `.localhost` name and no data for other types, and NXDOMAIN for `.invalid`. They used to
+  be REFUSED, or served from a loaded zone. A zone loaded under either name still loads but its records are no longer
+  served, and a CNAME, NS or MX target under either name is no longer followed or added.
 - The responder judges the OPT record before the opcode and question count: an unsupported EDNS version is now
   BADVERS and a second or malformed OPT is FORMERR on a message that used to get NOTIMP or a QDCOUNT FORMERR
   (RFC 6891 sections 6.1.1 and 6.1.3).

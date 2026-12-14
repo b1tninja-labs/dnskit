@@ -27,7 +27,9 @@
 //!
 //! - A QCLASS other than IN is REFUSED, as is a name below no loaded zone, and AXFR and IXFR. REFUSED never says
 //!   which zones exist.
-//! - A name in `.onion` is NXDOMAIN with AA clear, loaded zones notwithstanding (RFC 7686 2).
+//! - A name in `.onion` or `.invalid` is NXDOMAIN, and a name in `.localhost` is the loopback address for A and AAAA
+//!   and no data for any other type, loaded zones notwithstanding (RFC 7686 2; RFC 6761 6.3, 6.4). AA is clear, there is
+//!   no SOA and the TTL is 0. A CNAME, NS or MX target under one of the three is not looked up.
 //! - The OPT record is judged first: a malformed or second OPT is FORMERR and a higher EDNS version is BADVERS,
 //!   whatever the opcode and question count (RFC 6891 6.1.1, 6.1.3).
 //! - OPCODE other than 0 is otherwise NOTIMP with the question echoed when it is one parseable question, whatever
@@ -45,12 +47,14 @@
 //! - Flags: ID, OPCODE and RD are copied; QR set; AA set for answers from a loaded zone; RA, the reserved bit, AD and
 //!   CD are always clear.
 
+use crate::client::SpecialUse;
 use crate::wire::{
     Class, Counts, Edns, EncodeOptions, Header, Message, Name, Opcode, Question, Rcode, Rdata,
     Record, Ttl, Type, peek_question,
 };
 use crate::zone::{Lookup, Node, RrSet, Zone, ZoneSet};
 use std::collections::BTreeSet;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
 /// The most CNAME records one answer carries for one question.
 pub const MAX_CNAME_HOPS: usize = 8;
@@ -309,10 +313,12 @@ impl Responder {
         if matches!(q.qtype, Type::AXFR | Type::IXFR) || q.qclass != Class::IN {
             return refused();
         }
-        // RFC 7686 2: an authoritative server MUST answer NXDOMAIN for `.onion`, whatever zones are loaded. No zone
-        // here is its authority, so AA is clear and there is no SOA.
-        if is_onion(&q.name) {
-            return Body::rcode(Rcode::NXDOMAIN);
+        // RFC 7686 2 (MUST for `.onion`) and RFC 6761 6.3, 6.4 items 5 and 6 (SHOULD): the answer is fixed by the
+        // protocol, whatever zones are loaded. No zone here is its authority, so AA is clear and there is no SOA.
+        match SpecialUse::of(&q.name) {
+            Some(SpecialUse::Onion | SpecialUse::Invalid) => return Body::rcode(Rcode::NXDOMAIN),
+            Some(SpecialUse::Localhost) => return localhost_body(q),
+            Some(SpecialUse::Local) | None => {}
         }
         let Some(zone) = self.zones.find_zone(&q.name) else {
             return refused();
@@ -384,7 +390,7 @@ impl Responder {
                         return body;
                     };
                     if seen.contains(target)
-                        || is_onion(target)
+                        || answered_by_rule(target)
                         || self.zones.find_zone(target).is_none()
                     {
                         return body;
@@ -421,7 +427,7 @@ impl Responder {
             else {
                 continue;
             };
-            if !done.insert(target) || is_onion(target) {
+            if !done.insert(target) || answered_by_rule(target) {
                 continue;
             }
             let Some(node) = self.zones.find_zone(target).and_then(|z| z.node(target)) else {
@@ -575,11 +581,30 @@ impl Responder {
     }
 }
 
-/// Whether `name` is `onion` or below it.
-fn is_onion(name: &Name) -> bool {
-    name.labels()
-        .last()
-        .is_some_and(|label| label.eq_ignore_ascii_case(b"onion"))
+/// Whether `name` is answered by a fixed rule, so that no zone data is served for it.
+fn answered_by_rule(name: &Name) -> bool {
+    matches!(
+        SpecialUse::of(name),
+        Some(SpecialUse::Onion | SpecialUse::Localhost | SpecialUse::Invalid)
+    )
+}
+
+/// RFC 6761 6.3 item 4: the loopback address for an address query, an immediate negative response for any other type.
+fn localhost_body(q: &Question) -> Body {
+    let rdata = match q.qtype {
+        Type::A => Rdata::A(Ipv4Addr::LOCALHOST),
+        Type::AAAA => Rdata::Aaaa(Ipv6Addr::LOCALHOST),
+        _ => return Body::default(),
+    };
+    Body {
+        answers: vec![vec![Record {
+            name: q.name.clone(),
+            class: Class::IN,
+            ttl: Ttl::from_wire(0),
+            rdata,
+        }]],
+        ..Body::default()
+    }
 }
 
 fn header_for(frame: &Frame, body: &Body, tc: bool) -> Header {

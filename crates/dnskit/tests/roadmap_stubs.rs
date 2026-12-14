@@ -96,9 +96,7 @@ fn int_uefi_capture() {}
 #[ignore = "int.limits: not built"]
 fn int_limits() {}
 
-#[test]
-#[ignore = "resp.special-use: not built"]
-fn resp_special_use() {}
+// resp.special-use: built, see crates/dnskit/tests/server_special.rs
 
 // dns.rdata.decompress: built, see crates/dnskit/tests/rdata_decompress.rs
 

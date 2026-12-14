@@ -59,7 +59,7 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 | RFC 9210 (BCP 235) | DNS Transport over TCP - Operational Requirements | Best Current Practice, current; updates RFC 1123, 1536 | normative sentences read by a research subagent: servers serve UDP and TCP, per-source limits and idle timeouts allowed (`int.limits`) |
 | RFC 6895 (BCP 42) | DNS IANA Considerations | Best Current Practice, current; obsoletes RFC 6195; updates RFC 1183, 2845, 2930, 3597 | 2, 2.2, 2.3, 3.1 read by a research subagent (header bits Z/AD/CD, opcodes, RCODE 16, meta-TYPEs); these are 2013 values and `src.iana` still checks them against the registry |
 | RFC 2606 (BCP 32) | Reserved Top Level DNS Names | Best Current Practice, current; updated by RFC 6761 | `.test`, `.example`, `.invalid`, `.localhost` (2); `zone.lab-domain` |
-| RFC 6761 | Special-Use Domain Names | Proposed Standard, current; updates RFC 1918, 2606 | 6.2 `test.`: authoritative servers answer negatively by default unless configured otherwise |
+| RFC 6761 | Special-Use Domain Names | Proposed Standard, current; updates RFC 1918, 2606 | 6.2 `test.`: authoritative servers answer negatively by default unless configured otherwise; 6.3, 6.4: they SHOULD answer `localhost.` with loopback and `invalid.` with NXDOMAIN for `resp.special-use` |
 | RFC 8914 | Extended DNS Errors | Proposed Standard, current | status only; not built |
 | RFC 10029 | DNS Multiple QTYPEs | Proposed Standard (2026-07) | an EDNS option; does **not** change QDCOUNT or RFC 9619; not built |
 | RFC 10001 (BCP 91) | DNS Transport in Mixed IPv4/IPv6 Environments | Best Current Practice (2026-08), obsoletes RFC 3901 | status only |
