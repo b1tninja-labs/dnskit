@@ -39,7 +39,7 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 ## What it is not
 
 The full table, with reasons, is in `PLAN.md`. In short, not built: recursion, forwarding and caching; DNSSEC;
-zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO; DNS Cookies; delegation and referrals; mDNS, LLMNR and DNS-SD;
+zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO in the library; DNS Cookies; delegation and referrals; mDNS, LLMNR and DNS-SD;
 dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
 
 ## Usage
@@ -80,6 +80,9 @@ assert!(matches!(message.answers[0].rdata, Rdata::A(a) if a.to_string() == "192.
 
 The command-line tool `dnskit-cli` (binary `dnskit`) decodes messages, encodes queries and runs the same
 responder over a zone file: `dnskit answer --zone lab.zone boot.lab.test A`.
+
+`crates/dnskit-tls` (not published) carries the stub resolver over DNS over TLS, with the server's key pinned; its
+TLS dependencies stay out of the library. See its `README.md`.
 
 ## Develop
 

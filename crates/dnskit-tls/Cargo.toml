@@ -1,0 +1,25 @@
+[package]
+name = "dnskit-tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "DNS over TLS for the dnskit stub resolver, with the server authenticated by a pinned public key."
+repository = "https://github.com/b1tninja-labs/dnskit"
+readme = "README.md"
+# The TLS dependencies stay out of the published library: this crate is not for crates.io.
+publish = false
+
+[[bin]]
+name = "dnskit-dot"
+path = "src/main.rs"
+doc = false
+
+[dependencies]
+dnskit = { version = "0.1.1", path = "../dnskit" }
+tlskit = "0.1.0"
+tlskit-io = "0.1.0"
+tlskit-pki = "0.1.0"
+
+[lints]
+workspace = true

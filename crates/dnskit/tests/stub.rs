@@ -10,8 +10,8 @@ use dnskit::client::stub::{
 };
 use dnskit::client::{IgnoreReason, Negative, Response, SpecialUse, Transport};
 use dnskit::wire::{
-    Edns, EncodeOptions, Header, Message, Name, PresentationError, Rcode, Rdata, Record, Soa, Ttl,
-    Type,
+    Edns, EncodeOptions, Header, Message, Name, OptionCode, PresentationError, Rcode, Rdata,
+    Record, Soa, Ttl, Type,
 };
 
 fn n(s: &str) -> Name {
@@ -1225,4 +1225,68 @@ fn stub_a_lookup_that_overlapped_a_failure_is_still_remembered() {
     // RFC 9520 3.2: the failure at 50 s is cached, for the first time again and not twice it.
     assert_eq!(fail_at(&mut s, "host.test", secs(54)), Err(Failure::Cached));
     assert_ne!(fail_at(&mut s, "host.test", secs(55)), Err(Failure::Cached));
+}
+
+#[test]
+fn stub_queries_are_padded_when_the_policy_says_so() {
+    // RFC 8467 4.1: queries padded to a multiple of 128; RFC 7830: a PADDING option of zero octets.
+    let padded = Policy {
+        padding: Some(128),
+        ..Policy::default()
+    };
+    let mut s = stub(padded, 1);
+    for name in [
+        "a.test",
+        &format!("{}.{}.test", "x".repeat(63), "y".repeat(40)),
+    ] {
+        let mut q = s.resolve(n(name), Type::A, secs(0)).unwrap();
+        let Step::Send { message, .. } = q.step(&mut s, secs(0), 7) else {
+            panic!("a send");
+        };
+        assert_eq!(message.len() % 128, 0, "{name}: {}", message.len());
+        let opt = Message::decode(&message).unwrap().edns().unwrap().unwrap();
+        let [option] = opt.options.as_slice() else {
+            panic!("one option");
+        };
+        assert_eq!(option.code, OptionCode::PADDING);
+        assert!(option.data.iter().all(|&b| b == 0));
+    }
+    // Off by default, and it brings an OPT of its own.
+    let mut s = stub(Policy::default(), 1);
+    let mut q = start(&s, "a.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    assert_eq!(sent.edns().unwrap().options.len(), 0);
+    let bare = Policy {
+        padding: Some(128),
+        edns_payload: None,
+        ..Policy::default()
+    };
+    let mut s = stub(bare, 1);
+    let mut q = start(&s, "a.test");
+    assert_eq!(
+        send(&mut q, &mut s, secs(0)).edns().unwrap().udp_payload,
+        512
+    );
+    // The retry without an OPT record after FORMERR stays without one: padding does not bring it back.
+    let mut s = stub(
+        Policy {
+            padding: Some(128),
+            ..Policy::default()
+        },
+        1,
+    );
+    let mut q = start(&s, "a.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    take(&mut q, &mut s, &formerr(&sent));
+    assert!(send(&mut q, &mut s, secs(0)).edns().is_none());
+    for bad in [0, 1025] {
+        let policy = Policy {
+            padding: Some(bad),
+            ..Policy::default()
+        };
+        assert_eq!(
+            StubResolver::new(policy, 1).unwrap_err(),
+            PolicyError::PaddingBlock(bad)
+        );
+    }
 }

@@ -1,0 +1,186 @@
+//! `DotClient` against a TLS server on the loopback address. The key and certificate in `tests/data` were made for
+//! this test and protect nothing.
+
+use std::net::{SocketAddr, TcpListener};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use dnskit::client::stub::{Failure, Policy};
+use dnskit::stream::{self, Reassembler};
+use dnskit::wire::{Class, EncodeOptions, Message, Name, Rdata, Record, Ttl, Type};
+use dnskit_tls::{DotClient, Error, Pin, Refusal};
+use tlskit::signer::EcdsaSigner;
+use tlskit::tls13_server::{Server, ServerConfig};
+use tlskit_io::clock::MonotonicClock;
+use tlskit_io::random;
+use tlskit_io::tcp::TcpDriver;
+use tlskit_pki::{key, pem};
+
+const CERTIFICATE: &str = include_str!("data/server.pem");
+const KEY: &str = include_str!("data/server.key");
+/// A key that is not the certificate's.
+const OTHER_KEY: &str = include_str!("data/other.key");
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn certificate() -> Vec<u8> {
+    pem::parse_one(CERTIFICATE).unwrap().data.clone()
+}
+
+/// Serve `connections` connections one after another, answering at most `per` queries on each before closing it.
+/// The queries received are reported on the channel.
+fn serve(
+    key: &'static str,
+    connections: usize,
+    per: usize,
+) -> (SocketAddr, mpsc::Receiver<Vec<u8>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, queries) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming().take(connections) {
+            let key::PrivateKey::P256(key) = key::from_pem(key).unwrap() else {
+                panic!("a P-256 key");
+            };
+            let config = ServerConfig {
+                certificate_chain: vec![certificate()],
+                ..ServerConfig::default()
+            };
+            let inputs = random::server_inputs(&config.groups).unwrap();
+            let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
+            let mut driver =
+                TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
+            if driver.handshake(WAIT).is_err() {
+                continue;
+            }
+            let mut messages = Reassembler::default();
+            let mut answered = 0;
+            while answered < per {
+                let Ok(Some(data)) = driver.recv(WAIT) else {
+                    break;
+                };
+                let mut input = data.as_slice();
+                while let Some(message) = messages.next_message(&mut input).unwrap() {
+                    driver
+                        .send(&stream::frame(&reply(&message)).unwrap())
+                        .unwrap();
+                    sender.send(message).unwrap();
+                    answered += 1;
+                }
+            }
+            let _ = driver.close();
+        }
+    });
+    (address, queries)
+}
+
+fn reply(query: &[u8]) -> Vec<u8> {
+    let mut message = Message::decode(query).unwrap();
+    message.header.qr = true;
+    message.header.ra = true;
+    message.additional.clear();
+    let question = message.questions[0].clone();
+    message.answers = vec![Record {
+        name: question.name,
+        class: Class::IN,
+        ttl: Ttl::from_wire(60),
+        rdata: Rdata::A([192, 0, 2, 1].into()),
+    }];
+    message.encode(&EncodeOptions::default()).unwrap().bytes
+}
+
+fn client(server: SocketAddr, pin: Pin) -> DotClient {
+    let policy = Policy {
+        attempts: 1,
+        ..Policy::default()
+    };
+    DotClient::new(server, Some("dnskit.test".into()), vec![pin], policy).unwrap()
+}
+
+fn name(text: &str) -> Name {
+    Name::from_presentation(text).unwrap()
+}
+
+#[test]
+fn dot_asks_twice_on_one_connection_with_padded_queries() {
+    let (server, queries) = serve(KEY, 1, 2);
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    for host in ["one.example.test", "two.example.test"] {
+        let answer = client.resolve(name(host), Type::A).unwrap().unwrap();
+        assert_eq!(answer.records[0].rdata, Rdata::A([192, 0, 2, 1].into()));
+        assert_eq!(queries.recv_timeout(WAIT).unwrap().len(), 128);
+    }
+    assert_eq!(client.connections(), 1);
+}
+
+#[test]
+fn dot_opens_again_after_the_server_closes() {
+    let (server, _queries) = serve(KEY, 2, 1);
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    for host in ["one.example.test", "two.example.test"] {
+        assert!(
+            client.resolve(name(host), Type::A).unwrap().is_ok(),
+            "{host}"
+        );
+    }
+    assert_eq!(client.connections(), 2);
+}
+
+#[test]
+fn dot_sends_nothing_to_a_server_with_another_key() {
+    let (server, queries) = serve(KEY, 1, 1);
+    let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    let mut client = client(server, wrong);
+    let refused = client.resolve(name("one.example.test"), Type::A);
+    let real = Pin::of_certificate(&certificate()).unwrap();
+    assert!(
+        matches!(&refused, Err(Error::Refused(Refusal::PinMismatch(p))) if *p == real),
+        "{refused:?}"
+    );
+    assert!(queries.recv_timeout(Duration::from_millis(500)).is_err());
+    assert_eq!(client.connections(), 0);
+}
+
+#[test]
+fn dot_refuses_the_pinned_certificate_without_its_key() {
+    let (server, queries) = serve(OTHER_KEY, 1, 1);
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    let refused = client.resolve(name("one.example.test"), Type::A);
+    assert!(
+        matches!(refused, Err(Error::Refused(Refusal::Signature))),
+        "{refused:?}"
+    );
+    assert!(queries.recv_timeout(Duration::from_millis(500)).is_err());
+}
+
+#[test]
+fn dot_reports_a_server_that_is_not_there() {
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut client = client(closed, Pin::of_certificate(&certificate()).unwrap());
+    let end = client.resolve(name("one.example.test"), Type::A).unwrap();
+    assert_eq!(end, Err(Failure::NoAnswer { rcode: None }));
+    assert!(client.last_error().is_some());
+}
+
+#[test]
+fn dot_pin_text_and_configuration() {
+    let pin = Pin::of_certificate(&certificate()).unwrap();
+    // The value `openssl pkey -pubout | openssl dgst -sha256 -binary | openssl base64` gives for server.key.
+    assert_eq!(
+        pin.to_string(),
+        "OkCoZLDeKGGlGxCMfmhTZJnb+K91RmUVTiwkDfRJc3E="
+    );
+    assert_eq!(Pin::parse(&pin.to_string()).unwrap(), pin);
+    for bad in ["", "abc=", "OkCoZLDeKGGlGxCMfmhTZJnb+K91RmUVTiwkDfRJc3E"] {
+        assert!(Pin::parse(bad).is_err(), "{bad}");
+    }
+    let server = "127.0.0.1:853".parse().unwrap();
+    assert!(matches!(
+        DotClient::new(server, None, Vec::new(), Policy::default()),
+        Err(Error::Config(_))
+    ));
+}

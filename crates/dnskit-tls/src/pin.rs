@@ -1,0 +1,118 @@
+//! Authenticating a server by the SHA-256 of its public key (RFC 7858 4.2), and by nothing else.
+
+use std::fmt;
+
+use tlskit::auth::{Authenticator, ServerAuth, Verdict};
+use tlskit::{Alert, sigverify};
+use tlskit_pki::spki;
+
+/// A pin: the base64 SHA-256 of a `SubjectPublicKeyInfo`, the text RFC 7469 2.4 and most `DoT` servers publish.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pin(String);
+
+impl Pin {
+    /// Read a pin as written: 44 base64 characters ending in `=`.
+    ///
+    /// # Errors
+    ///
+    /// A message when the text cannot be the base64 of 32 octets.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let body = text.strip_suffix('=').unwrap_or_default();
+        let base64 = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
+        if body.len() == 43 && body.bytes().all(base64) {
+            Ok(Self(text.to_owned()))
+        } else {
+            Err(format!(
+                "{text}: a pin is the base64 SHA-256 of a public key"
+            ))
+        }
+    }
+
+    /// The pin of the public key in a DER certificate.
+    ///
+    /// # Errors
+    ///
+    /// A message when the certificate cannot be read.
+    pub fn of_certificate(der: &[u8]) -> Result<Self, String> {
+        let digest = spki::spki_fingerprint_of_certificate(der).map_err(|e| e.to_string())?;
+        Ok(Self(spki::pin_text(&digest)))
+    }
+}
+
+impl fmt::Display for Pin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why a server was turned away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Its certificate is missing or cannot be read, or its key is of a kind that cannot be checked (RSA, P-256 and
+    /// P-384 can).
+    Certificate,
+    /// Its public key has this pin, which is not one of those given.
+    PinMismatch(Pin),
+    /// The key is pinned, but the handshake signature does not verify: the peer does not hold the private key.
+    Signature,
+}
+
+impl fmt::Display for Refusal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Certificate => f.write_str("the server's certificate cannot be used"),
+            Self::PinMismatch(pin) => {
+                write!(f, "the server's key has pin {pin}, which was not given")
+            }
+            Self::Signature => {
+                f.write_str("the server showed the pinned key but did not prove it holds it")
+            }
+        }
+    }
+}
+
+/// The trust decision: the leaf's key is pinned and the handshake is signed with it. Names, issuers and dates are
+/// not looked at, which is what a pin means.
+pub(crate) struct Pinned {
+    pins: Vec<Pin>,
+    pub(crate) refusal: Option<Refusal>,
+}
+
+impl Pinned {
+    pub(crate) fn new(pins: Vec<Pin>) -> Self {
+        Self {
+            pins,
+            refusal: None,
+        }
+    }
+
+    fn check(&self, auth: &ServerAuth<'_>) -> Result<(), (Refusal, Alert)> {
+        let unusable = (Refusal::Certificate, Alert::BadCertificate);
+        let leaf = auth.certificates.first().ok_or(unusable.clone())?;
+        let pin = Pin::of_certificate(leaf).map_err(|_| unusable.clone())?;
+        if !self.pins.contains(&pin) {
+            return Err((Refusal::PinMismatch(pin), Alert::BadCertificate));
+        }
+        let key = spki::public_key_of_certificate(leaf).map_err(|_| unusable)?;
+        sigverify::verify(
+            auth.scheme,
+            &key.material(),
+            auth.signed_content,
+            auth.signature,
+            auth.version,
+        )
+        .map_err(|_| (Refusal::Signature, Alert::DecryptError))
+    }
+}
+
+impl Authenticator for Pinned {
+    fn authenticate_server(&mut self, auth: &ServerAuth<'_>) -> Verdict {
+        match self.check(auth) {
+            Ok(()) => Verdict::Accept,
+            Err((refusal, alert)) => {
+                self.refusal = Some(refusal);
+                Verdict::Reject(alert)
+            }
+        }
+    }
+}

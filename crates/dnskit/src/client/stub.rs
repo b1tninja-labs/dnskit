@@ -133,6 +133,9 @@ pub struct Policy {
     pub edns_fallback: EdnsFallback,
     /// When to use TCP.
     pub tcp: TcpUse,
+    /// Pad queries to a multiple of this many octets (RFC 7830), 1 to 1024. For encrypted transports, where
+    /// RFC 8467 4.1 recommends 128; the stub cannot tell what the caller sends over, so the default is `None`.
+    pub padding: Option<u16>,
     /// Set RD. Default true: a stub asks a recursive resolver.
     pub recursion_desired: bool,
     /// Set AD in queries, asking to be told whether the resolver validated (RFC 6840 5.7). Default false.
@@ -158,6 +161,7 @@ impl Default for Policy {
             edns_payload: Some(1232),
             edns_fallback: EdnsFallback::OnFormErr,
             tcp: TcpUse::OnTruncation,
+            padding: None,
             recursion_desired: true,
             authentic_data: false,
             dnssec_ok: false,
@@ -241,6 +245,8 @@ pub enum PolicyError {
     Zero,
     /// `edns_payload` is under 512.
     PayloadTooSmall(u16),
+    /// `padding` is not 1 to 1024.
+    PaddingBlock(u16),
 }
 
 impl fmt::Display for PolicyError {
@@ -251,6 +257,7 @@ impl fmt::Display for PolicyError {
                 f.write_str("attempts, backoff, timeouts and the deadline must not be zero")
             }
             Self::PayloadTooSmall(n) => write!(f, "EDNS payload size {n} is under 512"),
+            Self::PaddingBlock(n) => write!(f, "padding block {n} is not 1 to 1024"),
         }
     }
 }
@@ -359,6 +366,9 @@ impl StubResolver {
         }
         if let Some(n) = policy.edns_payload.filter(|&n| n < MIN_EDNS_PAYLOAD) {
             return Err(PolicyError::PayloadTooSmall(n));
+        }
+        if let Some(n) = policy.padding.filter(|n| !(1..=1024).contains(n)) {
+            return Err(PolicyError::PaddingBlock(n));
         }
         Ok(Self {
             policy,
@@ -633,6 +643,9 @@ impl Resolution {
             }
             // DO travels in the OPT, so asking for it brings one even with no payload size set.
             query = query.dnssec_ok(policy.dnssec_ok);
+            if let Some(block) = policy.padding {
+                query = query.padding(block);
+            }
         }
         let message = query.encode().ok()?;
         Some((query, message))

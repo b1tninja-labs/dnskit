@@ -1,6 +1,7 @@
 use super::Error;
 use crate::wire::{
-    Class, Edns, EncodeOptions, Header, Message, Name, Opcode, Question, Rcode, Type,
+    Class, Edns, EdnsOption, EncodeOptions, HEADER_LEN, Header, Message, Name, Opcode, OptionCode,
+    Question, Rcode, Type,
 };
 
 /// The smallest EDNS UDP payload size a query may state (RFC 6891 6.2.5).
@@ -22,6 +23,7 @@ pub struct Query {
     edns_payload: Option<u16>,
     authentic_data: bool,
     dnssec_ok: bool,
+    padding: Option<u16>,
 }
 
 impl Query {
@@ -44,6 +46,7 @@ impl Query {
             edns_payload: None,
             authentic_data: false,
             dnssec_ok: false,
+            padding: None,
         })
     }
 
@@ -76,6 +79,19 @@ impl Query {
     pub fn dnssec_ok(mut self, dnssec_ok: bool) -> Self {
         self.dnssec_ok = dnssec_ok;
         if dnssec_ok {
+            self.edns_payload.get_or_insert(MIN_EDNS_PAYLOAD);
+        }
+        self
+    }
+
+    /// Pad the query with the EDNS(0) Padding option (RFC 7830) so that its length is a multiple of `block` octets,
+    /// which hides how long the name is on an encrypted transport. RFC 8467 4.1 recommends 128 for queries. It does
+    /// nothing for privacy over cleartext. Like [`Query::dnssec_ok`] it adds an OPT record if there is none; a `block`
+    /// of 0 pads nothing.
+    #[must_use]
+    pub fn padding(mut self, block: u16) -> Self {
+        self.padding = (block > 0).then_some(block);
+        if self.padding.is_some() {
             self.edns_payload.get_or_insert(MIN_EDNS_PAYLOAD);
         }
         self
@@ -114,6 +130,15 @@ impl Query {
     /// The query as a [`Message`].
     #[must_use]
     pub fn to_message(&self) -> Message {
+        let options = self.padding.map_or_else(Vec::new, |block| {
+            // Header, question (name, type, class), OPT record without options, and the option's own header.
+            let unpadded = HEADER_LEN + self.question.name.wire_len() + 4 + 11 + 4;
+            let block = usize::from(block);
+            vec![EdnsOption {
+                code: OptionCode::PADDING,
+                data: vec![0; (block - unpadded % block) % block],
+            }]
+        });
         let additional = self
             .edns_payload
             .map(|udp_payload| {
@@ -122,7 +147,7 @@ impl Query {
                     extended_rcode: 0,
                     version: 0,
                     flags: if self.dnssec_ok { 0x8000 } else { 0 },
-                    options: Vec::new(),
+                    options,
                 }
                 .to_record()
             })

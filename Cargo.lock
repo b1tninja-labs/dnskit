@@ -3,6 +3,12 @@
 version = 4
 
 [[package]]
+name = "berkit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f7056dfee90262eb8022462ddd5116c8df3d080a66a09d3970cb8b5cc77e6d4"
+
+[[package]]
 name = "dnskit"
 version = "0.1.1"
 
@@ -11,4 +17,58 @@ name = "dnskit-cli"
 version = "0.1.1"
 dependencies = [
  "dnskit",
+]
+
+[[package]]
+name = "dnskit-tls"
+version = "0.1.1"
+dependencies = [
+ "dnskit",
+ "tlskit",
+ "tlskit-io",
+ "tlskit-pki",
+]
+
+[[package]]
+name = "pemkit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c71fab7e59501a23cf3e7c0ff8651e3b25d345d90fdd783d960aa6c09775bb0e"
+dependencies = [
+ "berkit",
+]
+
+[[package]]
+name = "tlskit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "446f0f694d701f0443c0dba9af59de5fd2510206a7104049f554f6dfbfda2033"
+
+[[package]]
+name = "tlskit-io"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dcd14dad289dc9083dea97535ef4671df9260b0ab6d4b1f2a8470a15b5443adc"
+dependencies = [
+ "tlskit",
+]
+
+[[package]]
+name = "tlskit-pki"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39fa00cb0ca5abdea0d47013aecd1b04c62196dbad5b1a3b2c451018789617b6"
+dependencies = [
+ "pemkit",
+ "tlskit",
+ "x509kit",
+]
+
+[[package]]
+name = "x509kit"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42b716b2390a78c27d31caa19edb41e609d9d843b738287419f0a32d67adf570"
+dependencies = [
+ "berkit",
 ]
