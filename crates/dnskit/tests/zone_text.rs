@@ -395,7 +395,7 @@ fn zone_model_errors_get_the_record_line() {
 
 #[test]
 fn warnings_survive_the_load() {
-    let t = "$ORIGIN example.org.\n$TTL 5\n@ SOA n h 1 2 3 4 5\n";
+    let t = "$ORIGIN example.org.\n$TTL 5\n@ SOA n h 1 2 3 4 5\n@ NS ns.example.net.\n";
     let z = parse(t.as_bytes()).unwrap();
     assert_eq!(z.warnings().len(), 1);
 }

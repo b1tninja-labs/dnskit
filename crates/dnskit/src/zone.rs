@@ -1,5 +1,5 @@
 //! Static zones: the model, load-time validation and the pure lookup (rows `zone.model`, `zone.validate`,
-//! `zone.ttl.rrset`, `zone.ent`, `zone.wildcard`, `zone.lookup`, `zone.lab-domain`).
+//! `zone.ttl.rrset`, `zone.ent`, `zone.wildcard`, `zone.lookup`, `zone.lab-domain`, `zone.ns-mx`).
 //!
 //! A [`Zone`] is built once with a [`ZoneBuilder`] and is immutable afterwards. Owner names are held in an ordered map
 //! keyed on the ASCII case-folded wire form (RFC 4343) beside the name in the case it was loaded with, so a lookup
@@ -16,8 +16,8 @@
 //! warning only: [`ZoneWarningKind::OriginOutsideTestTld`], silenced by [`ZoneBuilder::allow_non_test_origin`], which
 //! takes the reason so it is recorded in the code that configures the zone.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 pub mod text;
@@ -293,6 +293,22 @@ pub enum ZoneWarningKind {
     WildcardLabel,
     /// The origin is not under `.test` and [`ZoneBuilder::allow_non_test_origin`] was not called (`zone.lab-domain`).
     OriginOutsideTestTld,
+    /// The origin has no NS records, which every zone must have (RFC 2181 6.1).
+    MissingApexNs,
+    /// An NS or MX target inside the zone owns a CNAME, possibly by wildcard synthesis (RFC 2181 10.3).
+    TargetIsAlias {
+        /// The type of the record that names the target: NS or MX.
+        rtype: Type,
+        /// The target.
+        target: Name,
+    },
+    /// An NS or MX target inside the zone has neither A nor AAAA records, or does not exist (RFC 2181 10.3).
+    TargetHasNoAddress {
+        /// The type of the record that names the target: NS or MX.
+        rtype: Type,
+        /// The target.
+        target: Name,
+    },
 }
 
 /// Builds a [`Zone`]. Records are validated together in [`ZoneBuilder::build`].
@@ -441,14 +457,14 @@ impl ZoneBuilder {
         }
         add_empty_non_terminals(&origin, &owners, &mut nodes);
         let warnings = collect_warnings(&origin, &owners, non_test_reason.is_some(), wildcards);
-        Ok(Zone {
+        Ok(warn_about_targets(Zone {
             origin,
             soa,
             soa_ttl,
             nodes,
             warnings,
             wildcards,
-        })
+        }))
     }
 }
 
@@ -599,6 +615,65 @@ fn collect_warnings(
         }
     }
     out
+}
+
+/// The warnings of row `zone.ns-mx`, which need the finished zone: an apex NS (RFC 2181 6.1), and NS and MX targets
+/// that are not aliases and have an address (RFC 2181 10.3). A zone is judged alone, so a target outside it is silent,
+/// and so is the root, which in a null MX names no host (RFC 7505 3).
+fn warn_about_targets(mut zone: Zone) -> Zone {
+    let mut out = Vec::new();
+    if zone
+        .node(&zone.origin)
+        .is_none_or(|apex| apex.rrset(Type::NS).is_none())
+    {
+        out.push(ZoneWarning {
+            owner: zone.origin.clone(),
+            kind: ZoneWarningKind::MissingApexNs,
+        });
+    }
+    let mut obuf = [0u8; MAX_NAME_LEN];
+    let origin_key = fold(&zone.origin, &mut obuf);
+    let root = Name::root();
+    for node in zone.nodes.values() {
+        for set in node.sets.values() {
+            let mut done: BTreeSet<&Name> = BTreeSet::new();
+            for rd in &set.rdata {
+                let (Rdata::Ns(target)
+                | Rdata::Mx {
+                    exchange: target, ..
+                }) = rd
+                else {
+                    continue;
+                };
+                let mut tbuf = [0u8; MAX_NAME_LEN];
+                if *target == root
+                    || !is_at_or_below(fold(target, &mut tbuf), origin_key)
+                    || !done.insert(target)
+                {
+                    continue;
+                }
+                let found = zone
+                    .node(target)
+                    .or_else(|| zone.source_of_synthesis(target));
+                let has = |t| found.is_some_and(|n| n.rrset(t).is_some());
+                let rtype = set.rtype;
+                let target = target.clone();
+                let kind = if has(Type::CNAME) {
+                    ZoneWarningKind::TargetIsAlias { rtype, target }
+                } else if has(Type::A) || has(Type::AAAA) {
+                    continue;
+                } else {
+                    ZoneWarningKind::TargetHasNoAddress { rtype, target }
+                };
+                out.push(ZoneWarning {
+                    owner: node.name.clone(),
+                    kind,
+                });
+            }
+        }
+    }
+    zone.warnings.extend(out);
+    zone
 }
 
 /// The loaded zones, keyed on the folded origin.

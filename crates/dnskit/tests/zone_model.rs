@@ -317,6 +317,7 @@ fn zone_unknown_rdata_compared_by_bytes() {
 fn zone_validate_warnings_are_not_errors() {
     // RFC 2181 11: unusual labels are legal, so they warn and the zone loads.
     let z = base()
+        .add(n("lab.test"), 60, Rdata::Ns(n("ns.other.test")))
         .add(n("*.lab.test"), 60, a(1))
         .add(
             dnskit::wire::Name::from_labels([&b"sp ace"[..], b"lab", b"test"]).unwrap(),
@@ -482,8 +483,11 @@ fn zone_lab_domain() {
         );
     }
     // Outside .test is a warning, not an error, and an explicit reason silences it.
+    // The NS, outside the zone, keeps the `zone.ns-mx` warnings out of the count.
+    let ns = || Rdata::Ns(n("ns.lab.test"));
     let real = Zone::builder(n("lab.example"))
         .add(n("lab.example"), 60, soa(60))
+        .add(n("lab.example"), 60, ns())
         .build()
         .unwrap();
     assert_eq!(real.warnings().len(), 1);
@@ -493,6 +497,7 @@ fn zone_lab_domain() {
     );
     let ok = Zone::builder(n("lab.example"))
         .add(n("lab.example"), 60, soa(60))
+        .add(n("lab.example"), 60, ns())
         .allow_non_test_origin("the lab owns this name")
         .build()
         .unwrap();

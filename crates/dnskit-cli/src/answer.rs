@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 
 use dnskit::client::Query;
 use dnskit::server::{Config, Reply, RequestContext, Responder};
-use dnskit::wire::Name;
+use dnskit::wire::{Name, Type};
 use dnskit::zone::text::{self, MAX_INPUT_LEN};
 use dnskit::zone::{Zone, ZoneSet, ZoneWarningKind};
 
@@ -83,14 +83,25 @@ fn parse_args(args: &[String]) -> Result<Options, CliError> {
 }
 
 fn warning_text(w: &dnskit::zone::ZoneWarning) -> String {
-    let why = match w.kind {
+    let target_text = |rtype: Type, target: &Name, what: &str| {
+        let t = rtype.mnemonic().unwrap_or("record");
+        format!("the {t} target {} {what}", render::name_text(target))
+    };
+    let why = match &w.kind {
         ZoneWarningKind::UnusualLabel => {
-            "a label has an octet outside letters, digits, `-` and `_`"
+            "a label has an octet outside letters, digits, `-` and `_`".to_owned()
         }
         ZoneWarningKind::WildcardLabel => {
-            "a `*` label is an ordinary label here: wildcards are not synthesised"
+            "a `*` label is an ordinary label here: wildcards are not synthesised".to_owned()
         }
-        ZoneWarningKind::OriginOutsideTestTld => "the zone origin is not under `.test`",
+        ZoneWarningKind::OriginOutsideTestTld => "the zone origin is not under `.test`".to_owned(),
+        ZoneWarningKind::MissingApexNs => "the zone has no NS records at its origin".to_owned(),
+        ZoneWarningKind::TargetIsAlias { rtype, target } => {
+            target_text(*rtype, target, "is an alias")
+        }
+        ZoneWarningKind::TargetHasNoAddress { rtype, target } => {
+            target_text(*rtype, target, "has no address record")
+        }
     };
     format!("warning: {}: {why}\n", render::name_text(&w.owner))
 }

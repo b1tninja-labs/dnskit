@@ -150,7 +150,7 @@ fn answer_check() {
     );
     let warn = zone_file(
         "warn.zone",
-        b"$ORIGIN example.org.\n$TTL 5\n@ SOA n h 1 2 3 4 5\n",
+        b"$ORIGIN example.org.\n$TTL 5\n@ SOA n h 1 2 3 4 5\n@ NS ns.example.net.\n",
     );
     let o = answer(&warn, &["--check"]);
     assert_eq!(o.status.code(), Some(0));
@@ -160,6 +160,23 @@ fn answer_check() {
         "{out}"
     );
     assert!(out.ends_with("1 warning(s)\n"), "{out}");
+}
+
+#[test]
+fn answer_check_words_the_ns_and_mx_warnings() {
+    let bare = zone_file(
+        "bare.zone",
+        b"$ORIGIN z.test.\n$TTL 5\n@ SOA n h 1 2 3 4 5\n@ MX 1 gone\nm MX 1 c\nc CNAME gone\n",
+    );
+    let o = answer(&bare, &["--check"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    assert_eq!(
+        text(&o.stdout),
+        "warning: z.test.: the zone has no NS records at its origin\n\
+         warning: m.z.test.: the MX target c.z.test. is an alias\n\
+         warning: z.test.: the MX target gone.z.test. has no address record\n\
+         ok: zone z.test. with 3 names and 4 records, 3 warning(s)\n"
+    );
 }
 
 #[test]

@@ -102,8 +102,6 @@ fn resp_special_use() {}
 
 // dns.rdata.decompress: built, see crates/dnskit/tests/rdata_decompress.rs
 
-#[test]
-#[ignore = "zone.ns-mx: not built"]
-fn zone_ns_mx() {}
+// zone.ns-mx: built, see crates/dnskit/tests/zone_targets.rs
 
 // dns.rdata.mail: built, see crates/dnskit/tests/rdata_mail.rs
