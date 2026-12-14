@@ -35,6 +35,11 @@ The pin is the base64 SHA-256 of the server's public key. From a certificate fil
 It speaks neither HTTP/2, which RFC 8484 section 5.2 recommends as the minimum, nor `GET`. A server that only takes
 HTTP/2 cannot be used.
 
+Public resolvers tried by address on 2026-12-13, asking for `example.com`. Cloudflare, Google, AdGuard, OpenDNS,
+Control D, CleanBrowsing and NextDNS answered over HTTP/1.1. Quad9 chose `http/1.1` by ALPN and then answered 505, and
+Mullvad chose no protocol and gave no HTTP/1.1 response. The pins were read from those same servers, so this shows that
+the client interoperates, not that any of them was the server it claimed to be.
+
 ## What neither does
 
 * No certificate chain, host name, expiry or revocation check. The pin is the whole trust decision, so it has to be
