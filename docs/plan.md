@@ -12,33 +12,37 @@ not be started while it is unfinished. `PORTFOLIO.md` at the workspace root is t
 
 **Tier: not assigned. Wave: not assigned.** The practical position is that of a small support library for `pxekit`: it
 exists so `pxeserve` can answer name lookups for name-based UEFI HTTP Boot URIs, which `pxekit` v1 avoids by using IP
-literals. `pxekit` is the first and only consumer, and only if the owner takes decision D8 in `ROADMAP.md`.
+literals. `pxekit` is the intended first consumer, and only if the owner takes decision D8 in `ROADMAP.md`; other
+projects already link the library (see "Consumed by").
 
 ## Depends on
 
-- **No other project in the workspace.** The library is standalone and sans-I/O, and takes no dependency beyond `std` in
-  v1 (an addition would need its reason in the commit message, `AGENTS.md`).
+- **No other project in the workspace, for the library.** It is standalone and sans-I/O, and takes no dependency beyond
+  `std` in v1 (an addition would need its reason in the commit message, `AGENTS.md`). The unpublished `dnskit-tls` crate
+  depends on the `tlskit` crates.
 - **The IANA DNS registries** (`src.iana`, first-read from `D:\reference\iana\dns-parameters.xml`) for rows that need an RCODE, opcode or flag value outside the RFC 1035
   tables (`edns.version`, `resp.opcodes`, `dns.header.codes`). Wire-codec rows that only use RFC 1035, 2181, 3596, 3597 and
   6891 values do not wait.
-- **UEFI chapter 29 DNS text re-read by a second reader** (`src.uefi-dns`, first pass done) before `resp.uefi.a-aaaa`
-  closes.
-- **A Hyper-V DNS capture** (`src.capture`, owner decisions D6 and D7). It blocks `int.uefi.capture` and nothing earlier.
+- **UEFI chapter 29 DNS text** (`src.uefi-dns`): read twice; the row stays open until a capture confirms the on-wire
+  behaviour. `resp.uefi.a-aaaa` is built from the text.
+- **A Hyper-V DNS capture** (`src.capture`, owner decisions D6 and D7). It blocks `src.uefi-dns` and `int.uefi.capture`.
 
 ## Consumed by
 
 - **pxekit** (`D:\code\pxekit`), through `pxeserve`, which owns the sockets, the rate limits and the log. `pxekit`'s own
   `PLAN.md` lists "No DNS" as a deliberate non-goal; this project does not change that file. Whether to change it is
   decision D8.
+- **lanward** (`D:\code\lanward`) and **smtpkit** (`D:\code\smtpkit`) depend on the library by path.
 
 ## Sequencing rules
 
 - At most two projects in the portfolio carry real effort at once; check `PORTFOLIO.md` before starting code here.
 - Do not start M5 (`int.*`) before `pxekit` has its own M3 HTTP Boot rows `[ok]`: a DNS responder with no boot server
   asking for names is a shell.
-- Start with M1 (the wire codec and the hostile baseline). The responder rows (M3) are worth nothing on a codec that has
-  not survived `hostile.loops`.
-- Rows `zone.wildcard`, `zone.text` and the cookie work stay unbuilt unless their owner decision (D10, D13, D4) says so.
+- The M1 to M4 rows (codec, EDNS, responder, client) are built. What is still `[open]` in `ROADMAP.md` is in M0 and
+  M5.
+- `zone.wildcard` and `zone.text` are built (see D10 and D13 in `ROADMAP.md`). The cookie work stays unbuilt unless
+  owner decision D4 says so.
 - No row is closed on a source marked "not read" in `docs/sources.md`; read it first.
 
 Protocol facts come from `docs/rfc-map.md` and the RFC Editor record, never from memory. This file positions the work; it

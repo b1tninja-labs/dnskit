@@ -136,12 +136,19 @@ verified erratum 2130 choosing unsigned.
 - **D1, crate shape.** One crate `dnskit` with the modules in `PLAN.md` "Layering". Alternatives: split the wire codec
   into `dnskit-wire` so a consumer that only parses can avoid the zone code. Recommended: one crate until a second consumer
   asks. Confirm the name and that `publish = false` stays until the name check.
+  *As built:* one library crate, with `dnskit-cli` and `dnskit-tls` as separate crates beside it; the codec is not split
+  out. `publish = false` was removed from `dnskit` and `dnskit-cli` by owner decision on 2026-12-05 (commit `6c1a15d`)
+  and 0.1.0 is published.
 - **D2, no binary in v1.** `pxeserve` owns the sockets. Recommended: no `dnsserve`. Say if a standalone debug server for
   a developer workstation is wanted.
+  *As built:* there is no DNS server binary (`examples/serve.rs` is an example). There are two other binaries:
+  `dnskit-cli` (`dnskit`, offline) and the unpublished `dnskit-tls` (`dnskit-dot`, a DNS over TLS client).
 - **D3, what "stub" means.** The brief says "authoritative/stub responder". This plan reads it as: an authoritative
   responder for static zones, plus a stub-**client** codec (query builder, response matcher) for tests and self-checks.
   If the intent was a stub **forwarder** (relay guest queries to an upstream resolver), that is a different, larger
   design (an upstream socket, timeouts, caching, ID rewriting) and should be a separate plan.
+  *As built:* the client codec and, since 2026-12-13, a sans-I/O stub resolver over recursive servers (`client::stub`, row
+  `client.stub`). It is not a forwarder: it answers no guest queries and caches no responses.
 - **D4, the amplification cap and cookies.** Default UDP reply multiple of the request size (`hostile.amplify`), and
   whether to add DNS Cookies (RFC 7873, RFC 9018) if the lab server is ever reachable beyond the lab segment.
   Recommended: a small multiple (suggest 4, a design value, not an RFC figure) and no cookies in v1.
@@ -167,6 +174,8 @@ verified erratum 2130 choosing unsigned.
   values with the high bit set.
 - **D10, wildcards.** Does the lab need `*.lab.example`-style names? Recommended: not in v1 (`zone.wildcard` stays a row
   but is built last, or dropped), since explicit lab names are fewer than the rules of RFC 4592.
+  *As built:* `zone.wildcard` is `[ok]`, opt-in per zone through `ZoneBuilder::enable_wildcards` and off by default; zone
+  text cannot switch it on.
 - **D11, QDCOUNT zero.** FORMERR is recommended for a standard query with no question; RFC 9619 only forbids
   middleboxes from treating it as malformed, and the server's own behaviour is not stated in the text read.
 - **D12, ANY.** Default policy: single small RRset or HINFO over UDP, full node over TCP (RFC 8482 4.4 allows different
@@ -174,6 +183,7 @@ verified erratum 2130 choosing unsigned.
   for ANY.
 - **D13, zone input.** Rust API only (the owner of `pxeserve` builds the zone from its TOML, `srv.config`), or also a
   master-file subset (`zone.text`). Recommended: API only until a second consumer needs text.
+  *As built:* both. `zone.text` is `[ok]` (`zone::text`), and `dnskit answer --zone` and `examples/serve.rs` load text.
 - **D14, differential testing.** Whether to test the responder against another DNS implementation's behaviour.
   `D:\code\namespy` is already in the workspace and needs no download (see `docs/bodies-of-work.md`); any outside
   implementation would. Recommended: use namespy as a test-time oracle (Python 3.12, test-only, never a dependency of

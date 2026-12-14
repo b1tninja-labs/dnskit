@@ -21,7 +21,7 @@
 //!   an `RRset` answer is still subject to the size and amplification limits below.
 //! - **D9, TTL:** only 0 to 2147483647 is ever emitted (the zone loader refuses anything else).
 //! - **D10, wildcards:** opt-in per zone (see [`crate::zone`]); off by default. **D13:** zones come from the Rust API
-//!   only.
+//!   or from [`crate::zone::text`].
 //!
 //! # Other rules recorded here
 //!

@@ -3,7 +3,8 @@
 Written 2026-12-06 against dnskit `6c1a15d` and pxekit `b2a2321` (`D:\code\pxekit`, read only). This is a hand-off for
 the pxekit sessions if the owner answers D8 of this repository's `ROADMAP.md` "yes". It edits nothing in `pxekit`.
 Every claim about pxekit cites the file and heading it was read from today; every claim about dnskit cites code or a
-document in this repository. Where a source does not say, the text says so.
+document in this repository. Where a source does not say, the text says so. Statements about dnskit rows and releases
+were updated 2026-12-13 against dnskit `2bb5cbf`; the claims about pxekit were not re-checked.
 
 Two things to keep apart. **D8 here** is "does pxekit adopt dnskit". **D8 there** (pxekit `ROADMAP.md` "Owner
 decisions") is "configuration format", already built as a hand-written `key = value` file. Say "dnskit D8" when
@@ -30,7 +31,7 @@ numbers are used below ("notes section N"); the UEFI section numbers are the one
   application or user entry (notes section 2, UEFI 24.7.3.1). Then DHCP supplies no URI, but a registered name in that
   URI would still need a name server; an IP literal still needs none.
 - **What the firmware's DNS client sends is mostly not specified.** From dnskit `ROADMAP.md` row `src.uefi-dns`
-  (first pass by a research subagent, not yet re-checked by a second reader): DNS4 asks A, DNS6 asks AAAA; PTR and
+  (read by a research subagent 2026-12-05, second read 2026-12-12, not yet confirmed by a capture): DNS4 asks A, DNS6 asks AAAA; PTR and
   general lookup are optional; transport is UDP or TCP by the Protocol field with UDP-only allowed; the retry interval
   has a 2 second minimum. Not stated anywhere read: server order and failover, EDNS, TC handling, search suffix, CNAME
   following, default retry counts. Notes section 8 lists "What Hyper-V Generation 2 firmware actually sends" as
@@ -164,8 +165,9 @@ caller logs this list at startup"; `pxeserve` does not today).
   `6c1a15d` on the owner's decision of 2026-12-05 and the publishing manager's log records 0.1.0 of `dnskit` and
   `dnskit-cli` as published and verified that day; that log was read, crates.io itself was **not** queried here. The
   published 0.1.0 predates later fixes (an MSRV build failure on Rust 1.85, a zone-text `$TTL` default bug); depend on
-  `0.1.1` or later once it exists, not on 0.1.0. (b) pxekit's convention for its siblings is a path dependency
-  (`docs/layout.md`, "Sibling crates"; a checkout of `pxekit` alone does not build). Until dnskit is on crates.io, use
+  `0.1.1` (`CHANGELOG.md`, 2026-12-06) or later, not on 0.1.0. (b) pxekit's convention for its siblings is a path dependency
+  (`docs/layout.md`, "Sibling crates"; a checkout of `pxekit` alone does not build). Until the version you need is on crates.io
+  (not checked here for 0.1.1), use
   `dnskit = { path = "../../../dnskit/crates/dnskit" }` from `crates/pxeserve/Cargo.toml`, and switch to the version
   line when it resolves. Pin exactly (for example `=0.1.1`) while the API may change: dnskit `README.md` says it "may
   still change before 1.0".
@@ -218,13 +220,14 @@ text once `srv.dns.*` exist, with the dnskit multiple as the stated bound.
 ## 5. What must be captured before this is called done
 
 The rows that say what the firmware does are **open** and rest on UEFI text that "says little about the client's
-queries" (dnskit `ROADMAP.md`, owner decision D6). None is done:
+queries" (dnskit `ROADMAP.md`, owner decision D6). Of the rows below only `resp.uefi.a-aaaa` is done, and it has not been
+checked against a capture:
 
 | Row | State | Needs |
 |---|---|---|
-| `src.uefi-dns` (dnskit) | open, first pass by a research subagent | a second reader against `29_Network_Protocols_ARP_and_DHCP.html` 29.4, 29.5 and 24.7.8.2, **and** a capture confirming on-wire behaviour |
+| `src.uefi-dns` (dnskit) | open, read twice (2026-12-05, 2026-12-12) | a capture confirming on-wire behaviour |
 | `src.capture` (dnskit) | open, blocked on the owner's Hyper-V host | QTYPEs, whether an OPT is present and its payload size, UDP versus TCP, QNAME case, query count and timing, from a Generation 2 guest doing HTTP Boot with a name URI; stored as hex fixtures with date, host build and firmware |
-| `resp.uefi.a-aaaa` (dnskit) | open, stub only | the row's own tests (A answered, AAAA is NODATA with the SOA, both back to back over UDP, several A records), then checked against the capture |
+| `resp.uefi.a-aaaa` (dnskit) | `[ok]`, built from the UEFI text (tests in `server_basic.rs` and `sim_udp.rs`) | a check against the capture (`int.uefi.capture`) |
 | `int.uefi.capture` (dnskit) | open, blocked on D6/D7 | replay of the capture against the responder in the normal test run |
 | `hv.fixtures`, `hv.arch-observed` (pxekit) | open, `fixtures/hyperv/` is empty; "the account used lacks Hyper-V Administrators (D7 still open)" | the same host session; dnskit D7 asks to capture once |
 
@@ -260,7 +263,7 @@ broken once and failed).
 | 5 | Limits with `Gate`, `RateLimiter`, the idle and total-time rules. | `srv.dns.limits` |
 | 6 | Logging with `proto=dns`. | `srv.dns.log`, `srv.log` |
 | 7 | A simulated DNS client in `simclient` using `dnskit::client` over loopback, and a UEFI-HTTP-Boot-by-name simulated run. | extends `srv.simclient` (stays open: built from the spec, not a capture) |
-| 8 | Capture (blocked): `-p 53` and a `dns` fixture proto; owner captures once for pxekit D7 and dnskit D6/D7. | `hv.fixtures`, `hv.arch-observed`, `hv.gen2.http.name`; in dnskit `src.capture`, `src.uefi-dns`, `resp.uefi.a-aaaa`, `int.uefi.capture` |
+| 8 | Capture (blocked): `-p 53` and a `dns` fixture proto; owner captures once for pxekit D7 and dnskit D6/D7. | `hv.fixtures`, `hv.arch-observed`, `hv.gen2.http.name`; in dnskit `src.capture`, `src.uefi-dns`, `int.uefi.capture` |
 
 About 11 pxekit rows are touched: 6 new and 5 amended. Steps 1 to 6 close five of the new rows plus the five amended
 ones without hardware; `srv.simclient` stays open (partly built from the spec, not a capture); `hv.gen2.http.name` and
@@ -269,7 +272,8 @@ the fixture rows are blocked on the capture. dnskit rows that then close: `int.p
 
 **What pxekit sessions must not assume**
 
-- dnskit does **no recursion, forwarding or caching**. A query for any name outside the zone is REFUSED, RD or not.
+- dnskit does **no recursion, forwarding or caching**. A query for any name outside the zone is REFUSED, RD or not (from the
+  unreleased changes on, `.onion` and `.invalid` names are NXDOMAIN and `.localhost` names get the loopback address).
 - It does **not choose or set a source address**: it has no sockets. On a multi-homed host a UDP reply leaves from the
   socket's address; the reply is right only if pxeserve answers from the address the query was sent to. That is why DNS
   is bound per specific `bind` address, and why a wildcard bind gets no DNS responder (consistent with how a wildcard
@@ -282,7 +286,7 @@ the fixture rows are blocked on the capture. dnskit rows that then close: `int.p
 - `peer_is_unicast` is a claim the caller makes; dnskit cannot check it.
 - A zone is immutable once built; changing a name needs a restart.
 - AAAA for a name with only A is NODATA (NOERROR, SOA), not NXDOMAIN (`resp.nodata`); a firmware that asks both gets
-  independent, correct answers (the row `resp.uefi.a-aaaa` still has to prove it).
+  independent, correct answers (row `resp.uefi.a-aaaa`, tested in dnskit, not yet against firmware).
 - The firmware's query shape (EDNS, 0x20 case, TCP fallback, retries) is **unknown** until the capture. dnskit handles
   all of those cases by design (`PLAN.md`) but that is design, not observation.
 - The API is 0.1.x and "may still change" (dnskit `README.md`). IPv6 name service (DHCPv6 option 23, `dhcp6.proxy`)
@@ -306,5 +310,5 @@ or a stale statement found while writing.
 5. *(Closed.)* `crates/dnskit/tests/send_sync.rs` asserts at compile time that `Responder`, `ZoneSet` and `Zone` are `Send + Sync`,
    so pxeserve can share one `Arc<Responder>` across its UDP and TCP threads.
 6. *(Closed.)* The `[ok]` rows in `ROADMAP.md` carry `file::function` test pointers.
-7. **Everything about the firmware is open** (section 5): `src.uefi-dns`, `src.capture`, `resp.uefi.a-aaaa`,
+7. **What the firmware actually sends is still open** (section 5): `src.uefi-dns`, `src.capture`,
    `int.uefi.capture`. dnskit cannot close them alone.

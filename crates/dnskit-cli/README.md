@@ -55,7 +55,8 @@ garbage hex, a 3 MiB file, a pointer to itself and a forward pointer.
 
 `answer` loads a zone written in a subset of the RFC 1035 master-file format (`$ORIGIN`, `$TTL`, `@`, relative and
 absolute names, blank owner, optional TTL and class `IN`, comments, parenthesised continuation; `SOA`, `NS`, `A`,
-`AAAA`, `CNAME`, `PTR`, `MX`, `TXT`, `SRV` and `TLSA`; no `$INCLUDE`, no `$GENERATE`, no other types), builds the query with the
+`AAAA`, `CNAME`, `PTR`, `MX`, `TXT`, `SRV` and `TLSA`, and other types only in the RFC 3597 generic form
+`TYPEnnn \# length hex`; no `$INCLUDE`, no `$GENERATE`), builds the query with the
 client codec, runs it through the library's `Responder` and prints the reply. The file is read with a limit of 1 MiB.
 
 ```text
@@ -104,7 +105,8 @@ ok: zone lab.test. with 5 names and 7 records, 0 warning(s)
 65535; without it the query has no EDNS and a UDP reply is limited to 512 octets. `--tcp` answers as over TCP, with no
 truncation to the UDP limit. `--rd` sets recursion-desired in the query. `--hex` prints the reply as hex only, for
 `dnskit decode -`. `--check` loads the zone and prints its warnings and a one-line summary; a TTL defaults to the last
-stated one (a `$TTL` or an earlier record's), so a record with no TTL anywhere before it is an error.
+stated one until a `$TTL` appears and to the `$TTL` value from then on, so a record with no TTL anywhere before it is
+an error.
 
 A zone file that is outside the subset or breaks a zone rule exits with status 1 and names the line:
 

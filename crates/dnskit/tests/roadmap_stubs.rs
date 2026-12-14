@@ -1,5 +1,6 @@
-//! One ignored stub per `[open]` ROADMAP.md row whose Test column names this file. A stub is deleted
-//! (and the row's pointer updated) when the row is built; the reason names the row id.
+//! One ignored stub per `[open]` ROADMAP.md row whose Test column names this file; the reason names the row id.
+//! When a row is built its test goes in the owning module's tests, the stub function leaves this file and the
+//! row's Test cell points at the new test (ROADMAP.md "Status").
 
 // src.iana: built, see crates/dnskit/tests/iana_registry.rs
 

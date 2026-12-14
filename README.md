@@ -22,7 +22,7 @@ and no source of randomness; the caller supplies bytes, the peer class and the t
 - Hostile-input tests: deterministic mutation corpora over every parser and the responder, and a source lint that fails
   the build if library code touches a socket, file, clock, thread, environment, randomness, hash map or `unsafe`.
 
-Not yet done: the firmware-side checks (`src.uefi-dns`, `src.capture`, `resp.uefi.a-aaaa`) wait for a packet capture
+Not yet done: the firmware-side checks (`src.uefi-dns`, `src.capture`, `int.uefi.capture`) wait for a packet capture
 from a Hyper-V guest, and integration with `pxeserve` (`int.*`) has not started. Wildcard synthesis (RFC 4592) exists
 but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may still change before 1.0.
 

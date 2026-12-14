@@ -9,10 +9,10 @@ is what would let that change, and nothing in `pxekit` changes until the owner d
 `ROADMAP.md` holds the rows, `docs/sources.md` the sources, `docs/rfc-map.md` the RFC spine with status checked through
 the `rfc_*` tools, `docs/plan.md` the portfolio position.
 
-This began as a planning document. **Status (2026-12-06):** the codec, responder, client, zone text loader and CLI exist and
-`ROADMAP.md` records which rows are `[ok]` and which are still `[open]`; `publish = false` was removed by the publishing
-manager and 0.1.0 is published (see `docs/pxekit-adoption.md` and the release notes in `CHANGELOG.md` for what has changed
-since).
+This began as a planning document. **Status (2026-12-13):** the codec, responder, client, stub resolver, zone text loader,
+CLI and DNS over TLS crate exist and `ROADMAP.md` records which rows are `[ok]` and which are still `[open]`;
+`publish = false` was removed from `dnskit` and `dnskit-cli` and 0.1.0 is published (see `docs/pxekit-adoption.md`, and
+`CHANGELOG.md` for 0.1.1 and the unreleased changes).
 
 ## Why a lab needs DNS at all
 
@@ -40,20 +40,20 @@ answer: it handles all of those cases.
   compression on read and on write**, RDATA for the types a lab zone uses (A, AAAA, NS, CNAME, SOA, PTR, MX, TXT), for the
   mail family (SRV, TLSA), and opaque RDATA for every other type (RFC 3597). EDNS(0) OPT pseudo-record (RFC 6891): UDP
   payload size, extended RCODE, version, DO flag, option list kept as raw option-code/data pairs and otherwise ignored.
-- **Message layer** (`dnskit::message`): query and response as typed values with checked invariants; a query builder and a
+- **Message and client layer** (`dnskit::wire::Message`, `dnskit::client`): query and response as typed values with checked invariants; a query builder and a
   response parser that a test (or `pxeserve`'s self-check) can use as a client. The codec builds a query and matches a
   response to it (ID, QNAME, QCLASS, QTYPE).
 - **Stub resolver** (`dnskit::client::stub`, added 2026-12-13 for the mail family): the policy of asking recursive
   servers, still sans-I/O: which server, when to retry, TCP, EDNS fallback, CNAME chains, a cache of failures and the
   special-use names. Every choice is configurable, departures from an RFC included, so it can be used for research. It
   caches no responses, validates nothing and does not recurse.
-- **Static zone** (`dnskit::zone`): an in-memory set of zones built from a Rust API (and, optionally and later, a small
-  subset of the RFC 1035 master-file format), validated at load: one SOA at the apex, no CNAME beside other data, one TTL
+- **Static zone** (`dnskit::zone`): an in-memory set of zones built from a Rust API or, through `zone::text`, from a
+  subset of the RFC 1035 master-file format, validated at load: one SOA at the apex, no CNAME beside other data, one TTL
   per RRset, no data outside the zone, no delegation (zone cuts are rejected in v1), empty non-terminals understood.
 - **Responder** (`dnskit::server`): a pure function from `(transport facts, request bytes)` to a decision, `Reply(bytes)`
   or `Drop(reason)`, implementing the authoritative side of RFC 1034 4.3.2 for the loaded zones: positive answers, CNAME
   chains inside the zone, NXDOMAIN and NODATA with the SOA in the authority section, REFUSED for names outside every
-  loaded zone, NOTIMP for opcodes and QTYPEs it does not serve, FORMERR for malformed requests, UDP size limits with the
+  loaded zone (`.onion`, `.localhost` and `.invalid` names are answered by rule, rows `resp.onion` and `resp.special-use`), NOTIMP for opcodes and QTYPEs it does not serve, FORMERR for malformed requests, UDP size limits with the
   TC bit, EDNS(0) negotiation.
 - **TCP framing** (`dnskit::stream`): a bounded incremental reassembler for the two-octet length prefix and the matching
   writer, so a caller's byte stream becomes whole messages without the codec seeing a socket. Connection policy (idle
@@ -68,9 +68,11 @@ answer: it handles all of those cases.
   default hasher of `std::collections::HashMap`, which draws randomness, so zone and compression tables use ordered maps
   (`hostile.noio`). Query IDs are supplied by the caller. Time (TTL expiry, idle timers, rate windows) is the caller's.
 - `pxeserve` (in `pxekit`) owns the sockets, UDP and TCP port 53 binding (RFC 1035 4.2), the per-peer rate limiting, the
-  connection cap and the log. dnskit never binds, never sleeps, never reads the file system.
-- dnskit has **no binary in v1** (owner decision D2). The workspace consumer is `pxeserve`; a standalone `dnsserve`
-  would be a second socket layer to maintain for a lab that already has one.
+  connection cap and the log. The `dnskit` library never binds, never sleeps, never reads the file system.
+- dnskit has **no DNS server binary** (D2 in `ROADMAP.md`). The intended consumer of the responder is `pxeserve`; a
+  standalone `dnsserve` would be a second socket layer to maintain for a lab that already has one. The two binaries in the
+  workspace are not servers: `dnskit-cli` (binary `dnskit`) opens no socket, and the unpublished `dnskit-tls` (binary
+  `dnskit-dot`) sends the stub resolver's queries over DNS over TLS.
 - The responder is authoritative-only. RA is always clear; a query with RD set is answered or refused from local data and
   never recursed (RFC 1035 4.1.1: recursive query support is optional).
 
@@ -145,18 +147,18 @@ QDCOUNT above one on a standard query is FORMERR (RFC 9619 4).
 | Module | Holds | Depends on |
 |---|---|---|
 | `wire` | header, name (with compression), question, RR, RDATA, OPT | nothing |
-| `message` | typed query and response, builder, response matcher | `wire` |
+| `client` | query builder, response matcher and parser, stub resolver (`client::stub`) | `wire` |
 | `zone` | zone model, validation, lookup (exact, CNAME, wildcard, empty non-terminal) | `wire` |
-| `server` | the responder: policy, size limits, TC, EDNS negotiation | `message`, `zone` |
+| `server` | the responder: policy, size limits, TC, EDNS negotiation | `wire`, `zone`, `client` (special-use names) |
 | `stream` | TCP length-prefix reassembler and writer | `wire` |
 
-One crate, `dnskit`, with these modules (owner decision D1). The names are the project's own and not yet checked against
-crates.io (they were free when 0.1.0 was published).
+The library is one crate, `dnskit`, with these modules (D1 in `ROADMAP.md`); `dnskit-cli` and `dnskit-tls` are separate
+crates beside it.
 
 ## Name
 
-`dnskit` is not yet checked for crates.io (the README says so). It is not registered in `D:\code\PORTFOLIO.md`; see
-`docs/plan.md`.
+`dnskit` and `dnskit-cli` 0.1.0 are published on crates.io under these names; `dnskit-tls` is not published
+(`publish = false`). `dnskit` is not registered in `D:\code\PORTFOLIO.md`; see `docs/plan.md`.
 
 ## Ladder
 
