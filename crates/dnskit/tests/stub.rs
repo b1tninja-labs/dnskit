@@ -1040,6 +1040,9 @@ fn response_negative_checks_class_and_soa_owner() {
         ("unrelated.example", None),
         ("a.test", Some(30)),
         ("test", Some(30)),
+        // Names compare without ASCII case (RFC 4343 3).
+        ("TeSt", Some(30)),
+        ("A.TEST", Some(30)),
         (".", Some(30)),
     ] {
         let mut m = base();
@@ -1068,6 +1071,12 @@ fn special_use_link_local_reverse_names_are_multicast() {
         "c.e.f.ip6.arpa",
         "e.f.ip6.arpa",
         "254.169.in-addr.arpa.test",
+        // One label wrong at a time.
+        "254.169.in-addr.test",
+        "254.170.in-addr.arpa",
+        "8.e.f.ip6.test",
+        "8.e.0.ip6.arpa",
+        "8.0.f.ip6.arpa",
     ] {
         assert_eq!(SpecialUse::of(&n(name)), None, "{name}");
     }
@@ -1289,4 +1298,181 @@ fn stub_queries_are_padded_when_the_policy_says_so() {
             PolicyError::PaddingBlock(bad)
         );
     }
+}
+
+#[test]
+fn stub_keeps_local_exactly_the_special_use_names() {
+    let mut s = stub(Policy::default(), 1);
+    for name in [
+        "x.onion",
+        "X.ONION",
+        "p.local",
+        "1.2.254.169.in-addr.arpa",
+        "1.8.e.f.ip6.arpa",
+        "localhost",
+        "x.invalid",
+        "onion.test",
+        "1.2.253.169.in-addr.arpa",
+        "1.0.e.f.ip6.arpa",
+        "host.test",
+    ] {
+        let kept = matches!(start(&s, name).step(&mut s, secs(0), 7), Step::Done(_));
+        assert_eq!(kept, SpecialUse::of(&n(name)).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn stub_each_local_name_switch_controls_only_its_own_names() {
+    let names = [
+        ("x.onion", SpecialUse::Onion),
+        ("p.local", SpecialUse::Local),
+        ("1.2.254.169.in-addr.arpa", SpecialUse::Local),
+        ("x.localhost", SpecialUse::Localhost),
+        ("x.invalid", SpecialUse::Invalid),
+    ];
+    for off in [
+        SpecialUse::Onion,
+        SpecialUse::Local,
+        SpecialUse::Localhost,
+        SpecialUse::Invalid,
+    ] {
+        let policy = Policy {
+            local_names: LocalNames {
+                onion: off != SpecialUse::Onion,
+                local: off != SpecialUse::Local,
+                localhost: off != SpecialUse::Localhost,
+                invalid: off != SpecialUse::Invalid,
+            },
+            ..Policy::default()
+        };
+        let mut s = stub(policy, 1);
+        for (name, special) in names {
+            let sent = matches!(start(&s, name).step(&mut s, secs(0), 7), Step::Send { .. });
+            assert_eq!(sent, special == off, "{name} with {off:?} off");
+        }
+    }
+}
+
+#[test]
+fn stub_a_special_name_that_is_sent_does_not_end_the_chain() {
+    let policy = Policy {
+        local_names: LocalNames {
+            onion: false,
+            ..LocalNames::default()
+        },
+        ..Policy::default()
+    };
+    let mut s = stub(policy, 1);
+    let answers = vec![
+        cname("a.test", "x.onion"),
+        cname("x.onion", "b.test"),
+        a("b.test"),
+    ];
+    let mut q = replied(&mut s, "a.test", answers);
+    let answer = done(&mut q, &mut s, secs(0)).unwrap();
+    assert_eq!(answer.cname_chain, vec![n("x.onion"), n("b.test")]);
+    assert_eq!(answer.records, vec![a("b.test")]);
+}
+
+#[test]
+fn stub_a_failure_cache_with_no_room_remembers_nothing() {
+    let none = Policy {
+        failures: Some(FailureCaching {
+            capacity: 0,
+            ..FailureCaching::default()
+        }),
+        ..Policy::default()
+    };
+    let mut s = stub(none, 1);
+    fail_at(&mut s, "host.test", secs(0)).unwrap_err();
+    assert_ne!(fail_at(&mut s, "host.test", secs(0)), Err(Failure::Cached));
+}
+
+#[test]
+fn stub_a_first_time_over_the_longest_is_used() {
+    let upside_down = Policy {
+        failures: Some(FailureCaching {
+            first: secs(20),
+            max: secs(2),
+            capacity: 8,
+        }),
+        ..Policy::default()
+    };
+    let mut s = stub(upside_down, 1);
+    let mut at = secs(0);
+    // Each further failure is held for `first` again, neither `max` nor twice `first`.
+    for _ in 0..2 {
+        assert_ne!(fail_at(&mut s, "host.test", at), Err(Failure::Cached));
+        assert_eq!(
+            fail_at(&mut s, "host.test", at + secs(19)),
+            Err(Failure::Cached)
+        );
+        at += secs(20);
+    }
+    assert_ne!(fail_at(&mut s, "host.test", at), Err(Failure::Cached));
+}
+
+#[test]
+fn stub_a_truncated_noerror_reply_is_not_reported_as_the_refusal() {
+    let policy = Policy {
+        attempts: 1,
+        tcp: TcpUse::Always,
+        ..Policy::default()
+    };
+    for (first, want) in [
+        (Rcode::NOERROR, None),
+        (Rcode::SERVFAIL, Some(Rcode::SERVFAIL)),
+    ] {
+        let mut s = stub(policy.clone(), 2);
+        let mut q = start(&s, "host.test");
+        let sent = send(&mut q, &mut s, secs(0));
+        let mut reply = sent.reply();
+        reply.header.rcode = first;
+        reply.header.tc = first == Rcode::NOERROR;
+        take(&mut q, &mut s, &reply);
+        // Cut off over TCP: unusable, and NOERROR is no refusal.
+        let sent = send(&mut q, &mut s, secs(0));
+        let mut cut = sent.reply();
+        cut.header.tc = true;
+        take(&mut q, &mut s, &cut);
+        assert_eq!(
+            done(&mut q, &mut s, secs(0)),
+            Err(Failure::NoAnswer { rcode: want })
+        );
+    }
+}
+
+#[test]
+fn stub_a_chain_into_a_multicast_name_does_not_forget_the_failure() {
+    let mut s = stub(Policy::default(), 1);
+    fail_at(&mut s, "a.test", secs(0)).unwrap_err();
+    let mut q = s.resolve(n("a.test"), Type::A, secs(5)).unwrap();
+    let sent = send(&mut q, &mut s, secs(5));
+    let mut reply = sent.reply();
+    reply.answers = vec![cname("a.test", "p.local")];
+    take(&mut q, &mut s, &reply);
+    assert_eq!(done(&mut q, &mut s, secs(5)), Err(Failure::MulticastName));
+    // Only an answer clears it, so the next failure is held for twice as long.
+    fail_at(&mut s, "a.test", secs(6)).unwrap_err();
+    assert_eq!(fail_at(&mut s, "a.test", secs(11)), Err(Failure::Cached));
+}
+
+#[test]
+fn stub_a_new_name_after_a_tcp_reply_is_asked_over_udp() {
+    let mut s = stub(Policy::default(), 1);
+    let mut q = start(&s, "a.test");
+    let sent = send(&mut q, &mut s, secs(0));
+    let mut cut = sent.reply();
+    cut.header.tc = true;
+    take(&mut q, &mut s, &cut);
+    let again = send(&mut q, &mut s, secs(0));
+    assert_eq!(again.transport, Transport::Tcp);
+    let mut partial = again.reply();
+    partial.answers = vec![cname("a.test", "b.test")];
+    take(&mut q, &mut s, &partial);
+    let next = send(&mut q, &mut s, secs(0));
+    assert_eq!(
+        (next.name().as_str(), next.transport),
+        ("b.test.", Transport::Udp)
+    );
 }
