@@ -48,6 +48,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- With RD set, the stub no longer takes as "no data" an empty NOERROR reply with RA and AA clear and no SOA; it asks the
+  next server.
 - A stub lookup that a server answers with a CNAME to a `.local` name clears the failure remembered for the question.
 - The stub no longer retries without the OPT record while `Policy::padding` is set, which sent the query unpadded after a
   FORMERR or, with `EdnsFallback::OnFormErrOrTimeout`, a timeout. A server without EDNS is passed over. This covers

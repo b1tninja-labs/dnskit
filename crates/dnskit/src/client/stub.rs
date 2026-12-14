@@ -773,7 +773,14 @@ impl Resolution {
             None
         };
         let moved = follow && !response.cname_chain.is_empty();
-        if negative == Some(Negative::Referral) && !moved {
+        // Asked to recurse, a server that offers no recursion, claims no authority and says nothing about the name
+        // has not answered (RFC 1034 4.3.1, RFC 9520 2).
+        let header = &response.message.header;
+        let silent = stub.policy.recursion_desired
+            && !header.ra
+            && !header.aa
+            && matches!(negative, Some(Negative::NoData { ttl: None }));
+        if (silent || negative == Some(Negative::Referral)) && !moved {
             self.advance(stub);
             return;
         }

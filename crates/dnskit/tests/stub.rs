@@ -1487,6 +1487,53 @@ fn stub_a_chain_into_a_multicast_name_forgets_the_failure() {
 }
 
 #[test]
+fn stub_an_empty_reply_from_a_server_that_does_not_recurse_is_not_an_answer() {
+    type Change = fn(&mut Message);
+    // RFC 1034 4.3.1, RFC 9520 2: neither recursion nor authority, and no word on the name.
+    let one = Policy {
+        attempts: 1,
+        ..Policy::default()
+    };
+    let mut s = stub(one.clone(), 2);
+    let mut q = start(&s, "host.test");
+    for server in [0, 1] {
+        let sent = send(&mut q, &mut s, secs(0));
+        assert_eq!(sent.server, server);
+        let mut empty = sent.reply();
+        empty.header.ra = false;
+        take(&mut q, &mut s, &empty);
+    }
+    assert_eq!(
+        done(&mut q, &mut s, secs(0)),
+        Err(Failure::NoAnswer { rcode: None })
+    );
+
+    // With RA, AA, an SOA or records it is an answer, and so it is when recursion was not asked for.
+    let iterative = Policy {
+        recursion_desired: false,
+        ..one.clone()
+    };
+    let cases: [(Policy, Change); 5] = [
+        (one.clone(), |m| m.header.ra = true),
+        (one.clone(), |m| m.header.aa = true),
+        (one.clone(), |m| m.authority = vec![soa("test", 60, 60)]),
+        (one, |m| m.answers = vec![a("host.test")]),
+        (iterative, |_| {}),
+    ];
+    for (i, (policy, change)) in cases.into_iter().enumerate() {
+        let mut s = stub(policy, 2);
+        let mut q = start(&s, "host.test");
+        let sent = send(&mut q, &mut s, secs(0));
+        let mut reply = sent.reply();
+        reply.header.ra = false;
+        change(&mut reply);
+        take(&mut q, &mut s, &reply);
+        let answer = done(&mut q, &mut s, secs(0)).expect("an answer");
+        assert_eq!(answer.source, Source::Server(0), "case {i}");
+    }
+}
+
+#[test]
 fn stub_a_new_name_after_a_tcp_reply_is_asked_over_udp() {
     let mut s = stub(Policy::default(), 1);
     let mut q = start(&s, "a.test");
