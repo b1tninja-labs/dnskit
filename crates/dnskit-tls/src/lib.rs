@@ -8,9 +8,10 @@
 //! a new pin, so give the backup pin too when the operator publishes one.
 
 mod pin;
+mod session;
 
 use std::io::ErrorKind;
-use std::net::{SocketAddr, TcpStream};
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use dnskit::client::stub::{Answer, Failure, Policy, Step, StubResolver, TcpUse};
@@ -18,19 +19,21 @@ use dnskit::stream::{self, Reassembler};
 use dnskit::wire::{Name, Type};
 use tlskit::tls::{self, Config, Random};
 use tlskit_io::DriveError;
-use tlskit_io::clock::MonotonicClock;
-use tlskit_io::random::{self, OsRandom};
-use tlskit_io::tcp::TcpDriver;
+use tlskit_io::random::OsRandom;
 
 pub use pin::{Pin, Refusal};
 
 use pin::Pinned;
+use session::Session;
 
 /// The port of DNS over TLS (RFC 7858 3.1).
 pub const PORT: u16 = 853;
 
 /// The block queries are padded to (RFC 8467 4.1).
 const PADDING: u16 = 128;
+
+/// The longest one send waits, whatever the policy says: the clock cannot add every [`Duration`] to the time now.
+const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Why a lookup could not be made. A negative answer or a server that fails is not one of these: it is the stub's
 /// [`Failure`] or [`Answer`].
@@ -58,14 +61,14 @@ impl std::error::Error for Error {}
 
 /// One open connection and the octets of an unfinished message on it.
 struct Connection {
-    driver: TcpDriver<tls::Client<Pinned>>,
+    session: Session,
     messages: Reassembler,
 }
 
 /// The server and the connection to it.
 struct Link {
     server: SocketAddr,
-    server_name: Option<String>,
+    config: tls::Config,
     pins: Vec<Pin>,
     open: Option<Connection>,
     opened: u32,
@@ -79,28 +82,13 @@ enum Broken {
 }
 
 impl Link {
-    fn connect(&self, timeout: Duration) -> Result<Connection, Broken> {
-        let io = |e: std::io::Error| Broken::Transport(DriveError::Io(e));
-        let started = Instant::now();
-        let stream = TcpStream::connect_timeout(&self.server, timeout).map_err(io)?;
-        let mut config = Config::builder();
-        config.server_name.clone_from(&self.server_name);
-        let tls = |e| Broken::Transport(DriveError::Tls(e));
-        let config = config
-            .build()
-            .map_err(|_| Broken::Transport(DriveError::Closed))?;
-        let client = tls::Client::new(config, random::boxed(), Pinned::new(self.pins.clone()))
-            .map_err(tls)?;
-        let mut driver = TcpDriver::new(client, stream, MonotonicClock::new()).map_err(io)?;
-        if let Err(error) = driver.handshake(timeout.saturating_sub(started.elapsed())) {
-            let refusal = driver
-                .engine()
-                .authenticator()
-                .and_then(|a| a.refusal.clone());
-            return Err(refusal.map_or(Broken::Transport(error), Broken::Refused));
-        }
+    fn connect(&self, end: Instant) -> Result<Connection, Broken> {
+        let auth = Pinned::new(self.pins.clone());
+        let session = Session::connect(self.server, self.config.clone(), auth, end).map_err(
+            |(error, refusal)| refusal.map_or(Broken::Transport(error), Broken::Refused),
+        )?;
         Ok(Connection {
-            driver,
+            session,
             messages: Reassembler::default(),
         })
     }
@@ -113,23 +101,22 @@ impl Link {
         timeout: Duration,
         mut take: impl FnMut(&[u8]) -> bool,
     ) -> Result<(), Broken> {
-        let end = Instant::now() + timeout;
+        let end = Instant::now() + timeout.min(LONGEST_WAIT);
         loop {
-            let left = end.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            if Instant::now() >= end {
                 return Err(Broken::Transport(DriveError::Timeout));
             }
             let reused = self.open.is_some();
             let mut connection = if let Some(connection) = self.open.take() {
                 connection
             } else {
-                let connection = self.connect(left)?;
+                let connection = self.connect(end)?;
                 self.opened += 1;
                 connection
             };
             match converse(&mut connection, message, end, &mut take) {
-                Ok(()) => {
-                    self.open = Some(connection);
+                Ok(reusable) => {
+                    self.open = reusable.then_some(connection);
                     return Ok(());
                 }
                 Err(DriveError::Timeout) => return Err(Broken::Transport(DriveError::Timeout)),
@@ -140,35 +127,32 @@ impl Link {
     }
 }
 
-/// One query on an open connection, framed with its length in a single write (RFC 7858 3.3).
+/// One query on an open connection, framed with its length in a single write (RFC 7858 3.3). `true` when the
+/// connection can carry another.
 fn converse(
     connection: &mut Connection,
     message: &[u8],
     end: Instant,
     take: &mut impl FnMut(&[u8]) -> bool,
-) -> Result<(), DriveError> {
+) -> Result<bool, DriveError> {
     let invalid = || DriveError::Io(ErrorKind::InvalidData.into());
     let framed = stream::frame(message).map_err(|_| invalid())?;
-    connection.driver.send(&framed)?;
+    connection.session.send(&framed, end)?;
     loop {
-        let left = end.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(DriveError::Timeout);
-        }
-        let Some(data) = connection.driver.recv(left)? else {
-            return Err(DriveError::Closed);
-        };
+        let data = connection.session.recv(end)?;
         let mut input = data.as_slice();
         let mut accepted = false;
-        while let Some(message) = connection
-            .messages
-            .next_message(&mut input)
-            .map_err(|_| invalid())?
-        {
-            accepted = accepted || take(&message);
+        loop {
+            match connection.messages.next_message(&mut input) {
+                Ok(Some(message)) => accepted = accepted || take(&message),
+                Ok(None) => break,
+                // The answer came first: it stands, and only the connection is lost.
+                Err(_) if accepted => return Ok(false),
+                Err(_) => return Err(invalid()),
+            }
         }
         if accepted {
-            return Ok(());
+            return Ok(true);
         }
     }
 }
@@ -186,7 +170,7 @@ impl DotClient {
     ///
     /// # Errors
     ///
-    /// [`Error::Config`] with no pin, or when the stub refuses the policy.
+    /// [`Error::Config`] with no pin, a `server_name` that cannot be sent, or when the stub refuses the policy.
     pub fn new(
         server: SocketAddr,
         server_name: Option<String>,
@@ -196,13 +180,18 @@ impl DotClient {
         if pins.is_empty() {
             return Err(Error::Config("at least one pin is needed".into()));
         }
+        let mut config = Config::builder();
+        config.server_name = server_name;
+        let config = config
+            .build()
+            .map_err(|e| Error::Config(format!("the TLS configuration: {e:?}")))?;
         policy.tcp = TcpUse::Always;
         policy.padding.get_or_insert(PADDING);
         Ok(Self {
             stub: StubResolver::new(policy, 1).map_err(|e| Error::Config(e.to_string()))?,
             link: Link {
                 server,
-                server_name,
+                config,
                 pins,
                 open: None,
                 opened: 0,

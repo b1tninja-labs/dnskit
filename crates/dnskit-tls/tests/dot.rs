@@ -1,10 +1,11 @@
 //! `DotClient` against a TLS server on the loopback address. The key and certificate in `tests/data` were made for
 //! this test and protect nothing.
 
+use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::mpsc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dnskit::client::stub::{Failure, Policy};
 use dnskit::stream::{self, Reassembler};
@@ -183,4 +184,148 @@ fn dot_pin_text_and_configuration() {
         DotClient::new(server, None, Vec::new(), Policy::default()),
         Err(Error::Config(_))
     ));
+}
+
+/// A TLS 1.2 record holding `payload`, a handshake fragment.
+fn handshake_record(payload: &[u8]) -> Vec<u8> {
+    let mut record = vec![22, 3, 3];
+    record.extend_from_slice(&u16::try_from(payload.len()).unwrap().to_be_bytes());
+    record.extend_from_slice(payload);
+    record
+}
+
+#[test]
+fn dot_gives_up_on_time_when_an_unauthenticated_server_floods_and_does_not_read() {
+    // A TLS 1.2 ServerHello, which nothing authenticates, and then HelloRequests without end: each makes the client
+    // write an alert, and the server never reads one.
+    let mut hello = vec![3, 3];
+    hello.extend_from_slice(&[0x11; 32]);
+    hello.extend_from_slice(&[0, 0xc0, 0x2b, 0, 0, 9, 0, 0x17, 0, 0, 0xff, 1, 0, 1, 0]);
+    let mut server_hello = vec![2, 0, 0, u8::try_from(hello.len()).unwrap()];
+    server_hello.extend_from_slice(&hello);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (done, finished) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        stream.write_all(&handshake_record(&server_hello)).unwrap();
+        let flood = handshake_record(&[0; 16384]);
+        let mut sent = 0;
+        // Held open whatever happens to the writes: closing it would free a blocked client.
+        while finished.try_recv() == Err(mpsc::TryRecvError::Empty) {
+            match stream.write(&flood[sent..]) {
+                Ok(n) => sent = (sent + n) % flood.len(),
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+        }
+    });
+    let policy = Policy {
+        attempts: 1,
+        timeout: Duration::from_secs(1),
+        deadline: Duration::from_secs(2),
+        ..Policy::default()
+    };
+    let pin = Pin::of_certificate(&certificate()).unwrap();
+    let mut client = DotClient::new(address, None, vec![pin], policy).unwrap();
+    let started = Instant::now();
+    let end = client.resolve(name("one.example.test"), Type::A).unwrap();
+    let took = started.elapsed();
+    done.send(()).unwrap();
+    server.join().unwrap();
+    assert!(end.is_err(), "{end:?}");
+    assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+#[test]
+fn dot_takes_an_answer_followed_by_broken_framing_at_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let key::PrivateKey::P256(key) = key::from_pem(KEY).unwrap() else {
+                panic!("a P-256 key");
+            };
+            let config = ServerConfig {
+                certificate_chain: vec![certificate()],
+                ..ServerConfig::default()
+            };
+            let inputs = random::server_inputs(&config.groups).unwrap();
+            let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
+            let mut driver =
+                TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
+            if driver.handshake(WAIT).is_err() {
+                continue;
+            }
+            let mut messages = Reassembler::default();
+            let mut answered = 0;
+            while let Ok(Some(data)) = driver.recv(WAIT) {
+                let mut input = data.as_slice();
+                while let Some(message) = messages.next_message(&mut input).unwrap() {
+                    let mut out = stream::frame(&reply(&message)).unwrap();
+                    answered += 1;
+                    if answered == 2 {
+                        // A zero length, in the same record as the answer.
+                        out.extend_from_slice(&[0, 0]);
+                    }
+                    driver.send(&out).unwrap();
+                }
+            }
+        }
+    });
+    let mut client = client(address, Pin::of_certificate(&certificate()).unwrap());
+    client
+        .resolve(name("one.example.test"), Type::A)
+        .unwrap()
+        .unwrap();
+    let started = Instant::now();
+    client
+        .resolve(name("two.example.test"), Type::A)
+        .unwrap()
+        .unwrap();
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    assert_eq!(client.connections(), 1, "nothing was left to ask again");
+    // The stream cannot be read any further, so the next lookup needs a new connection.
+    client
+        .resolve(name("three.example.test"), Type::A)
+        .unwrap()
+        .unwrap();
+    assert_eq!(client.connections(), 2);
+}
+
+#[test]
+fn dot_refuses_a_server_name_tls_cannot_send() {
+    let pin = Pin::of_certificate(&certificate()).unwrap();
+    let server = "127.0.0.1:853".parse().unwrap();
+    for bad in ["", "dns.example.test.", "dns example"] {
+        let made = DotClient::new(
+            server,
+            Some(bad.into()),
+            vec![pin.clone()],
+            Policy::default(),
+        );
+        assert!(matches!(made, Err(Error::Config(_))), "{bad:?}");
+    }
+}
+
+#[test]
+fn dot_takes_timeouts_too_long_for_the_clock() {
+    let (server, _queries) = serve(KEY, 1, 1);
+    let policy = Policy {
+        timeout: Duration::MAX,
+        max_timeout: Duration::MAX,
+        deadline: Duration::MAX,
+        ..Policy::default()
+    };
+    let pin = Pin::of_certificate(&certificate()).unwrap();
+    let mut client = DotClient::new(server, None, vec![pin], policy).unwrap();
+    assert!(
+        client
+            .resolve(name("one.example.test"), Type::A)
+            .unwrap()
+            .is_ok()
+    );
 }

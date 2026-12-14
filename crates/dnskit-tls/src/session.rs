@@ -1,0 +1,136 @@
+//! A TLS connection on a socket, every read and write of it bounded by the caller's deadline.
+//!
+//! `tlskit_io::tcp::TcpDriver` writes with a fixed timeout of 30 s whatever time the call was given, and a server,
+//! authenticated or not, can make the client write until the socket takes no more (`tlskit` 0.1.0 answers every
+//! `HelloRequest` of a TLS 1.2 handshake).
+
+use std::io::{ErrorKind, Read, Write};
+use std::net::{SocketAddr, TcpStream};
+use std::time::{Duration, Instant};
+
+use tlskit::tls::{self, Event};
+use tlskit_io::{DriveError, random};
+
+use crate::pin::{Pinned, Refusal};
+
+pub(crate) struct Session {
+    tls: tls::Client<Pinned>,
+    socket: TcpStream,
+    buffer: Vec<u8>,
+}
+
+/// The time to `end`, which a socket call may take.
+fn left(end: Instant) -> Result<Duration, DriveError> {
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        Err(DriveError::Timeout)
+    } else {
+        Ok(left)
+    }
+}
+
+/// A socket error, or the timeout it stands for: Unix says `WouldBlock` and Windows `TimedOut`.
+fn socket_error(e: std::io::Error) -> DriveError {
+    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) {
+        DriveError::Timeout
+    } else {
+        DriveError::Io(e)
+    }
+}
+
+impl Session {
+    pub(crate) fn connect(
+        server: SocketAddr,
+        config: tls::Config,
+        auth: Pinned,
+        end: Instant,
+    ) -> Result<Self, (DriveError, Option<Refusal>)> {
+        let socket = TcpStream::connect_timeout(&server, left(end).map_err(|e| (e, None))?)
+            .map_err(|e| (socket_error(e), None))?;
+        let _ = socket.set_nodelay(true);
+        let tls = tls::Client::new(config, random::boxed(), auth)
+            .map_err(|e| (DriveError::Tls(e), None))?;
+        let mut session = Self {
+            tls,
+            socket,
+            buffer: vec![0; 16 * 1024 + 512],
+        };
+        loop {
+            match session.next_event(end) {
+                Ok(Event::HandshakeComplete) => return Ok(session),
+                Ok(Event::ApplicationData(_) | Event::AlertSent(_) | Event::LegacyProtocol(_)) => {}
+                Ok(Event::PeerClosed) => break Err(DriveError::Closed),
+                Ok(Event::AlertReceived(a)) => break Err(DriveError::AlertReceived(a)),
+                Ok(Event::TruncatedClose) => break Err(DriveError::Truncated),
+                Ok(Event::AuthenticationNeeded) => break Err(DriveError::AuthenticationNeeded),
+                Err(error) => break Err(error),
+            }
+        }
+        .map_err(|error| {
+            let refusal = session.tls.authenticator().and_then(|a| a.refusal.clone());
+            (error, refusal)
+        })
+    }
+
+    /// Write whatever TLS has queued.
+    fn flush(&mut self, end: Instant) -> Result<(), DriveError> {
+        let out = self.tls.take_output();
+        let mut rest = out.as_slice();
+        while !rest.is_empty() {
+            self.socket.set_write_timeout(Some(left(end)?))?;
+            match self.socket.write(rest) {
+                Ok(0) => return Err(DriveError::Closed),
+                Ok(n) => rest = rest.get(n..).unwrap_or_default(),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(socket_error(e)),
+            }
+        }
+        Ok(())
+    }
+
+    fn next_event(&mut self, end: Instant) -> Result<Event, DriveError> {
+        loop {
+            self.flush(end)?;
+            if let Some(event) = self.tls.poll_event() {
+                return Ok(event);
+            }
+            self.socket.set_read_timeout(Some(left(end)?))?;
+            match self.socket.read(&mut self.buffer) {
+                Ok(0) => {
+                    self.tls.transport_closed();
+                    return self.tls.poll_event().ok_or(DriveError::Closed);
+                }
+                Ok(n) => {
+                    let data = self.buffer.get(..n).unwrap_or_default();
+                    if let Err(error) = self.tls.handle_input(data) {
+                        // The alert TLS queued goes out first; a dead socket does not hide the cause.
+                        let _ = self.flush(end);
+                        return Err(DriveError::Tls(error));
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(socket_error(e)),
+            }
+        }
+    }
+
+    /// Queue `data` and write it.
+    pub(crate) fn send(&mut self, data: &[u8], end: Instant) -> Result<(), DriveError> {
+        self.tls.send_application_data(data)?;
+        self.flush(end)
+    }
+
+    /// The next application data.
+    pub(crate) fn recv(&mut self, end: Instant) -> Result<Vec<u8>, DriveError> {
+        loop {
+            match self.next_event(end)? {
+                Event::ApplicationData(data) => return Ok(data),
+                Event::PeerClosed => return Err(DriveError::Closed),
+                Event::AlertReceived(a) => return Err(DriveError::AlertReceived(a)),
+                Event::TruncatedClose => return Err(DriveError::Truncated),
+                Event::AuthenticationNeeded => return Err(DriveError::AuthenticationNeeded),
+                Event::HandshakeComplete | Event::AlertSent(_) | Event::LegacyProtocol(_) => {}
+            }
+        }
+    }
+}
