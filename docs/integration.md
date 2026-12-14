@@ -36,13 +36,17 @@ Windows) and `log_volume_is_capped_and_the_loss_is_reported`.
 A bind failure names the port and the likely cause (port in use, rights, address not on this host). For a named port,
 TCP is bound and then UDP. **Port 0** binds UDP first, so the operating system picks a port it will give to UDP, and
 then binds TCP to that port; if TCP refuses it, the UDP socket is dropped and the next attempt gets a fresh UDP port,
-up to 200 attempts, and the port in the `ready` line is the one that finally worked. The earlier order (TCP first,
+up to 16384 attempts (one per port of the Windows default dynamic range), and the port in the `ready` line is the one that finally worked. The earlier order (TCP first,
 16 retries) failed on Windows: TCP ephemeral ports are handed out one after another and the system excludes ranges of
 UDP ports (`netsh int ipv4 show excludedportrange protocol=udp`), so every retry could land in the same excluded
 block. With the TCP cursor placed just below such a block, 100 consecutive `127.0.0.1:0` starts failed 12 times with
 the old order (18 of 25 in an earlier run of the same harness; each failure was os error 10013) and 0 times with the
 new one. The hint in a bind failure for port 0 no longer says "ports below 1024 need root", which cannot be the cause
 of a port the operating system chose.
+
+The attempts were first capped at 200, which was too few. A process's ephemeral ports start at a random place and then
+come one after another, so a server that started in a run of TCP exclusions longer than 200 ports (400 on the machine
+where this was found) used up every attempt and failed with os error 10013.
 
 **A wildcard bind prints a warning.** RFC 2181 4.1 says a server answering over UDP must send the reply with the
 source address set to the address the query was sent to. A socket bound to `0.0.0.0` or `[::]` leaves the choice of

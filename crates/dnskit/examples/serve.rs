@@ -58,8 +58,11 @@ const LOG_QUEUE: usize = 1024;
 const LOG_LINES_PER_SECOND: u32 = 500;
 /// How often the logger reports its drop and suppression counts while they are changing.
 const LOG_REPORT_EVERY: Duration = Duration::from_secs(10);
-/// How many fresh UDP ports are tried, when asked for port 0, to find one that TCP can also bind.
-const PORT_ZERO_ATTEMPTS: usize = 200;
+/// The longest the `--once` exit waits for its log report to be written.
+const LOG_EXIT_WAIT: Duration = Duration::from_secs(2);
+/// How many fresh UDP ports are tried, when asked for port 0, to find one that TCP can also bind. One per port of
+/// the Windows default dynamic range (49152 to 65535), so the search gets past any run of ports TCP excludes.
+const PORT_ZERO_ATTEMPTS: usize = 16_384;
 
 /// Parsed command line.
 struct Options {
@@ -189,10 +192,15 @@ fn log_line(line: String) {
 /// and the exit must not wait for it.
 fn report_log_counts_at_exit() {
     if let Some(line) = log_counts_line() {
+        let (done, written) = mpsc::channel();
         let _ = thread::Builder::new()
             .name("log-report".into())
-            .spawn(move || write_stderr(&line));
-        thread::sleep(Duration::from_millis(50));
+            .spawn(move || {
+                write_stderr(&line);
+                let _ = done.send(());
+            });
+        // Returns as soon as the line is out, or at once if the thread could not start.
+        let _ = written.recv_timeout(LOG_EXIT_WAIT);
     }
 }
 
@@ -429,9 +437,10 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
         let guard = ConnGuard(Arc::clone(shared));
         let worker = Arc::clone(shared);
         let spawned = thread::Builder::new().name("conn".into()).spawn(move || {
-            let _guard = guard;
             let why = serve_tcp(&mut stream, peer, &worker);
             log(peer, "tcp", "", &format!("decision=close reason={why}"));
+            // Free the slot before the peer can see the close: a client that reconnects on FIN must not be refused.
+            drop(guard);
             // FIN after the queued replies; a plain drop with unread input would reset and could eat them.
             let _ = stream.shutdown(Shutdown::Write);
         });
@@ -573,9 +582,10 @@ fn bind_error(transport: &str, addr: SocketAddr, ephemeral: bool, e: &io::Error)
 /// A named port binds TCP, then UDP, once. Port 0 binds UDP first, so the operating system picks a port it will
 /// give to UDP (it skips the ranges it excludes for UDP), and then asks TCP for that same port. If TCP refuses it (in
 /// use, or excluded for TCP on Windows) the UDP socket is dropped and the next attempt gets a fresh UDP port from
-/// the operating system, up to [`PORT_ZERO_ATTEMPTS`] times. The reverse order, TCP first, failed in practice: on
-/// Windows the TCP ephemeral ports are handed out one after another, so a retry lands next to the last try, and a
-/// run of excluded UDP ranges swallowed every retry.
+/// the operating system, up to [`PORT_ZERO_ATTEMPTS`] times. On Windows a process's ephemeral ports start at a
+/// random place and then come one after another, skipping only the ranges excluded for that transport, so a retry
+/// lands next to the last try. A run of ports excluded for the other transport can be long (400 ports for TCP on
+/// the machine where 200 attempts failed with os error 10013), and the attempts must outlast it.
 fn bind(addr: SocketAddr) -> Result<(TcpListener, UdpSocket), String> {
     if addr.port() != 0 {
         let tcp = TcpListener::bind(addr).map_err(|e| bind_error("TCP", addr, false, &e))?;
