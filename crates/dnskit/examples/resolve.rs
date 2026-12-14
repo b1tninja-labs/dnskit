@@ -21,7 +21,7 @@ use dnskit::stream::{self, Reassembler};
 use dnskit::wire::{Name, Type};
 
 const USAGE: &str = "usage: resolve SERVER[:PORT][,SERVER...] NAME [TYPE] [options]
-  TYPE                 A (default), AAAA, MX, TXT, NS, SOA, PTR, CNAME, ANY or a number
+  TYPE                 A (default), AAAA, MX, TXT, NS, SOA, PTR, CNAME, SRV, TLSA, ANY or a number
   --attempts N         sends per server and transport (default 2)
   --timeout-ms N       first wait (default 5000)
   --backoff N          wait multiplier per pass (default 2)
@@ -57,6 +57,8 @@ fn qtype(s: &str) -> Result<Type, String> {
         "NS" => Type::NS,
         "SOA" => Type::SOA,
         "PTR" => Type::PTR,
+        "SRV" => Type::SRV,
+        "TLSA" => Type::TLSA,
         "CNAME" => Type::CNAME,
         "ANY" => Type::ANY,
         n => Type(n.parse().map_err(|_| format!("{n}: unknown type"))?),

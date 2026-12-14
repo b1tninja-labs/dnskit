@@ -295,16 +295,16 @@ pub enum ZoneWarningKind {
     OriginOutsideTestTld,
     /// The origin has no NS records, which every zone must have (RFC 2181 6.1).
     MissingApexNs,
-    /// An NS or MX target inside the zone owns a CNAME, possibly by wildcard synthesis (RFC 2181 10.3).
+    /// An NS, MX or SRV target inside the zone owns a CNAME, possibly by wildcard synthesis (RFC 2181 10.3, RFC 2782).
     TargetIsAlias {
-        /// The type of the record that names the target: NS or MX.
+        /// The type of the record that names the target: NS, MX or SRV.
         rtype: Type,
         /// The target.
         target: Name,
     },
-    /// An NS or MX target inside the zone has neither A nor AAAA records, or does not exist (RFC 2181 10.3).
+    /// An NS, MX or SRV target inside the zone has neither A nor AAAA records, or does not exist (the same sections).
     TargetHasNoAddress {
-        /// The type of the record that names the target: NS or MX.
+        /// The type of the record that names the target: NS, MX or SRV.
         rtype: Type,
         /// The target.
         target: Name,
@@ -617,9 +617,9 @@ fn collect_warnings(
     out
 }
 
-/// The warnings of row `zone.ns-mx`, which need the finished zone: an apex NS (RFC 2181 6.1), and NS and MX targets
-/// that are not aliases and have an address (RFC 2181 10.3). A zone is judged alone, so a target outside it is silent,
-/// and so is the root, which in a null MX names no host (RFC 7505 3).
+/// The warnings of row `zone.ns-mx`, which need the finished zone: an apex NS (RFC 2181 6.1), and NS, MX and SRV
+/// targets that are not aliases and have an address (RFC 2181 10.3, RFC 2782). A zone is judged alone, so a target
+/// outside it is silent, and so is the root, which in a null MX (RFC 7505 3) or an SRV names no host.
 fn warn_about_targets(mut zone: Zone) -> Zone {
     let mut out = Vec::new();
     if zone
@@ -641,7 +641,8 @@ fn warn_about_targets(mut zone: Zone) -> Zone {
                 let (Rdata::Ns(target)
                 | Rdata::Mx {
                     exchange: target, ..
-                }) = rd
+                }
+                | Rdata::Srv { target, .. }) = rd
                 else {
                     continue;
                 };

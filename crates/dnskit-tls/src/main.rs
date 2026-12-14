@@ -10,7 +10,7 @@ use dnskit_tls::{DotClient, PORT, Pin};
 const USAGE: &str = "usage: dnskit-dot --pin BASE64 [--pin BASE64] [--sni NAME] SERVER[:PORT] NAME [NAME...] [--type TYPE]
   SERVER  an IP address; the port is 853 unless given
   --pin   base64 SHA-256 of the server's public key; a second one for a backup key
-  --type  A (default), AAAA, MX, TXT, NS, SOA, PTR, CNAME or a number
+  --type  A (default), AAAA, MX, TXT, NS, SOA, PTR, CNAME, SRV, TLSA or a number
 All names are asked over one connection.";
 
 fn qtype(s: &str) -> Result<Type, String> {
@@ -22,6 +22,8 @@ fn qtype(s: &str) -> Result<Type, String> {
         "NS" => Type::NS,
         "SOA" => Type::SOA,
         "PTR" => Type::PTR,
+        "SRV" => Type::SRV,
+        "TLSA" => Type::TLSA,
         "CNAME" => Type::CNAME,
         n => Type(n.parse().map_err(|_| format!("{n}: unknown type"))?),
     })

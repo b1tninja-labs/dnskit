@@ -18,7 +18,7 @@ All notable changes to this project are recorded here. The format follows
 - `client::SpecialUse`, `client::Negative` with `Response::negative`, and `wire::Name::from_presentation`, which reads
   the `\.` and `\DDD` escapes. Link-local reverse names count as `.local`.
 - Example `resolve`: the stub resolver on real sockets.
-- A zone load warns when the origin has no NS records (`ZoneWarningKind::MissingApexNs`), and when an NS or MX target
+- A zone load warns when the origin has no NS records (`ZoneWarningKind::MissingApexNs`), and when an NS, MX or SRV target
   inside the zone is an alias (`TargetIsAlias`) or has no A or AAAA record (`TargetHasNoAddress`) (RFC 2181 sections
   6.1 and 10.3). Such zones still load, but `Zone::warnings` now returns more. `ZoneWarningKind` is exhaustive, so a
   `match` on it needs the three new arms, and the next release cannot be a patch release.

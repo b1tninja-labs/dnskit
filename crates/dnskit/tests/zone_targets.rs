@@ -163,3 +163,27 @@ fn zone_ns_mx_targets_that_are_sound_or_unknowable_are_silent() {
         );
     assert_eq!(warnings(root), []);
 }
+
+#[test]
+fn zone_ns_mx_srv_targets_are_judged_too() {
+    // RFC 2782: an SRV target has address records and is not an alias; "." says the service is not offered.
+    let srv = |target: Name| Rdata::Srv {
+        priority: 0,
+        weight: 0,
+        port: 993,
+        target,
+    };
+    let b = base()
+        .add(n("www.lab.test"), 60, Rdata::Cname(n("ns.lab.test")))
+        .add(n("_a._tcp.lab.test"), 60, srv(n("www.lab.test")))
+        .add(n("_b._tcp.lab.test"), 60, srv(n("gone.lab.test")))
+        .add(n("_c._tcp.lab.test"), 60, srv(Name::root()))
+        .add(n("_d._tcp.lab.test"), 60, srv(n("ns.lab.test")));
+    assert_eq!(
+        warnings(b),
+        [
+            warning("_a._tcp.lab.test", alias(Type::SRV, "www.lab.test")),
+            warning("_b._tcp.lab.test", no_address(Type::SRV, "gone.lab.test")),
+        ]
+    );
+}
