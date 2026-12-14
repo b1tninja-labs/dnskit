@@ -1,0 +1,126 @@
+# DNSSEC validation: design proposal
+
+Status: proposal, 2026-12-13. Nothing is built. Sizes and limits are estimates, and the owner decisions at the end are
+open.
+
+## Scope and placement
+
+A validator checks answers from a recursive resolver against caller-supplied DS or DNSKEY trust anchors (the root by
+default). It does not rely on the resolver's AD bit, and does no signing, recursion, anchor storage or RFC 5011
+rollover.
+
+It is proposed as a new published crate, `crates/dnskit-dnssec`, depending on the first-party `cryptokit`, so that
+`dnskit` keeps no dependency.
+
+| | Cargo feature in `dnskit` | Separate crate |
+|---|---|---|
+| `tests/lint.rs` | Covered (it scans all of `src/`) | Needs its own copy |
+| CI and release | Extra all-features runs beside the default ones | CI picks up the member; `release.yml` needs a publish job and trusted publishing |
+| Dependency | Optional in the published library | `dnskit` has none |
+
+A feature can also be switched on by another workspace member, which hides breakage without it.
+
+Additive changes to `dnskit` that it needs:
+
+- `Query::checking_disabled` (RFC 6840 section 5.9).
+- A raw resolve mode (DO and CD, no CNAME following) that hands over the accepted `Response`: `Answer` holds neither
+  RRSIGs nor the authority section. New methods, because a new public field on `Answer` or `Policy` breaks struct
+  literals.
+- `Name::canonical_cmp` (the `Ord` of `Name` is not canonical order).
+
+RRSIG, DNSKEY, DS, NSEC and NSEC3 can be parsed from `Rdata::Unknown`. No `cryptokit` type appears in the public API.
+
+## State machine
+
+`Validator` (stub, anchors, policy, caches) yields a `Validation` with the same `step`/`receive` loop as `Resolution`.
+It refuses `TcpUse::Never` and a query without OPT.
+
+- Fetch the answer first. If it is signed, climb from the RRSIG signer (DNSKEY, DS, parent signer) to an anchor. If it
+  is unsigned, walk down from the anchor asking DS at each label until an insecure delegation is proved; finding none
+  is Bogus (RFC 4035 sections 5 and 5.2).
+- A cold lookup of a third-level name is about six sequential queries, so cache validated DNSKEY sets and delegation
+  results, bounded and capped by TTL (RFC 4035 section 5.3.3).
+- Remember validation failures briefly (RFC 9520; RFC 4035 section 4.7).
+
+The library has no wall clock: `resolve` takes the monotonic `Duration` it takes today and a Unix time. Inception and
+expiry compare with serial arithmetic (RFC 4034 section 3.1.5). No clock-skew allowance by default.
+
+## Validation rules
+
+- Canonical form (RFC 4034 section 6, with RFC 6840 section 5.1): lowercase the RRSIG signer and not the NSEC next
+  name; original TTL; RDATA sorted and deduplicated. Opaque types that hold names need a walker per type. Key tags
+  follow verified erratum 4552.
+- RRSIG (RFC 4035 section 5.3): every validity check; one valid signature suffices (RFC 6840 sections 5.4, 5.11).
+- NSEC (RFC 4035 section 5.4, RFC 6840 section 4).
+- NSEC3 (RFC 5155 section 8, verified errata 3441 and 3544). An opt-out proof is never Secure.
+- Wildcards need proof that no closer name exists (RFC 4035 section 5.3.4; RFC 5155 sections 8.7, 8.8).
+- CNAME and DNAME: each link is validated in its own zone and the result is the weakest. A synthesised CNAME is checked
+  against its DNAME (RFC 6672 section 5.3); `dnskit` has no DNAME handling today.
+- Compact denial (RFC 9824) validates as NODATA.
+
+## Algorithms
+
+The IANA registry is the authority (RFC 9904).
+
+| Numbers | Plan |
+|---|---|
+| 8, 10, 13, 14 | Published `cryptokit` 0.1.0 |
+| 15 (Ed25519) | Needs a `cryptokit` release |
+| 16 (Ed448) | Unsupported |
+| 5, 7 (SHA-1) | Implemented, off by default (RFC 9905 section 2) |
+| 1, 3, 6, 12 | Never |
+| 17, 18, 19, 23 | Unsupported |
+
+DS digests 2 and 4; type 1 only when there is no SHA-256 DS (RFC 4509 section 3). A DS set with nothing supported is
+Insecure (RFC 6840 section 5.2). NSEC3 hashing needs SHA-1 whatever the signature policy.
+
+## Limits
+
+Against colliding key tags and NSEC3 hash floods, per validation: 64 queries, 32 signature verifications, 2 keys per
+tag, 8 RRSIGs per RRset, 16 DNSKEYs, 8 DS, 256 records per RRset, 8 CNAME links and an NSEC3 hash budget. RSA keys at
+most 4096 bits with a short exponent. Running out is Bogus with its own reason. NSEC3 iteration limits follow RFC 9276
+section 3.2; an NSEC3 signature is verified before it is used to call a zone Insecure.
+
+## Results
+
+`Ok` carries the answer and `Secure` or `Insecure(reason)`. `Err` is `Bogus(reason)`, with no records, or
+`Indeterminate` with the lookup failure. No trust anchor counts as Insecure (RFC 7672 section 2.1.1, verified erratum
+5395). A resolver that strips DNSSEC data gets its own Bogus reason.
+
+For DANE in `smtpkit`: Secure is `authentic_data` true and Insecure false; Bogus and Indeterminate are temporary
+errors, never "no such domain". It needs validated negative answers for TLSA and the security of the first CNAME
+(RFC 7672 section 2.2.2).
+
+## Build plan
+
+| Stage | Size, code and tests | Delivers |
+|---|---|---|
+| 1. `dnskit` hooks | about 300 lines | Raw signed responses |
+| 2. New crate: record parsing, canonical form, RRset verification, limits | about 1500 | Offline verification of an RRset |
+| 3. Chain, DS denial, CNAME, caches | about 2000 | Secure positives and proven insecurity; anything unproven fails |
+| 4. NXDOMAIN, NODATA, wildcard, DNAME | about 1500 | A complete validator |
+| 5. Hostile zones, fuzz corpus, registry check, live interoperability, docs | about 1000 | Publishable |
+| 6. `smtpkit` integration | about 300 | DANE without a trusted resolver |
+| 7. Ed25519 | about 100 | After the `cryptokit` release |
+
+Do not publish it, or rely on it for DANE, before stage 5.
+
+## Test vectors
+
+RFC 4034 section 6.1 (ordering) and 5.4 (DS); RFC 4509 section 2.3; RFC 4035 appendices A to C (algorithm 5, clock
+set inside April and May 2004); RFC 5155 appendices A and B (their keys appear to be 512-bit, which `cryptokit`
+refuses, so test denial logic apart from signatures); RFC 5702 section 6 (the SHA-512 example only; the SHA-256 one is
+a negative test); RFC 6605 section 6; RFC 8080 section 6 with verified erratum 4935. Hostile and wildcard cases need
+zones signed in the tests.
+
+## Owner decisions
+
+| Decision | Recommendation |
+|---|---|
+| Placement | A separate published crate |
+| SHA-1 signatures | Off by default; turning them on is reported as a departure |
+| NSEC3 iterations | Compute up to 50, Insecure above. Zero follows RFC 9276 more strictly and loses DANE on zones that do not comply |
+| Root anchor | Ship one the caller can replace, checked at each release against IANA's file (RFC 9718) |
+| Ed25519 | Release `cryptokit` with it first; until then those zones are Insecure |
+| Clock skew | Zero by default, with a setting |
+| `smtpkit` | Keep the upstream-AD mode; local validation is opt-in |
