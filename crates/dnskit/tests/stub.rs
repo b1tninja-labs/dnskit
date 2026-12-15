@@ -658,6 +658,22 @@ fn stub_takes_the_responder_at_its_word_about_localhost() {
     assert_eq!(result.expect("an answer").records, []);
 }
 
+/// An address query for a `.localhost` name is owed the loopback address (RFC 6761 6.3), so nothing is no answer.
+#[test]
+fn stub_passes_over_a_server_with_no_address_for_localhost() {
+    let mut policy = Policy::default();
+    policy.local_names.localhost = false;
+    for qtype in [Type::A, Type::AAAA] {
+        let mut s = stub(policy.clone(), 2);
+        let mut q = s.resolve(n("foo.localhost"), qtype, secs(0)).unwrap();
+        let first = send(&mut q, &mut s, secs(0));
+        let mut empty = first.reply();
+        empty.header.ra = false;
+        take(&mut q, &mut s, &empty);
+        assert_eq!(send(&mut q, &mut s, secs(0)).server, 1, "{qtype:?}");
+    }
+}
+
 #[test]
 fn stub_policy_departures() {
     assert_eq!(Policy::default().departures(), []);

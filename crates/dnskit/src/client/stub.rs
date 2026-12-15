@@ -774,13 +774,14 @@ impl Resolution {
         };
         let moved = follow && !response.cname_chain.is_empty();
         // Asked to recurse, a server that offers no recursion, claims no authority and says nothing about the name
-        // has not answered (RFC 1034 4.3.1, RFC 9520 2). About a `localhost.` name such a reply is the immediate
-        // negative answer a server owes (RFC 6761 6.3 item 4).
+        // has not answered (RFC 1034 4.3.1, RFC 9520 2). For a `localhost.` name asked for anything but an address,
+        // such a reply is the immediate negative answer a server owes (RFC 6761 6.3 item 4).
         let header = &response.message.header;
         let silent = stub.policy.recursion_desired
             && !header.ra
             && !header.aa
-            && SpecialUse::of(&owner) != Some(SpecialUse::Localhost)
+            && (matches!(self.qtype, Type::A | Type::AAAA)
+                || SpecialUse::of(&owner) != Some(SpecialUse::Localhost))
             && matches!(negative, Some(Negative::NoData { ttl: None }));
         if (silent || negative == Some(Negative::Referral)) && !moved {
             self.advance(stub);
