@@ -652,3 +652,21 @@ fn deep_owners_load_with_every_ancestor_present() {
         assert!(z.node(&n(name)).is_some(), "{name}");
     }
 }
+
+#[test]
+fn deep_owners_sharing_a_long_chain_load_in_linear_time() {
+    // 15000 owners 100 labels deep under one chain: walking every ancestor of every owner is millions of name
+    // builds (tens of seconds in a debug build); stopping at the first existing ancestor is one step per owner.
+    let chain = vec!["l"; 100].join(".");
+    let mut b = base();
+    for i in 0..15_000 {
+        b = b.add(n(&format!("h{i}.{chain}.lab.test")), 60, a(1));
+    }
+    let start = std::time::Instant::now();
+    b.build().unwrap();
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(5),
+        "{:?}",
+        start.elapsed()
+    );
+}

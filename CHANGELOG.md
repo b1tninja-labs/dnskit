@@ -30,9 +30,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- A zone holds at most `zone::MAX_NODES` (131072) names, empty non-terminals included; more is refused with
+  `ZoneErrorKind::TooManyNodes`. Loading deep owners no longer walks every ancestor of every owner.
 - Breaking since 0.1.0: `zone::text::TextErrorKind` has the new variants `RefusedType`, `BadHex`,
-  `GenericLengthMismatch`, `GenericTooLong` and `BadRdata`, and `zone::ZoneErrorKind` has `RrsetTooLarge` and
-  `BadRdata`. A `match` on either needs new arms.
+  `GenericLengthMismatch`, `GenericTooLong` and `BadRdata`, and `zone::ZoneErrorKind` has `RrsetTooLarge`,
+  `BadRdata` and `TooManyNodes`. A `match` on either needs new arms.
 - `ZoneBuilder` refuses an empty TXT, a TXT string over 255 octets and `Rdata::Names` with the wrong number of names,
   which 0.1.0 accepted. The error it reports for these is `BadRdata`, which says what is wrong.
 - On UDP, additional records that the amplification cap has no room for are left out, as records that do not fit the
