@@ -417,11 +417,13 @@ fn name_from(tok: &Token, origin: Option<&Name>) -> Result<Name, TextErrorKind> 
     if !cur.is_empty() {
         labels.push(cur);
     }
-    if !absolute {
-        let origin = origin.ok_or(TextErrorKind::NoOrigin)?;
-        labels.extend(origin.labels().map(<[u8]>::to_vec));
-    }
-    Name::from_labels(labels).map_err(|e| {
+    let tail = if absolute {
+        None
+    } else {
+        Some(origin.ok_or(TextErrorKind::NoOrigin)?)
+    };
+    let own = labels.iter().map(Vec::as_slice);
+    Name::from_labels(own.chain(tail.into_iter().flat_map(Name::labels))).map_err(|e| {
         bad(match e {
             WireError::LabelTooLong => NameProblem::LabelTooLong,
             WireError::NameTooLong => NameProblem::NameTooLong,

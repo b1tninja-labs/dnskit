@@ -655,18 +655,40 @@ fn deep_owners_load_with_every_ancestor_present() {
 
 #[test]
 fn deep_owners_sharing_a_long_chain_load_in_linear_time() {
-    // 15000 owners 100 labels deep under one chain: walking every ancestor of every owner is millions of name
-    // builds (tens of seconds in a debug build); stopping at the first existing ancestor is one step per owner.
+    // 40000 owners 100 labels deep under one chain: walking every ancestor of every owner is millions of name
+    // builds (tens of seconds in a debug build); stopping at the first existing ancestor is one step per owner. The size check must not compress a set that
+    // fits without it, which is quadratic in the labels. Real time is about a third of the bound; either mistake is over it.
     let chain = vec!["l"; 100].join(".");
     let mut b = base();
-    for i in 0..15_000 {
+    for i in 0..40_000 {
         b = b.add(n(&format!("h{i}.{chain}.lab.test")), 60, a(1));
     }
     let start = std::time::Instant::now();
     b.build().unwrap();
     assert!(
-        start.elapsed() < std::time::Duration::from_secs(5),
+        start.elapsed() < std::time::Duration::from_secs(3),
         "{:?}",
         start.elapsed()
     );
+}
+
+#[test]
+fn rrset_that_fits_only_compressed_is_still_accepted() {
+    // The size check tries the uncompressed encoding first, which is an upper bound; a set that fits only once the
+    // names are compressed must still load. 400 MX records whose targets share a 200-octet owner suffix are about
+    // 100 KB uncompressed and under 10 KB compressed.
+    let suffix = ["abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz0"; 3].join(".");
+    let owner = format!("{suffix}.lab.test");
+    let mut b = base();
+    for i in 0..400u16 {
+        b = b.add(
+            n(&owner),
+            60,
+            Rdata::Mx {
+                preference: i,
+                exchange: n(&format!("m{i}.{owner}")),
+            },
+        );
+    }
+    b.build().expect("compressed, the set fits one message");
 }

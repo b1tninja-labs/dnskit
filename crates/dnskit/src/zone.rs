@@ -519,6 +519,9 @@ fn check_node(node: &Node) -> Result<(), ZoneError> {
 }
 
 /// Whether the whole `RRset` encodes within [`MAX_RRSET_WIRE_LEN`].
+///
+/// Without compression first: that is an upper bound, so a set that fits that way fits, and compression, which costs
+/// time quadratic in the labels of a deep name, is tried only for a set that does not.
 fn fits_one_message(owner: &Name, set: &RrSet) -> bool {
     let msg = Message {
         answers: set
@@ -533,11 +536,13 @@ fn fits_one_message(owner: &Name, set: &RrSet) -> bool {
             .collect(),
         ..Message::default()
     };
-    let opts = EncodeOptions {
-        compress: true,
-        max_size: Some(MAX_RRSET_WIRE_LEN),
-    };
-    msg.encode(&opts).is_ok_and(|e| e.complete)
+    [false, true].into_iter().any(|compress| {
+        let opts = EncodeOptions {
+            compress,
+            max_size: Some(MAX_RRSET_WIRE_LEN),
+        };
+        msg.encode(&opts).is_ok_and(|e| e.complete)
+    })
 }
 
 /// Types a zone cannot hold: reserved 0 and 65535; MD (3) and MF (4), which a name server MUST NOT load (RFC 1123
