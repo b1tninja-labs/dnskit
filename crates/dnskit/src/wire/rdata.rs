@@ -212,7 +212,8 @@ fn expand(msg: &[u8], start: usize, end: usize, rtype: Type) -> Result<Option<Ve
         return Err(mismatch);
     }
     // A name written out can be longer than the pointer it replaces, and the result still has to fit RDLENGTH.
-    if out.len() > usize::from(u16::MAX) {
+    // Data that was too long as it came in is left for the caller to size.
+    if out.len() > usize::from(u16::MAX) && out.len() > end - start {
         return Err(Error::RdataTooLong);
     }
     Ok(Some(out))

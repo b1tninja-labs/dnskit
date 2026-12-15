@@ -631,6 +631,33 @@ fn stub_special_names_can_be_sent() {
     }
 }
 
+/// The responder's negative answer for a `.localhost` name is empty, with no SOA, AA or RA.
+#[test]
+fn stub_takes_the_responder_at_its_word_about_localhost() {
+    use dnskit::server::{Config, Reply, RequestContext, Responder};
+    let responder = Responder::new(dnskit::zone::ZoneSet::new(), Config::default());
+    let mut policy = Policy::default();
+    policy.local_names.localhost = false;
+    let mut s = stub(policy, 1);
+    let mut q = s.resolve(n("foo.localhost"), Type::MX, secs(0)).unwrap();
+    let query = send(&mut q, &mut s, secs(0));
+    let context = RequestContext {
+        transport: dnskit::server::Transport::Udp,
+        peer_is_unicast: true,
+    };
+    let Reply::Send(reply) = responder.handle(
+        &query.query.encode(&EncodeOptions::default()).unwrap().bytes,
+        &context,
+    ) else {
+        panic!("a reply");
+    };
+    assert!(q.receive(&mut s, secs(0), &reply).is_none());
+    let Step::Done(result) = q.step(&mut s, secs(0), 2) else {
+        panic!("done after one query");
+    };
+    assert_eq!(result.expect("an answer").records, []);
+}
+
 #[test]
 fn stub_policy_departures() {
     assert_eq!(Policy::default().departures(), []);

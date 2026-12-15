@@ -556,6 +556,16 @@ fn zone_validate_refuses_an_rrset_too_large_for_a_tcp_message() {
 }
 
 #[test]
+fn zone_validate_calls_oversized_opaque_rdata_too_large() {
+    // SIG and NXT hold names, so their opaque RDATA is rewritten and measured before it is stored.
+    for rtype in [Type(24), Type(30), Type(1000)] {
+        let data = vec![0; usize::from(u16::MAX) + 1];
+        let e = err(base().add(n("big.lab.test"), 60, Rdata::Unknown { rtype, data }));
+        assert_eq!(e.kind, ZoneErrorKind::RrsetTooLarge, "TYPE{}", rtype.0);
+    }
+}
+
+#[test]
 fn zone_validate_duplicate_check_is_not_quadratic() {
     // 60000 records at one owner (below the text loader's cap): a pairwise comparison takes minutes in a debug
     // build; an ordered index takes well under a second. The bound has a tenfold margin.
