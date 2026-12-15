@@ -114,7 +114,8 @@ pub struct Node {
 }
 
 impl Node {
-    /// The owner name in the case it was loaded with.
+    /// The owner name in the case it was loaded with. For an empty non-terminal, which no record names, the case is
+    /// that of one of the owners below it, unspecified which, and no lookup depends on it.
     #[must_use]
     pub const fn name(&self) -> &Name {
         &self.name
