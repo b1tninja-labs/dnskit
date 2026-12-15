@@ -616,3 +616,39 @@ fn rrset_size_limit_sits_between_the_message_slack_and_the_wire_maximum() {
         .build()
         .unwrap();
 }
+
+#[test]
+fn zone_refuses_more_nodes_than_the_cap() {
+    // `MAX_NODES` owners load; one more is refused, and so is a zone whose empty non-terminals push it over.
+    let cap = dnskit::zone::MAX_NODES;
+    let mut b = base();
+    for i in 0..cap - 1 {
+        b = b.add(n(&format!("h{i}.lab.test")), 60, a(1));
+    }
+    let z = b.clone().build().expect("a full zone loads");
+    assert_eq!(z.nodes().count(), cap);
+    let e = err(b.add(n("extra.lab.test"), 60, a(1)));
+    assert_eq!(e.kind, ZoneErrorKind::TooManyNodes);
+    // One deep owner adds an empty non-terminal per label above it, which the cap counts too.
+    let mut b = base();
+    for i in 0..cap - 3 {
+        b = b.add(n(&format!("h{i}.lab.test")), 60, a(1));
+    }
+    b.clone().add(n("a.b.lab.test"), 60, a(1)).build().unwrap();
+    let e = err(b.add(n("a.b.c.d.lab.test"), 60, a(1)));
+    assert_eq!(e.kind, ZoneErrorKind::TooManyNodes);
+}
+
+#[test]
+fn deep_owners_load_with_every_ancestor_present() {
+    // Pins the walk that stops at the first ancestor already present: every empty non-terminal still exists.
+    let z = base()
+        .add(n("a.b.c.d.lab.test"), 60, a(1))
+        .add(n("x.b.c.d.lab.test"), 60, a(2))
+        .add(n("b.c.d.lab.test"), 60, a(3))
+        .build()
+        .unwrap();
+    for name in ["c.d.lab.test", "d.lab.test", "b.c.d.lab.test"] {
+        assert!(z.node(&n(name)).is_some(), "{name}");
+    }
+}

@@ -46,6 +46,10 @@ pub(crate) fn fold<'a>(name: &Name, buf: &'a mut [u8; MAX_NAME_LEN]) -> &'a [u8]
 /// refused at load with [`ZoneErrorKind::RrsetTooLarge`].
 pub const MAX_RRSET_WIRE_LEN: usize = 65535 - 2048;
 
+/// The most nodes a zone may hold, owners and the empty non-terminals above them together. A text file under the
+/// load limit can name far more through deep owners, and each node costs memory in the zone.
+pub const MAX_NODES: usize = 131_072;
+
 /// Offsets in a folded wire name at which a label (or the root octet) starts.
 fn label_starts(wire: &[u8]) -> impl Iterator<Item = usize> + '_ {
     let mut pos = Some(0usize);
@@ -263,6 +267,8 @@ pub enum ZoneErrorKind {
     /// An `RRset` whose records cannot be sent together in one TCP message: its encoding exceeds
     /// [`MAX_RRSET_WIRE_LEN`]. Such an answer could only be sent truncated, and truncation over TCP has no retry path.
     RrsetTooLarge,
+    /// The zone holds more than [`MAX_NODES`] names, counting the empty non-terminals above its owners.
+    TooManyNodes,
 }
 
 impl fmt::Display for ZoneError {
@@ -400,6 +406,9 @@ impl ZoneBuilder {
                 return Err(err(ZoneErrorKind::DelegationNotSupported));
             }
             if !nodes.contains_key(&key) {
+                if nodes.len() >= MAX_NODES {
+                    return Err(err(ZoneErrorKind::TooManyNodes));
+                }
                 owners.push(owner.clone());
             }
             let index = seen.entry((key.clone(), rtype.0)).or_default();
@@ -456,7 +465,7 @@ impl ZoneBuilder {
         for node in nodes.values() {
             check_node(node)?;
         }
-        add_empty_non_terminals(&origin, &owners, &mut nodes);
+        add_empty_non_terminals(&origin, &owners, &mut nodes)?;
         let warnings = collect_warnings(&origin, &owners, non_test_reason.is_some(), wildcards);
         Ok(warn_about_targets(Zone {
             origin,
@@ -578,7 +587,15 @@ fn unwritable(rdata: &Rdata) -> Option<&'static str> {
 }
 
 /// Every ancestor of a loaded name, up to but excluding the origin, exists (RFC 4592 2.2.2).
-fn add_empty_non_terminals(origin: &Name, owners: &[Name], nodes: &mut BTreeMap<Vec<u8>, Node>) {
+///
+/// Walks up from the owner and stops at the first ancestor already present: it was added with every ancestor above
+/// it, or is an owner whose own turn comes. Fails, naming the owner being walked, when the zone would pass
+/// [`MAX_NODES`].
+fn add_empty_non_terminals(
+    origin: &Name,
+    owners: &[Name],
+    nodes: &mut BTreeMap<Vec<u8>, Node>,
+) -> Result<(), ZoneError> {
     let depth = origin.labels().count();
     for owner in owners {
         let labels: Vec<&[u8]> = owner.labels().collect();
@@ -589,14 +606,36 @@ fn add_empty_non_terminals(origin: &Name, owners: &[Name], nodes: &mut BTreeMap<
             let Ok(ancestor) = Name::from_labels(rest) else {
                 break;
             };
-            let mut buf = [0u8; MAX_NAME_LEN];
-            let key = fold(&ancestor, &mut buf).to_vec();
-            nodes.entry(key).or_insert_with(|| Node {
-                name: ancestor,
-                sets: BTreeMap::new(),
-            });
+            let key = fold_key(&ancestor);
+            if nodes.contains_key(&key) {
+                break;
+            }
+            if nodes.len() >= MAX_NODES {
+                let rtype = nodes
+                    .get(&fold_key(owner))
+                    .and_then(|n| n.sets.keys().next().copied())
+                    .unwrap_or(Type::SOA);
+                return Err(ZoneError {
+                    owner: owner.clone(),
+                    rtype,
+                    kind: ZoneErrorKind::TooManyNodes,
+                });
+            }
+            nodes.insert(
+                key,
+                Node {
+                    name: ancestor,
+                    sets: BTreeMap::new(),
+                },
+            );
         }
     }
+    Ok(())
+}
+
+fn fold_key(name: &Name) -> Vec<u8> {
+    let mut buf = [0u8; MAX_NAME_LEN];
+    fold(name, &mut buf).to_vec()
 }
 
 fn collect_warnings(
