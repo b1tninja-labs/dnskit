@@ -168,6 +168,21 @@ fn dot_reports_a_server_that_is_not_there() {
 }
 
 #[test]
+fn pin_parse_refuses_base64_that_is_not_canonical() {
+    // 43 characters carry 258 bits for 256: the last one's low two bits must be clear, or no digest has this text and
+    // the pin could only fail at connect time.
+    let body = "A".repeat(42);
+    for last in ["B", "C", "D", "/"] {
+        let text = format!("{body}{last}=");
+        assert!(Pin::parse(&text).is_err(), "{text}");
+    }
+    for last in ["A", "E", "w", "8"] {
+        let text = format!("{body}{last}=");
+        assert!(Pin::parse(&text).is_ok(), "{text}");
+    }
+}
+
+#[test]
 fn dot_pin_text_and_configuration() {
     let pin = Pin::of_certificate(&certificate()).unwrap();
     // The value `openssl pkey -pubout | openssl dgst -sha256 -binary | openssl base64` gives for server.key.

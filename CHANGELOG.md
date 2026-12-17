@@ -35,6 +35,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `dnskit_tls::Pin::parse` refuses base64 that is not canonical: a last character with either unused low bit set. No digest
+  encodes to such text, so the pin could only have failed with `PinMismatch` at connect time.
 - `EdnsFallback::OnFormErrOrTimeout` drops the OPT only after an unanswered send over UDP. A timeout over TCP no longer
   counts against EDNS, and its documentation no longer says RFC 6891 section 6.2.2 permits dropping on silence.
 - A zone holds at most `zone::MAX_NODES` (131072) names, empty non-terminals included; more is refused with

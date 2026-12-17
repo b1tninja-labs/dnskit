@@ -11,7 +11,8 @@ use tlskit_pki::spki;
 pub struct Pin(String);
 
 impl Pin {
-    /// Read a pin as written: 44 base64 characters ending in `=`.
+    /// Read a pin as written: 44 base64 characters ending in `=`. The last of the 43 before it must be canonical, its
+    /// two unused low bits clear, as the encoding of a digest always has them.
     ///
     /// # Errors
     ///
@@ -19,7 +20,18 @@ impl Pin {
     pub fn parse(text: &str) -> Result<Self, String> {
         let body = text.strip_suffix('=').unwrap_or_default();
         let base64 = |b: u8| b.is_ascii_alphanumeric() || b == b'+' || b == b'/';
-        if body.len() == 43 && body.bytes().all(base64) {
+        // The value of the last character in the base64 alphabet; 43 characters hold 258 bits for 256.
+        let canonical = |b: u8| match b {
+            b'A'..=b'Z' => (b - b'A') % 4 == 0,
+            b'a'..=b'z' => (b - b'a' + 26) % 4 == 0,
+            b'0'..=b'9' => (b - b'0' + 52) % 4 == 0,
+            // '+' and '/' are 62 and 63.
+            _ => false,
+        };
+        if body.len() == 43
+            && body.bytes().all(base64)
+            && body.bytes().last().is_some_and(canonical)
+        {
             Ok(Self(text.to_owned()))
         } else {
             Err(format!(
