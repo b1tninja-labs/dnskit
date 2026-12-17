@@ -785,7 +785,7 @@ impl Resolution {
         // With a chain, the response code is about its last name (RFC 6604 3).
         let nxdomain = response.rcode == Rcode::NXDOMAIN;
         let negative = if nxdomain || records.is_empty() {
-            response.negative()
+            response.negative_capped(stub.policy.ttl_cap)
         } else {
             None
         };
@@ -807,9 +807,7 @@ impl Resolution {
         // AD on a truncated reply says nothing about what was cut off.
         self.authentic_data &= response.message.header.ad && !response.truncated;
         let negative_ttl = match negative {
-            Some(Negative::NxDomain { ttl } | Negative::NoData { ttl }) => {
-                ttl.map(|t| t.min(stub.policy.ttl_cap))
-            }
+            Some(Negative::NxDomain { ttl } | Negative::NoData { ttl }) => ttl,
             _ => None,
         };
         // The reply stopped part way down the chain with nothing to say about its end: ask about that name.

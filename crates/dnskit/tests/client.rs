@@ -579,6 +579,26 @@ fn negative_ttl_honours_the_callers_cap() {
     assert_eq!(r.negative(), Some(Negative::NxDomain { ttl: Some(90_000) }));
     let r = Response::from_message_with_ttl_cap(Message::decode(&bytes).unwrap(), 60).unwrap();
     assert_eq!(r.negative(), Some(Negative::NxDomain { ttl: Some(60) }));
+    // The SOA TTL and the MINIMUM each bound it, whichever is smaller, under the cap.
+    for (ttl, minimum) in [(30, 90_000), (90_000, 30)] {
+        let mut m = response_to(&q, Vec::new());
+        m.header.rcode = Rcode::NXDOMAIN;
+        m.authority.push(rec(
+            "test",
+            ttl,
+            Rdata::Soa(Soa {
+                mname: n("ns.test"),
+                rname: n("host.test"),
+                serial: 1,
+                refresh: 2,
+                retry: 3,
+                expire: 4,
+                minimum,
+            }),
+        ));
+        let r = Response::parse_with_ttl_cap(&enc(&m), 60).unwrap();
+        assert_eq!(r.negative(), Some(Negative::NxDomain { ttl: Some(30) }));
+    }
 }
 
 #[test]

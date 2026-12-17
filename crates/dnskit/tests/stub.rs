@@ -775,14 +775,14 @@ fn stub_unusable_policies_and_types() {
 
 #[test]
 fn stub_answer_ttls_are_capped_by_the_policy() {
-    let run = |policy: Policy, negative: bool| {
+    fn run_ttl(policy: Policy, negative: bool, soa_ttls: (u32, u32)) -> Answer {
         let mut s = stub(policy, 1);
         let mut q = start(&s, "host.test");
         let sent = send(&mut q, &mut s, secs(0));
         let mut reply = sent.reply();
         if negative {
             reply.header.rcode = Rcode::NXDOMAIN;
-            reply.authority = vec![soa("test", 100_000, 90_000)];
+            reply.authority = vec![soa("test", soa_ttls.0, soa_ttls.1)];
         } else {
             let at = |ttl, last| Record {
                 ttl: Ttl::from_wire(ttl),
@@ -792,7 +792,8 @@ fn stub_answer_ttls_are_capped_by_the_policy() {
         }
         take(&mut q, &mut s, &reply);
         done(&mut q, &mut s, secs(0)).unwrap()
-    };
+    }
+    let run = |policy: Policy, negative: bool| run_ttl(policy, negative, (100_000, 90_000));
     let ttls = |a: &Answer| a.records.iter().map(|r| r.ttl.get()).collect::<Vec<_>>();
     let a = run(Policy::default(), false);
     assert_eq!(ttls(&a), [604_800, 604_800, 30]);
@@ -813,6 +814,32 @@ fn stub_answer_ttls_are_capped_by_the_policy() {
         true,
     );
     assert_eq!(a.negative_ttl, Some(60));
+    // A cap above the default is honoured, for the records and for the negative TTL alike.
+    let high = |negative| {
+        run_ttl(
+            Policy {
+                ttl_cap: u32::MAX,
+                ..Policy::default()
+            },
+            negative,
+            (2_000_000, 2_000_000),
+        )
+    };
+    assert_eq!(high(true).negative_ttl, Some(2_000_000));
+    assert_eq!(ttls(&high(false)), [u32::MAX, 0x8000_0000, 30]);
+    // The smaller of the SOA TTL and MINIMUM wins whichever it is, and then the cap.
+    let low = |ttls| {
+        run_ttl(
+            Policy {
+                ttl_cap: 60,
+                ..Policy::default()
+            },
+            true,
+            ttls,
+        )
+    };
+    assert_eq!(low((30, 90_000)).negative_ttl, Some(30));
+    assert_eq!(low((90_000, 30)).negative_ttl, Some(30));
 }
 
 #[test]

@@ -207,6 +207,11 @@ impl Response {
     /// at the end of the CNAME chain. The TTL reported is capped like the addresses' TTLs are.
     #[must_use]
     pub fn negative(&self) -> Option<Negative> {
+        self.negative_capped(self.ttl_cap)
+    }
+
+    /// [`Response::negative`] with the TTL cap of the caller, whatever cap the response was read with.
+    pub(crate) fn negative_capped(&self, ttl_cap: u32) -> Option<Negative> {
         let question = self.message.questions.first()?;
         // A question for CNAME or ANY is about the name itself.
         let end = match question.qtype {
@@ -220,7 +225,7 @@ impl Response {
         });
         let ttl = self.message.authority.iter().find_map(|r| match &r.rdata {
             Rdata::Soa(soa) if at_or_under(end, &r.name) => {
-                Some(r.ttl.get().min(soa.minimum).min(self.ttl_cap))
+                Some(r.ttl.get().min(soa.minimum).min(ttl_cap))
             }
             _ => None,
         });
