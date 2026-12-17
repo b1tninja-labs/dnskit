@@ -69,6 +69,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
+  with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
+  text, started a comment. The output differs from before only for names holding those octets.
 - `Name`'s `Display` quotes `;`, `(`, `)` and `"` in a label with a backslash, and a `$` that opens the name, as RFC 1035
   section 5.1 asks. `a;b.test.` used to print raw and, pasted as an owner in zone text, started a comment. The output
   differs from before only for names holding those octets, and `Name::from_presentation` and the zone text parser read it

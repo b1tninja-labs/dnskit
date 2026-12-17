@@ -67,6 +67,16 @@ fn encode_then_decode_round_trip() {
 }
 
 #[test]
+fn decode_quotes_zone_file_specials_in_a_name() {
+    let o = dnskit(&["encode-query", "a;b(c)\"d.test", "A"], None);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let d = dnskit(&["decode", text(&o.stdout).trim()], None);
+    assert_eq!(d.status.code(), Some(0), "{}", text(&d.stderr));
+    let out = text(&d.stdout);
+    assert!(out.contains("a\\;b\\(c\\)\\\"d.test.\tIN\tA"), "{out}");
+}
+
+#[test]
 fn encode_edns_and_tcp() {
     let o = dnskit(
         &[

@@ -6,29 +6,11 @@ use dnskit::wire::{Edns, Header, Message, Name, Rdata, Record, Ttl, Type};
 
 use crate::CliError;
 
-/// A name in presentation form: labels joined by dots, a trailing dot, `\.` and `\\` escaped and any octet outside
-/// printable ASCII written as `\DDD` (RFC 1035 5.1).
+/// A name in presentation form, as `Name`'s `Display` writes it: labels joined by dots, a trailing dot, `.`, `\`, `;`,
+/// `(`, `)` and `"` quoted with a backslash, and any octet outside printable ASCII written as `\DDD` (RFC 1035 5.1), so
+/// an owner pasted into a zone file is the same name and not a comment.
 pub fn name_text(name: &Name) -> String {
-    if name.is_root() {
-        return ".".into();
-    }
-    let mut s = String::new();
-    for label in name.labels() {
-        for &b in label {
-            match b {
-                b'.' | b'\\' => {
-                    s.push('\\');
-                    s.push(char::from(b));
-                }
-                0x21..=0x7e => s.push(char::from(b)),
-                _ => {
-                    let _ = write!(s, "\\{b:03}");
-                }
-            }
-        }
-        s.push('.');
-    }
-    s
+    name.to_string()
 }
 
 fn type_text(t: Type) -> String {
@@ -266,6 +248,13 @@ mod tests {
         let n = Name::from_labels([&b"a.b"[..], b"c\\d", &[0x01, b'x', 0xff]]).unwrap();
         assert_eq!(name_text(&n), "a\\.b.c\\\\d.\\001x\\255.");
         assert_eq!(name_text(&Name::root()), ".");
+    }
+
+    #[test]
+    fn names_quote_the_zone_file_specials() {
+        let n = Name::from_labels([&b"$a;b(c)\"d"[..], b"x$y"]).unwrap();
+        assert_eq!(name_text(&n), "\\$a\\;b\\(c\\)\\\"d.x$y.");
+        assert_eq!(name_text(&n), n.to_string());
     }
 
     #[test]

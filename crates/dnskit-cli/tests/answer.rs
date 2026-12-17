@@ -126,6 +126,35 @@ fn answer_hex_round_trips_through_decode() {
 }
 
 #[test]
+fn answer_prints_an_owner_that_reads_back_as_zone_text() {
+    let z = zone_file(
+        "special.zone",
+        b"$ORIGIN s.test.\n$TTL 60\n@ SOA n h 1 2 3 4 5\n@ NS n\nn A 192.0.2.1\na\\;b\\(c\\)\\\"d A 192.0.2.7\n",
+    );
+    let o = answer(&z, &["a;b(c)\"d.s.test", "A"]);
+    assert_eq!(o.status.code(), Some(0), "{}", text(&o.stderr));
+    let out = text(&o.stdout);
+    let owner = "a\\;b\\(c\\)\\\"d.s.test.";
+    assert!(
+        out.contains(&format!("{owner}\t60\tIN\tA\t192.0.2.7")),
+        "{out}"
+    );
+    // The printed owner, pasted back into a zone, is the same name and not a comment.
+    let again = zone_file(
+        "special2.zone",
+        format!("$ORIGIN s.test.\n$TTL 60\n@ SOA n h 1 2 3 4 5\n@ NS n\nn A 192.0.2.1\n{owner} A 192.0.2.7\n")
+            .as_bytes(),
+    );
+    let c = answer(&again, &["--check"]);
+    assert!(
+        text(&c.stdout).contains("with 3 names and 4 records"),
+        "{}{}",
+        text(&c.stdout),
+        text(&c.stderr)
+    );
+}
+
+#[test]
 fn answer_truncates_over_udp_but_not_tcp() {
     let mut body = String::from("$ORIGIN big.test.\n$TTL 60\n@ SOA n h 1 2 3 4 5\n");
     for i in 0..60 {
