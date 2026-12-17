@@ -59,7 +59,10 @@ pub enum EdnsFallback {
     /// When the server answers FORMERR with no OPT, as one without EDNS does (RFC 6891 7). The default.
     #[default]
     OnFormErr,
-    /// Also when it does not answer at all (RFC 6891 6.2.2 permits it).
+    /// Also when a send over UDP is not answered at all. RFC 6891 6.2.2 allows a query without OPT once the requestor
+    /// "detects that the remote end does not support EDNS(0)"; it does not say that silence is such a detection, so
+    /// this is the stub's choice, made for servers that drop what they cannot parse. Silence over TCP or TLS never
+    /// counts: the connection was made, so something answered at the transport, and a lost stream is not an EDNS fault.
     OnFormErrOrTimeout,
     /// Never.
     Never,
@@ -464,6 +467,7 @@ impl StubResolver {
 struct Flight {
     pending: Pending<usize>,
     edns: bool,
+    transport: Transport,
 }
 
 /// The special use of `name`, when the policy keeps it off the wire.
@@ -514,6 +518,7 @@ impl Resolution {
             if stub.policy.edns_fallback == EdnsFallback::OnFormErrOrTimeout
                 && stub.policy.may_drop_opt()
                 && flight.edns
+                && flight.transport == Transport::Udp
             {
                 if let Some(no_edns) = self.no_edns.get_mut(self.server) {
                     *no_edns = true;
@@ -571,6 +576,7 @@ impl Resolution {
             self.flight = Some(Flight {
                 pending: Pending::from_query(self.server, transport, &query),
                 edns: query.edns_payload().is_some(),
+                transport,
             });
             let timeout = stub
                 .policy

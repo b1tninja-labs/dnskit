@@ -320,6 +320,23 @@ fn stub_edns_fallback() {
 }
 
 #[test]
+fn stub_silence_over_a_stream_is_not_blamed_on_edns() {
+    // A timeout over TCP says nothing about EDNS: the connection was made, so the server is there.
+    let policy = Policy {
+        tcp: TcpUse::Always,
+        edns_fallback: EdnsFallback::OnFormErrOrTimeout,
+        ..Policy::default()
+    };
+    let mut s = stub(policy, 1);
+    let mut q = start(&s, "host.test");
+    let first = send(&mut q, &mut s, secs(0));
+    assert_eq!(first.transport, Transport::Tcp);
+    let second = send(&mut q, &mut s, secs(0));
+    assert_eq!(second.transport, Transport::Tcp);
+    assert!(second.edns().is_some());
+}
+
+#[test]
 fn stub_no_edns_fallback_while_dnssec_records_are_wanted() {
     // RFC 6891 6.2.2: DO can only be asked for in an OPT.
     for edns_fallback in [EdnsFallback::OnFormErr, EdnsFallback::OnFormErrOrTimeout] {
