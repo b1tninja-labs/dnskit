@@ -58,6 +58,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `Name`'s `Display` quotes `;`, `(`, `)` and `"` in a label with a backslash, and a `$` that opens the name, as RFC 1035
+  section 5.1 asks. `a;b.test.` used to print raw and, pasted as an owner in zone text, started a comment. The output
+  differs from before only for names holding those octets, and `Name::from_presentation` and the zone text parser read it
+  back.
 - A zone text refused by the zone model reports the line of the record the builder stopped at. It used to take the first
   or last record with the same owner and type in the whole file, which was the wrong line when an earlier record failed
   (a TTL mismatch, duplicate or second CNAME followed by more records of the set, or an unstorable type).

@@ -334,15 +334,19 @@ impl fmt::Debug for Name {
 }
 
 impl fmt::Display for Name {
-    /// Dotted form; `.`, `\` and non-printable octets inside a label are escaped (`\.`, `\\`, `\DDD`).
+    /// Dotted form that reads back as the same name in a master file (RFC 1035 5.1, RFC 4343 2.1).
+    ///
+    /// `.`, `\`, `;`, `(`, `)` and `"` inside a label are quoted with a backslash (`\X`), as is a `$` that opens the
+    /// name (a master file would take it for a control entry); an octet outside `!` to `~` is written `\DDD`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.is_root() {
             return f.write_str(".");
         }
-        for label in self.labels() {
-            for &b in label {
+        for (i, label) in self.labels().enumerate() {
+            for (j, &b) in label.iter().enumerate() {
                 match b {
-                    b'.' | b'\\' => write!(f, "\\{}", char::from(b))?,
+                    b'.' | b'\\' | b';' | b'(' | b')' | b'"' => write!(f, "\\{}", char::from(b))?,
+                    b'$' if i == 0 && j == 0 => f.write_str("\\$")?,
                     0x21..=0x7e => write!(f, "{}", char::from(b))?,
                     _ => write!(f, "\\{b:03}")?,
                 }

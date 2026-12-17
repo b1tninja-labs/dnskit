@@ -493,3 +493,20 @@ fn case_is_preserved_byte_for_byte_uncompressed_and_adopted_when_compressed() {
     assert!(back.questions[0].name.exact_eq(&n("WWW.Example.TEST")));
     assert!(back.answers[0].name.exact_eq(&n("WWW.Example.TEST")));
 }
+
+#[test]
+fn display_escapes_the_master_file_specials() {
+    // RFC 1035 5.1: `;` starts a comment, parentheses group lines and `"` opens a string, so each is quoted with a
+    // backslash; a leading `$` would start a control entry.
+    let name = Name::from_labels([
+        b"a;b".to_vec(),
+        b"(c)".to_vec(),
+        b"\"d\"".to_vec(),
+        b"test".to_vec(),
+    ])
+    .unwrap();
+    assert_eq!(name.to_string(), "a\\;b.\\(c\\).\\\"d\\\".test.");
+    let name = Name::from_labels([b"$x".to_vec(), b"y$".to_vec()]).unwrap();
+    assert_eq!(name.to_string(), "\\$x.y$.");
+    assert_eq!(Name::from_presentation(&name.to_string()).unwrap(), name);
+}

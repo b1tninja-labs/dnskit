@@ -915,3 +915,27 @@ fn an_unstorable_type_is_reported_at_the_first_record_of_that_type_that_fails() 
     let (line, kind) = line_of_refusal("x TYPE17 \\# 2 0000\nx TYPE17 \\# 4 0000c00c\n");
     assert_eq!((line, kind), (7, ZoneErrorKind::InvalidType));
 }
+
+#[test]
+fn an_owner_with_master_file_specials_round_trips_through_display() {
+    let owners = [
+        "a;b",
+        "(x)",
+        "q\"q",
+        "$dollar",
+        "dot.in",
+        "back\\slash",
+        "sp ace",
+        "tab\t",
+        "@",
+        "a;b(c)\"d",
+    ];
+    for label in owners {
+        let owner = Name::from_labels([label.as_bytes().to_vec(), b"z".to_vec(), b"test".to_vec()])
+            .unwrap();
+        let text = format!("{HEAD}{owner} 60 TXT t\n");
+        let zone = parse(text.as_bytes()).unwrap_or_else(|e| panic!("{owner}: {e}"));
+        let node = zone.node(&owner);
+        assert!(node.is_some(), "{owner} not in the zone");
+    }
+}
