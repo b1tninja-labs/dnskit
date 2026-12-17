@@ -337,6 +337,50 @@ fn stub_silence_over_a_stream_is_not_blamed_on_edns() {
 }
 
 #[test]
+fn stub_a_timeout_over_a_stream_leaves_the_no_edns_state_unset() {
+    // The truncated UDP reply moves the query to TCP, where silence is not blamed on EDNS. The state that would drop
+    // the OPT stays unset, so the next send, a UDP one to the next pass, still carries it.
+    let policy = Policy {
+        edns_fallback: EdnsFallback::OnFormErrOrTimeout,
+        attempts: 3,
+        ..Policy::default()
+    };
+    let mut s = stub(policy, 1);
+    let mut q = start(&s, "host.test");
+    let first = send(&mut q, &mut s, secs(0));
+    assert_eq!(first.transport, Transport::Udp);
+    let mut cut = first.reply();
+    cut.header.tc = true;
+    take(&mut q, &mut s, &cut);
+    let tcp = send(&mut q, &mut s, secs(0));
+    assert_eq!(tcp.transport, Transport::Tcp);
+    assert!(tcp.edns().is_some());
+    // The stream goes quiet.
+    let later = send(&mut q, &mut s, secs(0));
+    assert_eq!(later.transport, Transport::Udp);
+    assert!(later.edns().is_some());
+}
+
+#[test]
+fn stub_the_tcp_retry_after_a_truncated_reply_keeps_its_opt() {
+    let policy = Policy {
+        dnssec_ok: true,
+        ..Policy::default()
+    };
+    let mut s = stub(policy, 1);
+    let mut q = start(&s, "host.test");
+    let udp = send(&mut q, &mut s, secs(0));
+    let mut cut = udp.reply();
+    cut.header.tc = true;
+    take(&mut q, &mut s, &cut);
+    let tcp = send(&mut q, &mut s, secs(0));
+    assert_eq!(tcp.transport, Transport::Tcp);
+    let kept = tcp.edns().expect("OPT on the TCP retry");
+    assert!(kept.dnssec_ok());
+    assert_eq!(kept.udp_payload, udp.edns().unwrap().udp_payload);
+}
+
+#[test]
 fn stub_no_edns_fallback_while_dnssec_records_are_wanted() {
     // RFC 6891 6.2.2: DO can only be asked for in an OPT.
     for edns_fallback in [EdnsFallback::OnFormErr, EdnsFallback::OnFormErrOrTimeout] {

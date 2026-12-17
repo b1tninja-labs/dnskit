@@ -183,6 +183,28 @@ fn pin_parse_refuses_base64_that_is_not_canonical() {
 }
 
 #[test]
+fn pin_parse_judges_a_final_letter_or_digit_by_its_value() {
+    // The last of the 43 characters has to be a multiple of four in the base64 alphabet, whichever kind it is.
+    let canonical = "AEIMQUYcgkosw048";
+    let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for body in ["A".repeat(42), "Zz9+/".repeat(8) + "xy"] {
+        assert_eq!(body.len(), 42);
+        for last in alphabet.chars() {
+            let text = format!("{body}{last}=");
+            assert_eq!(
+                Pin::parse(&text).is_ok(),
+                canonical.contains(last),
+                "{text}"
+            );
+        }
+    }
+    for last in ["B", "d", "1"] {
+        let text = format!("{}{last}=", "A".repeat(42));
+        assert!(Pin::parse(&text).is_err(), "{text}");
+    }
+}
+
+#[test]
 fn dot_pin_text_and_configuration() {
     let pin = Pin::of_certificate(&certificate()).unwrap();
     // The value `openssl pkey -pubout | openssl dgst -sha256 -binary | openssl base64` gives for server.key.

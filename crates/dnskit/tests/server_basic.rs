@@ -551,6 +551,29 @@ fn resp_any_hinfo_ttl_is_configurable() {
 }
 
 #[test]
+fn resp_any_hinfo_ttl_is_the_configured_one_over_tcp_too() {
+    // The synthesised HINFO is built once, before the transport matters: the TTL on a stream is the one on a datagram.
+    let ttl_over = |config: Config, transport: RequestContext| {
+        let r = responder_with(config);
+        let q = Req::new("multi.lab.test", Type::ANY);
+        let m = parse(&send(&r, &q.bytes(), transport));
+        assert_eq!(m.answers.len(), 1);
+        assert_eq!(m.answers[0].rtype(), Type::HINFO);
+        m.answers[0].ttl.get()
+    };
+    let set = |secs: u32| Config {
+        any_hinfo_ttl: Some(Ttl::new(secs).unwrap()),
+        ..Config::default()
+    };
+    for secs in [0, 77, 86_400] {
+        assert_eq!(ttl_over(set(secs), RequestContext::tcp()), secs);
+        assert_eq!(ttl_over(set(secs), RequestContext::udp()), secs);
+    }
+    // Unset it is the zone's negative TTL, 300 in the lab zone.
+    assert_eq!(ttl_over(Config::default(), RequestContext::tcp()), 300);
+}
+
+#[test]
 fn resp_any_single_rrset_is_the_same_on_both_transports() {
     // There is one ANY policy for both transports: what `resp_any` shows for HINFO holds for a single RRset too.
     let r = responder_with(Config {

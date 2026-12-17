@@ -3,9 +3,10 @@
 #[path = "lab/mod.rs"]
 mod common;
 
-use common::{DO, Opt, Req, parse, responder, responder_with, send, udp};
-use dnskit::server::{Config, RequestContext};
-use dnskit::wire::{Edns, Message, Rcode, Rdata, Type};
+use common::{DO, Opt, Req, parse, responder, responder_with, send, soa, udp};
+use dnskit::server::{Config, RequestContext, Responder};
+use dnskit::wire::{Edns, Message, Name, Rcode, Rdata, Type};
+use dnskit::zone::{Zone, ZoneSet};
 
 fn opt_of(m: &Message) -> Edns {
     let all: Vec<_> = m
@@ -38,6 +39,80 @@ fn edns_udp_cap_is_clamped_to_what_a_socket_can_send() {
         ..Config::default()
     });
     assert_eq!(r.config().udp_cap, 65_506);
+}
+
+/// A responder whose zone holds a chain of seven CNAMEs and, at the end of it, 235 TXT strings of 255 octets and one more
+/// of `last` octets (231 makes the reply the largest a zone allows).
+///
+/// A single `RRset` cannot come near 65507 octets (a zone refuses one over 63487), so the reply is padded with the
+/// chain: eight names of 255 octets, each in full, since no two share a label. Returns the responder and the first name.
+fn chain_responder(config: Config, last: usize) -> (Responder, String) {
+    let n = |s: &str| Name::from_dotted(s).unwrap();
+    let name = |i: usize| {
+        let fill = |c: char, len: usize| c.to_string().repeat(len);
+        let c = char::from(b'a' + u8::try_from(i).unwrap());
+        format!(
+            "{}.{}.{}.{}.lab.test",
+            fill(c, 63),
+            fill(c.to_ascii_uppercase(), 63),
+            fill(char::from(b'0' + u8::try_from(i).unwrap()), 63),
+            fill(c, 50),
+        )
+    };
+    let mut z = Zone::builder(n("lab.test"))
+        .add(n("lab.test"), 3600, soa(300))
+        .add(n("lab.test"), 3600, Rdata::Ns(n("ns.lab.test")))
+        .add(n("ns.lab.test"), 3600, Rdata::A([192, 0, 2, 53].into()));
+    for i in 0..7 {
+        z = z.add(n(&name(i)), 60, Rdata::Cname(n(&name(i + 1))));
+    }
+    for i in 0..235u8 {
+        let mut text = vec![b'x'; 255];
+        text[0] = i;
+        z = z.add(n(&name(7)), 60, Rdata::Txt(vec![text]));
+    }
+    z = z.add(n(&name(7)), 60, Rdata::Txt(vec![vec![b'z'; last]]));
+    let mut set = ZoneSet::new();
+    set.insert(z.build().unwrap()).unwrap();
+    (Responder::new(set, config), name(0))
+}
+
+#[test]
+fn edns_udp_cap_up_to_65507_carries_the_largest_reply_a_zone_can_make() {
+    // A zone refuses an RRset over 63487 octets, so the largest reply it can make is this chain and a full RRset:
+    // 65303 octets. At the largest cap the reply is whole and fits a datagram; a cap of its exact size still carries it,
+    // and one octet less cuts the RRset that no longer fits, whole, and sets TC, keeping the chain.
+    const LARGEST: usize = 65_303;
+    let ask = |cap: u16, transport: RequestContext| {
+        let config = Config {
+            udp_cap: cap,
+            amplification_multiple: 100_000,
+            ..Config::default()
+        };
+        let (r, first) = chain_responder(config, 231);
+        send(
+            &r,
+            &Req::new(&first, Type::TXT).edns(u16::MAX).bytes(),
+            transport,
+        )
+    };
+    for cap in [u16::MAX, 65_507, 65_304, 65_303] {
+        let reply = ask(cap, RequestContext::udp());
+        let m = parse(&reply);
+        assert!(!m.header.tc, "cap {cap}");
+        assert_eq!(m.answers.len(), 7 + 236, "cap {cap}");
+        assert_eq!(reply.len(), LARGEST, "cap {cap}");
+        assert!(reply.len() <= 65_507);
+    }
+    let reply = ask(65_302, RequestContext::udp());
+    let m = parse(&reply);
+    assert!(m.header.tc, "{} octets would not fit", reply.len());
+    assert!(reply.len() <= 65_302);
+    assert_eq!(m.answers.len(), 7, "the chain stays, the RRset is not cut");
+    // Over TCP the same reply is whole whatever the cap.
+    let reply = ask(512, RequestContext::tcp());
+    assert!(!parse(&reply).header.tc);
+    assert_eq!(reply.len(), LARGEST);
 }
 
 /// An OPT RR with an empty RDATA (RFC 6891 6.1.2), as 11 octets.

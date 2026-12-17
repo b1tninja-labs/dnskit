@@ -510,3 +510,97 @@ fn display_escapes_the_master_file_specials() {
     assert_eq!(name.to_string(), "\\$x.y$.");
     assert_eq!(Name::from_presentation(&name.to_string()).unwrap(), name);
 }
+
+/// A fixed-seed xorshift64*, so the "random" names are the same on every run and no dependency is needed.
+struct Xorshift(u64);
+
+impl Xorshift {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+
+    fn below(&mut self, n: u64) -> u64 {
+        self.next() % n
+    }
+
+    /// Bytes biased toward the ones the presentation form has to quote.
+    fn byte(&mut self) -> u8 {
+        const AWKWARD: &[u8] = b".\\;()\"$@ \t\r\n\x00\x7f\x80\xff\x1f";
+        if self.below(3) == 0 {
+            AWKWARD[usize::try_from(self.below(AWKWARD.len() as u64)).unwrap()]
+        } else {
+            u8::try_from(self.below(256)).unwrap()
+        }
+    }
+
+    fn label(&mut self, max: u64) -> Vec<u8> {
+        let len = 1 + self.below(max);
+        (0..len).map(|_| self.byte()).collect()
+    }
+}
+
+#[test]
+fn display_reads_back_through_presentation_for_random_labels() {
+    // RFC 1035 5.1 / RFC 4343 2.1: whatever octets a label holds, the written form names the same label.
+    let mut rng = Xorshift(0x9E37_79B9_7F4A_7C15);
+    for _ in 0..2000 {
+        let count = 1 + rng.below(4);
+        let labels: Vec<Vec<u8>> = (0..count).map(|_| rng.label(20)).collect();
+        let name = Name::from_labels(&labels).unwrap();
+        let text = name.to_string();
+        let back = Name::from_presentation(&text).unwrap_or_else(|e| panic!("{text:?}: {e}"));
+        assert_eq!(back.as_wire(), name.as_wire(), "{text:?}");
+        // The written form carries no raw byte a master file would split on or drop.
+        assert!(text.bytes().all(|b| (0x21..=0x7e).contains(&b)), "{text:?}");
+    }
+}
+
+#[test]
+fn display_reads_back_as_a_zone_owner_for_random_labels() {
+    use dnskit::zone::text::parse;
+    let mut rng = Xorshift(0x0123_4567_89AB_CDEF);
+    for _ in 0..500 {
+        let count = 1 + rng.below(3);
+        let mut labels: Vec<Vec<u8>> = (0..count).map(|_| rng.label(12)).collect();
+        labels.push(b"z".to_vec());
+        labels.push(b"test".to_vec());
+        let owner = Name::from_labels(&labels).unwrap();
+        let text = format!("$ORIGIN z.test.\n$TTL 60\n@ SOA n h 1 2 3 4 5\n{owner} A 192.0.2.1\n");
+        let zone = parse(text.as_bytes()).unwrap_or_else(|e| panic!("{owner}: {e}"));
+        let node = zone.node(&owner).unwrap_or_else(|| panic!("{owner}"));
+        // The case and every octet come back as written.
+        assert_eq!(node.name().as_wire(), owner.as_wire(), "{owner}");
+        assert!(node.rrset(Type::A).is_some(), "{owner}");
+    }
+}
+
+#[test]
+fn display_quotes_a_control_byte_and_reads_it_back() {
+    let name = Name::from_labels([b"a\x00b".as_slice(), b"\x1f", b"\x7f\n", b"test"]).unwrap();
+    assert_eq!(name.to_string(), "a\\000b.\\031.\\127\\010.test.");
+    let back = Name::from_presentation(&name.to_string()).unwrap();
+    assert_eq!(back.as_wire(), name.as_wire());
+}
+
+#[test]
+fn display_of_the_edge_names_reads_back() {
+    // The root is the empty name and writes as ".".
+    assert_eq!(Name::root().to_string(), ".");
+    assert!(Name::from_presentation(".").unwrap().is_root());
+    assert!(Name::from_presentation("").unwrap().is_root());
+    // A first label that is a single awkward byte.
+    for byte in [b'$', b'@', b' ', b'.', b'\\', 0, 0xff] {
+        let name = Name::from_labels([[byte].as_slice(), b"test"]).unwrap();
+        let back = Name::from_presentation(&name.to_string()).unwrap();
+        assert_eq!(back.as_wire(), name.as_wire(), "{name}");
+    }
+    // The longest label and the longest name, every byte needing a quote.
+    let long =
+        Name::from_labels([vec![b'.'; 63], vec![0xff; 63], vec![b'\\'; 63], vec![0; 61]]).unwrap();
+    assert_eq!(long.wire_len(), 255);
+    let back = Name::from_presentation(&long.to_string()).unwrap();
+    assert_eq!(back.as_wire(), long.as_wire());
+}
