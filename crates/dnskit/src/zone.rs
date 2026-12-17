@@ -604,12 +604,16 @@ fn add_empty_non_terminals(
 ) -> Result<(), ZoneError> {
     let depth = origin.labels().count();
     for owner in owners {
-        let labels: Vec<&[u8]> = owner.labels().collect();
-        for skip in 1..labels.len().saturating_sub(depth) {
-            let Some(rest) = labels.get(skip..) else {
+        let wire = owner.as_wire();
+        let above = owner.labels().count().saturating_sub(depth + 1);
+        let mut offset = 0usize;
+        for _ in 0..above {
+            // The ancestor is the wire form past the first label of the one before.
+            let Some(&len) = wire.get(offset) else {
                 break;
             };
-            let Ok(ancestor) = Name::from_labels(rest) else {
+            offset += 1 + usize::from(len);
+            let Ok((ancestor, _)) = Name::decode(wire, offset, wire.len()) else {
                 break;
             };
             let key = fold_key(&ancestor);
