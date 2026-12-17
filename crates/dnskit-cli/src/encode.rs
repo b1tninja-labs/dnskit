@@ -24,6 +24,10 @@ pub fn parse_type(s: &str) -> Result<Type, CliError> {
     if let Some(n) = number(&upper).or_else(|| upper.strip_prefix("TYPE").and_then(number)) {
         return Ok(Type(n));
     }
+    // The registry's mnemonic for 255 is `*`; `ANY` is the name RFC 8482 and the tools use for it.
+    if upper == "ANY" {
+        return Ok(Type::ANY);
+    }
     if let Some(t) = (0..=255u16)
         .map(Type)
         .find(|t| t.mnemonic().is_some_and(|m| m.eq_ignore_ascii_case(s)))
@@ -145,6 +149,8 @@ mod tests {
         assert_eq!(parse_type("28").unwrap(), Type::AAAA);
         assert_eq!(parse_type("type65").unwrap(), Type(65));
         assert_eq!(parse_type("*").unwrap(), Type::ANY);
+        assert_eq!(parse_type("ANY").unwrap(), Type::ANY);
+        assert_eq!(parse_type("any").unwrap(), Type::ANY);
         for bad in ["", "TYPE", "TYPE70000", "NOPE", "-1", "TYPE-1"] {
             assert!(parse_type(bad).is_err(), "{bad:?}");
         }
