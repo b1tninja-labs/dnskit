@@ -272,6 +272,12 @@ pub enum ZoneErrorKind {
     TooManyNodes,
 }
 
+impl ZoneError {
+    const fn new(owner: Name, rtype: Type, kind: ZoneErrorKind) -> Self {
+        Self { owner, rtype, kind }
+    }
+}
+
 impl fmt::Display for ZoneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let t = self
@@ -373,6 +379,13 @@ impl ZoneBuilder {
     /// # Errors
     /// The first [`ZoneError`] found, in record order, then the whole-zone checks (apex SOA, CNAME conflicts).
     pub fn build(self) -> Result<Zone, ZoneError> {
+        self.build_located().map_err(|(e, _)| e)
+    }
+
+    /// [`ZoneBuilder::build`], and with a refusal the position (in the order of [`ZoneBuilder::add`]) of the record
+    /// it was found at: the record that failed its own checks, or for a whole-zone finding the first record of the
+    /// owner and type it names. `None` when no record is to blame (no SOA).
+    pub(crate) fn build_located(self) -> Result<Zone, (ZoneError, Option<usize>)> {
         let Self {
             origin,
             records,
@@ -384,27 +397,17 @@ impl ZoneBuilder {
         let mut nodes: BTreeMap<Vec<u8>, Node> = BTreeMap::new();
         let mut owner_warnings: Vec<ZoneWarning> = Vec::new();
         // Per (folded owner, type): coarse key of each record's RDATA to the positions in the `RRset` that share it.
-        let mut seen: BTreeMap<(Vec<u8>, u16), BTreeMap<String, Vec<usize>>> = BTreeMap::new();
-        for (owner, ttl, rdata) in records {
+        // Each set also keeps the position of its first record, to place a whole-zone finding.
+        let mut seen: BTreeMap<(Vec<u8>, u16), (usize, RdataIndex)> = BTreeMap::new();
+        for (at, (owner, ttl, rdata)) in records.into_iter().enumerate() {
             let rtype = rdata.rtype();
-            let err = |kind| ZoneError {
-                owner: owner.clone(),
-                rtype,
-                kind,
-            };
+            let err = |kind| (ZoneError::new(owner.clone(), rtype, kind), Some(at));
             let ttl = Ttl::new(ttl).map_err(|_| err(ZoneErrorKind::TtlOutOfRange(ttl)))?;
             check_rdata(&rdata).map_err(err)?;
             let mut kbuf = [0u8; MAX_NAME_LEN];
             let key = fold(&owner, &mut kbuf).to_vec();
-            if !is_at_or_below(&key, &origin_key) {
-                return Err(err(ZoneErrorKind::OutOfZone));
-            }
-            let apex = key == origin_key;
-            if rtype == Type::SOA && !apex {
-                return Err(err(ZoneErrorKind::SoaNotAtApex));
-            }
-            if rtype == Type::NS && !apex {
-                return Err(err(ZoneErrorKind::DelegationNotSupported));
+            if let Some(kind) = misplaced(&key, &origin_key, rtype) {
+                return Err(err(kind));
             }
             if !nodes.contains_key(&key) {
                 if nodes.len() >= MAX_NODES {
@@ -412,7 +415,9 @@ impl ZoneBuilder {
                 }
                 owner_warnings.extend(owner_warnings_of(&owner, wildcards));
             }
-            let index = seen.entry((key.clone(), rtype.0)).or_default();
+            let (_, index) = seen
+                .entry((key.clone(), rtype.0))
+                .or_insert_with(|| (at, BTreeMap::new()));
             let node = nodes.entry(key).or_insert_with(|| Node {
                 name: owner.clone(),
                 sets: BTreeMap::new(),
@@ -449,24 +454,26 @@ impl ZoneBuilder {
                 }
             }
         }
-        let soa_rr = nodes
-            .get(&origin_key)
-            .and_then(|n| n.sets.get(&Type::SOA))
-            .and_then(|s| match s.rdata.first() {
-                Some(Rdata::Soa(soa)) => Some((soa.clone(), s.ttl)),
-                _ => None,
-            });
-        let Some((soa, soa_ttl)) = soa_rr else {
-            return Err(ZoneError {
-                owner: origin,
-                rtype: Type::SOA,
-                kind: ZoneErrorKind::MissingSoa,
-            });
+        let Some((soa, soa_ttl)) = apex_soa(&nodes, &origin_key) else {
+            return Err((
+                ZoneError {
+                    owner: origin,
+                    rtype: Type::SOA,
+                    kind: ZoneErrorKind::MissingSoa,
+                },
+                None,
+            ));
+        };
+        let locate = |e: ZoneError| {
+            let first = seen
+                .get(&(fold_key(&e.owner), e.rtype.0))
+                .map(|&(first, _)| first);
+            (e, first)
         };
         for node in nodes.values() {
-            check_node(node)?;
+            check_node(node).map_err(locate)?;
         }
-        add_empty_non_terminals(&origin, &mut nodes)?;
+        add_empty_non_terminals(&origin, &mut nodes).map_err(locate)?;
         let warnings = collect_warnings(&origin, owner_warnings, non_test_reason.is_some());
         Ok(warn_about_targets(Zone {
             origin,
@@ -479,6 +486,32 @@ impl ZoneBuilder {
     }
 }
 
+/// Why a record of `rtype` cannot be at the folded owner `key` of a zone whose folded origin is `origin_key`.
+fn misplaced(key: &[u8], origin_key: &[u8], rtype: Type) -> Option<ZoneErrorKind> {
+    let apex = key == origin_key;
+    if !is_at_or_below(key, origin_key) {
+        Some(ZoneErrorKind::OutOfZone)
+    } else if rtype == Type::SOA && !apex {
+        Some(ZoneErrorKind::SoaNotAtApex)
+    } else if rtype == Type::NS && !apex {
+        Some(ZoneErrorKind::DelegationNotSupported)
+    } else {
+        None
+    }
+}
+
+/// The coarse key of each record's RDATA in one `RRset`, to the positions in the set that share it.
+type RdataIndex = BTreeMap<String, Vec<usize>>;
+
+/// The SOA record at the apex and its TTL, if there is one.
+fn apex_soa(nodes: &BTreeMap<Vec<u8>, Node>, origin_key: &[u8]) -> Option<(Soa, Ttl)> {
+    let set = nodes.get(origin_key)?.sets.get(&Type::SOA)?;
+    match set.rdata.first() {
+        Some(Rdata::Soa(soa)) => Some((soa.clone(), set.ttl)),
+        _ => None,
+    }
+}
+
 /// A coarse ordering key for duplicate detection: the case-folded debug form of the RDATA. Equal records always share
 /// a key (names compare case-insensitively); records that share a key are then compared exactly.
 fn bucket(rdata: &Rdata) -> String {
@@ -486,7 +519,7 @@ fn bucket(rdata: &Rdata) -> String {
 }
 
 /// Record that `rdata` will be appended to `existing`; false when an equal record is already there.
-fn register(index: &mut BTreeMap<String, Vec<usize>>, existing: &[Rdata], rdata: &Rdata) -> bool {
+fn register(index: &mut RdataIndex, existing: &[Rdata], rdata: &Rdata) -> bool {
     let slot = index.entry(bucket(rdata)).or_default();
     if slot.iter().any(|&i| existing.get(i) == Some(rdata)) {
         return false;

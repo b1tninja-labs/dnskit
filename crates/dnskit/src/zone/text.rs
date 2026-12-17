@@ -47,7 +47,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
-use super::{Zone, ZoneError, ZoneErrorKind, refused_type};
+use super::{Zone, ZoneError, refused_type};
 use crate::wire::{Error as WireError, Name, Rdata, Soa, Ttl, Type};
 
 /// The largest input accepted, in octets.
@@ -676,43 +676,15 @@ impl Loader {
             });
         };
         let mut builder = Zone::builder(origin);
-        // Only enough to find the line of a record again if the zone is refused: a hash of the folded owner in
-        // place of a copy of it. A collision can only point an error at the wrong line.
-        let mut index: Vec<(u64, Type, usize)> = Vec::with_capacity(records.len());
-        for ((owner, ttl, rdata), line) in records.into_iter().zip(lines) {
-            index.push((owner_hash(&owner), rdata.rtype(), line));
+        for (owner, ttl, rdata) in records {
             builder = builder.add(owner, ttl, rdata);
         }
-        builder.build().map_err(|ze| {
-            // A conflict is found at the later of the clashing records; the rest at the first that matches.
-            let later = matches!(
-                ze.kind,
-                ZoneErrorKind::MultipleSoa
-                    | ZoneErrorKind::MultipleCname
-                    | ZoneErrorKind::DuplicateRecord
-                    | ZoneErrorKind::TtlMismatch { .. }
-            );
-            let wanted = owner_hash(&ze.owner);
-            let mut hits = index
-                .iter()
-                .filter(|&&(o, t, _)| o == wanted && t == ze.rtype)
-                .map(|&(_, _, l)| l);
-            let line = if later { hits.next_back() } else { hits.next() };
-            TextError {
-                line: line.unwrap_or(0),
-                kind: TextErrorKind::Zone(ze),
-            }
+        // The builder says which record it refused; `lines` is in the same order.
+        builder.build_located().map_err(|(ze, at)| TextError {
+            line: at.and_then(|i| lines.get(i).copied()).unwrap_or(0),
+            kind: TextErrorKind::Zone(ze),
         })
     }
-}
-
-/// A hash of an owner name with case folded, to find the records at one owner again.
-fn owner_hash(owner: &Name) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut buf = [0u8; crate::wire::MAX_NAME_LEN];
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    super::fold(owner, &mut buf).hash(&mut h);
-    h.finish()
 }
 
 /// The token that opens generic RDATA (RFC 3597 5): a backslash and a hash sign.

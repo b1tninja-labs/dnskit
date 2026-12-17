@@ -879,3 +879,39 @@ fn zone_error_line_matches_the_owner_in_any_case() {
     ));
     assert_eq!(line, 5);
 }
+
+/// A zone whose records on lines 1 to 5 are sound, followed by `tail` from line 6.
+fn line_of_refusal(tail: &str) -> (usize, ZoneErrorKind) {
+    let text =
+        format!("$ORIGIN a.test.\n$TTL 60\n@ SOA n h 1 2 3 4 5\n@ NS ns\nns A 192.0.2.1\n{tail}");
+    let (line, kind) = err(&text);
+    let TextErrorKind::Zone(ze) = kind else {
+        panic!("not a zone refusal: {kind:?}");
+    };
+    (line, ze.kind)
+}
+
+#[test]
+fn a_ttl_mismatch_is_reported_at_the_record_that_disagrees() {
+    let (line, kind) = line_of_refusal("x 10 TXT a\nx 10 TXT b\nx 20 TXT c\nx 10 TXT d\n");
+    assert_eq!(line, 8);
+    assert!(matches!(kind, ZoneErrorKind::TtlMismatch { .. }));
+}
+
+#[test]
+fn a_duplicate_is_reported_at_the_second_copy() {
+    let (line, kind) = line_of_refusal("x TXT a\nx TXT b\nx TXT a\nx TXT z\n");
+    assert_eq!((line, kind), (8, ZoneErrorKind::DuplicateRecord));
+}
+
+#[test]
+fn a_second_cname_is_reported_at_the_second_cname() {
+    let (line, kind) = line_of_refusal("x CNAME a\nx CNAME b\nx CNAME c\n");
+    assert_eq!((line, kind), (7, ZoneErrorKind::MultipleCname));
+}
+
+#[test]
+fn an_unstorable_type_is_reported_at_the_first_record_of_that_type_that_fails() {
+    let (line, kind) = line_of_refusal("x TYPE17 \\# 2 0000\nx TYPE17 \\# 4 0000c00c\n");
+    assert_eq!((line, kind), (7, ZoneErrorKind::InvalidType));
+}
