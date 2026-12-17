@@ -91,6 +91,10 @@ pub struct Config {
     pub amplification_multiple: usize,
     /// How ANY is answered.
     pub any: AnyPolicy,
+    /// The TTL of the HINFO record synthesised for ANY (RFC 8482 4.2, which has the operator choose it and make it
+    /// configurable). `None`, the default, is the zone's negative TTL: the smaller of the SOA's TTL and its MINIMUM. A value
+    /// over 2147483647 acts as that (RFC 2181 8).
+    pub any_hinfo_ttl: Option<Ttl>,
 }
 
 impl Default for Config {
@@ -99,6 +103,7 @@ impl Default for Config {
             udp_cap: 1232,
             amplification_multiple: 4,
             any: AnyPolicy::Hinfo,
+            any_hinfo_ttl: None,
         }
     }
 }
@@ -357,7 +362,10 @@ impl Responder {
                     vec![Record {
                         name: qname.clone(),
                         class: Class::IN,
-                        ttl: zone.negative_ttl(),
+                        ttl: self
+                            .config
+                            .any_hinfo_ttl
+                            .map_or_else(|| zone.negative_ttl(), |t| t.capped(Ttl::MAX)),
                         rdata: hinfo_rfc8482(),
                     }]
                 })

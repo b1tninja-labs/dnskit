@@ -7,7 +7,7 @@ use common::{
     AD, CD, Opt, Req, Z, hex, lab_zone, n, parse, responder, responder_with, send, soa, tcp, udp,
 };
 use dnskit::server::{AnyPolicy, Config, DropReason, Reply, RequestContext, Responder, Transport};
-use dnskit::wire::{Class, Message, Name, Opcode, Rcode, Rdata, Type};
+use dnskit::wire::{Class, Message, Name, Opcode, Rcode, Rdata, Ttl, Type};
 use dnskit::zone::{Zone, ZoneSet};
 use std::net::Ipv4Addr;
 
@@ -523,6 +523,31 @@ fn resp_any() {
     assert_eq!(m.answers[0].rtype(), Type::CNAME);
     // ANY out of zone is REFUSED like any other query.
     assert_eq!(ask("example.org", Type::ANY).header.rcode, Rcode::REFUSED);
+}
+
+#[test]
+fn resp_any_hinfo_ttl_is_configurable() {
+    // RFC 8482 4.2: the TTL of the synthesised HINFO is the operator's to choose. Unset, it is the zone's negative
+    // TTL (300 in the lab zone).
+    let ttl_of = |config: Config| {
+        let r = responder_with(config);
+        let m = parse(&udp(&r, &Req::new("multi.lab.test", Type::ANY)));
+        assert_eq!(m.answers.len(), 1);
+        m.answers[0].ttl.get()
+    };
+    assert_eq!(ttl_of(Config::default()), 300);
+    let set = |secs: u32| Config {
+        any_hinfo_ttl: Some(Ttl::new(secs).unwrap()),
+        ..Config::default()
+    };
+    assert_eq!(ttl_of(set(86_400)), 86_400);
+    assert_eq!(ttl_of(set(0)), 0);
+    // A value with the top bit set is not emitted (RFC 2181 8).
+    let wire = Config {
+        any_hinfo_ttl: Some(Ttl::from_wire(0xffff_ffff)),
+        ..Config::default()
+    };
+    assert_eq!(ttl_of(wire), Ttl::MAX);
 }
 
 #[test]

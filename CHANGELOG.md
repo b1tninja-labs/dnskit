@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `server::Config::any_hinfo_ttl` sets the TTL of the HINFO record synthesised for ANY (RFC 8482 4.2). The default,
+  `None`, keeps the zone's negative TTL.
 - `client::stub::Policy::ttl_cap` (default one week) caps the TTLs of an `Answer`: its records and `negative_ttl`.
   A reply TTL with the top bit set is read as a large number and capped (RFC 8767), not passed on as it came.
 - `dnskit-tls` (not published) has a DNS over HTTPS client (RFC 8484), `DohClient` and the `dnskit-doh` binary: `POST`

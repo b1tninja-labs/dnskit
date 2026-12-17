@@ -158,7 +158,7 @@ a stream means the peer is not a normal client (a response, or a non-unicast sou
 | --- | --- | --- |
 | UDP cap, also the OPT payload size the reply advertises | 1232 (floor 512, ceiling 65507) | `Config::udp_cap` |
 | Amplification multiple | 4 (floor 1) | `Config::amplification_multiple` |
-| ANY | one synthesised HINFO (RFC 8482); a CNAME owner gets its CNAME | `Config::any` |
+| ANY | one synthesised HINFO (RFC 8482), with the zone's negative TTL unless `Config::any_hinfo_ttl` is set; a CNAME owner gets its CNAME | `Config::any`, `Config::any_hinfo_ttl` |
 | UDP limit without an OPT in the query | 512 | RFC 1035 4.2.1, `server.rs` |
 | TCP message size | 65535 | `stream::MAX_MESSAGE_LEN`; `Reassembler::new` takes a lower cap |
 
@@ -247,7 +247,7 @@ asked, over UDP unless noted:
 | `TXT big.lab.test`, EDNS 4096, UDP only | TC set (amplification cap, above) |
 | `A boot.lab.test` and `A multi.lab.test` on one TCP connection | both answered in order, connection closed by the client |
 | `SOA lab.test` | NOERROR, SOA record |
-| `ANY boot.lab.test` | one HINFO `"RFC8482" ""`, TTL 300 |
+| `ANY boot.lab.test` | one HINFO `"RFC8482" ""`, TTL 300 (the zone's negative TTL, the default) |
 | `A example.org` | REFUSED, no `AA` |
 
 dnspython parsed every reply without complaint, followed the TC to TCP by itself, and sent EDNS only when asked to.
