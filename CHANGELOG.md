@@ -65,6 +65,9 @@ All notable changes to this project are recorded here. The format follows
 - A zone text refused by the zone model reports the line of the record the builder stopped at. It used to take the first
   or last record with the same owner and type in the whole file, which was the wrong line when an earlier record failed
   (a TTL mismatch, duplicate or second CNAME followed by more records of the set, or an unstorable type).
+- `Response::negative` applied the default TTL cap to the TTL it reported whatever cap the response was read with
+  (`parse_with_ttl_cap`, `from_message_with_ttl_cap`), so a negative TTL could outlive the cap the addresses honoured. It
+  now uses the caller's cap, and also caps the SOA MINIMUM, which was not capped before.
 - `dnskit decode` and `answer` write a TLSA with no association data in the generic form of RFC 3597 (`\# 3 ...`), not as a
   line with its last field missing. Zone text still refuses such a record in either form.
 - With RD set, the stub no longer takes as "no data" an empty NOERROR reply with RA and AA clear and no SOA; it asks the

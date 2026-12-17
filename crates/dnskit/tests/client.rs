@@ -1,12 +1,12 @@
 //! Rows `client.query`, `client.match`, `client.parse`.
 
 use dnskit::client::{
-    ChainStatus, DEFAULT_TTL_CAP, Error, IgnoreReason, MAX_CNAME_CHAIN, Outcome, Pending,
+    ChainStatus, DEFAULT_TTL_CAP, Error, IgnoreReason, MAX_CNAME_CHAIN, Negative, Outcome, Pending,
     PendingSet, Query, Response, SetFull, Transport,
 };
 use dnskit::stream::{Reassembler, frame};
 use dnskit::wire::{
-    Class, Edns, EncodeOptions, Header, Message, Name, Rcode, Rdata, Record, Ttl, Type,
+    Class, Edns, EncodeOptions, Header, Message, Name, Rcode, Rdata, Record, Soa, Ttl, Type,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -552,6 +552,33 @@ fn parse_ttl_with_high_bit_is_capped_not_zeroed() {
     let r = Response::parse_with_ttl_cap(&bytes, 60).unwrap();
     let ttls: Vec<u32> = r.addresses.iter().map(|a| a.ttl.get()).collect();
     assert_eq!(ttls, [60, 60, 60]);
+}
+
+#[test]
+fn negative_ttl_honours_the_callers_cap() {
+    let q = query(1, "a.test", Type::A);
+    let mut m = response_to(&q, Vec::new());
+    m.header.rcode = Rcode::NXDOMAIN;
+    m.authority.push(rec(
+        "test",
+        100_000,
+        Rdata::Soa(Soa {
+            mname: n("ns.test"),
+            rname: n("host.test"),
+            serial: 1,
+            refresh: 2,
+            retry: 3,
+            expire: 4,
+            minimum: 90_000,
+        }),
+    ));
+    let bytes = enc(&m);
+    let r = Response::parse_with_ttl_cap(&bytes, 60).unwrap();
+    assert_eq!(r.negative(), Some(Negative::NxDomain { ttl: Some(60) }));
+    let r = Response::parse(&bytes).unwrap();
+    assert_eq!(r.negative(), Some(Negative::NxDomain { ttl: Some(90_000) }));
+    let r = Response::from_message_with_ttl_cap(Message::decode(&bytes).unwrap(), 60).unwrap();
+    assert_eq!(r.negative(), Some(Negative::NxDomain { ttl: Some(60) }));
 }
 
 #[test]

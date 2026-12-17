@@ -29,7 +29,7 @@ pub enum Negative {
     /// The name does not exist.
     NxDomain {
         /// How long this may be cached: the smaller of the SOA's TTL and MINIMUM (RFC 2308 5), capped at
-        /// [`DEFAULT_TTL_CAP`]; `None` without an SOA, when it must not be cached.
+        /// [`DEFAULT_TTL_CAP`], or at the cap given to [`Response::parse_with_ttl_cap`]; `None` without an SOA, when it must not be cached.
         ttl: Option<u32>,
     },
     /// The name exists with no record of the type asked.
@@ -73,6 +73,8 @@ pub struct Response {
     pub chain: ChainStatus,
     /// A and AAAA addresses owned by the question name or a chain name, in answer order.
     pub addresses: Vec<ResolvedAddress>,
+    /// The cap this response was read with; [`Response::negative`] applies it to the TTL it reports.
+    ttl_cap: u32,
 }
 
 /// Whether `name` is `zone` or below it.
@@ -197,11 +199,12 @@ impl Response {
             cname_chain,
             chain: chain_status,
             addresses,
+            ttl_cap,
         })
     }
 
     /// What kind of negative answer this is, if it is one: NXDOMAIN, or NOERROR with no record of the question's type
-    /// at the end of the CNAME chain.
+    /// at the end of the CNAME chain. The TTL reported is capped like the addresses' TTLs are.
     #[must_use]
     pub fn negative(&self) -> Option<Negative> {
         let question = self.message.questions.first()?;
@@ -217,7 +220,7 @@ impl Response {
         });
         let ttl = self.message.authority.iter().find_map(|r| match &r.rdata {
             Rdata::Soa(soa) if at_or_under(end, &r.name) => {
-                Some(r.ttl.capped(DEFAULT_TTL_CAP).get().min(soa.minimum))
+                Some(r.ttl.get().min(soa.minimum).min(self.ttl_cap))
             }
             _ => None,
         });
