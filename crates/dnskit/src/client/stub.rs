@@ -33,8 +33,8 @@ use std::time::Duration;
 
 use super::parse::walk_cnames;
 use super::{
-    ChainStatus, Error, IgnoreReason, MIN_EDNS_PAYLOAD, Negative, Outcome, Pending, Query,
-    Response, SpecialUse, Transport,
+    ChainStatus, DEFAULT_TTL_CAP, Error, IgnoreReason, MIN_EDNS_PAYLOAD, Negative, Outcome,
+    Pending, Query, Response, SpecialUse, Transport,
 };
 use crate::wire::{Class, Name, Rcode, Rdata, Record, Ttl, Type};
 
@@ -149,6 +149,10 @@ pub struct Policy {
     pub local_names: LocalNames,
     /// Failure caching, or `None` for none. Default on.
     pub failures: Option<FailureCaching>,
+    /// The longest TTL, in seconds, an [`Answer`] reports, for its records and its negative TTL alike. A TTL with the
+    /// top bit set is read as the large number it is and then capped (RFC 8767 4, 6). Default [`DEFAULT_TTL_CAP`], one
+    /// week.
+    pub ttl_cap: u32,
 }
 
 impl Default for Policy {
@@ -169,6 +173,7 @@ impl Default for Policy {
             max_cnames: 8,
             local_names: LocalNames::default(),
             failures: Some(FailureCaching::default()),
+            ttl_cap: DEFAULT_TTL_CAP,
         }
     }
 }
@@ -288,9 +293,11 @@ pub struct Answer {
     pub cname_chain: Vec<Name>,
     /// NOERROR or NXDOMAIN.
     pub rcode: Rcode,
-    /// The records of the type asked at [`Answer::name`]; empty for no data and NXDOMAIN.
+    /// The records of the type asked at [`Answer::name`]; empty for no data and NXDOMAIN. Their TTLs are capped at
+    /// [`Policy::ttl_cap`]: a wire value with the top bit set is not passed on as it came.
     pub records: Vec<Record>,
-    /// How long a negative answer may be cached (RFC 2308 5); `None` for a positive one or one without an SOA.
+    /// How long a negative answer may be cached (RFC 2308 5), at most [`Policy::ttl_cap`]; `None` for a positive one or
+    /// one without an SOA.
     pub negative_ttl: Option<u32>,
     /// Every reply used had AD set. This is the server's claim: see RFC 4035 4.9.3 before relying on it.
     pub authentic_data: bool,
@@ -764,6 +771,10 @@ impl Resolution {
                     && (self.qtype == Type::ANY || r.rdata.rtype() == self.qtype)
             })
             .cloned()
+            .map(|r| Record {
+                ttl: r.ttl.capped(stub.policy.ttl_cap),
+                ..r
+            })
             .collect();
         // With a chain, the response code is about its last name (RFC 6604 3).
         let nxdomain = response.rcode == Rcode::NXDOMAIN;
@@ -790,7 +801,9 @@ impl Resolution {
         // AD on a truncated reply says nothing about what was cut off.
         self.authentic_data &= response.message.header.ad && !response.truncated;
         let negative_ttl = match negative {
-            Some(Negative::NxDomain { ttl } | Negative::NoData { ttl }) => ttl,
+            Some(Negative::NxDomain { ttl } | Negative::NoData { ttl }) => {
+                ttl.map(|t| t.min(stub.policy.ttl_cap))
+            }
             _ => None,
         };
         // The reply stopped part way down the chain with nothing to say about its end: ask about that name.
