@@ -692,9 +692,10 @@ impl Loader {
                     | ZoneErrorKind::DuplicateRecord
                     | ZoneErrorKind::TtlMismatch { .. }
             );
+            let wanted = owner_hash(&ze.owner);
             let mut hits = index
                 .iter()
-                .filter(|&&(o, t, _)| o == owner_hash(&ze.owner) && t == ze.rtype)
+                .filter(|&&(o, t, _)| o == wanted && t == ze.rtype)
                 .map(|&(_, _, l)| l);
             let line = if later { hits.next_back() } else { hits.next() };
             TextError {

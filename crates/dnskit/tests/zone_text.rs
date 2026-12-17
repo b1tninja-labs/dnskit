@@ -855,14 +855,27 @@ fn reserved_type_65535_is_refused_in_generic_form() {
 
 #[test]
 fn zone_error_line_is_the_one_at_the_owner_that_failed() {
-    // Records of one type at other owners must not be taken for the failing one: the duplicate is on line 5, the
-    // later line 6 is another owner's record, and the owner is matched without regard to case.
+    // Records at other owners, and of other types at the same owner, must not be taken for the failing one: the
+    // duplicate is on line 5, and the owner is matched without regard to case.
     let (line, kind) = err(
-        "$ORIGIN z.test.\n$TTL 5\n@ SOA n h 1 2 3 4 5\nX A 192.0.2.1\nx A 192.0.2.1\ny A 192.0.2.2\n",
+        "$ORIGIN z.test.\n$TTL 5\n@ SOA n h 1 2 3 4 5\nX A 192.0.2.1\nx A 192.0.2.1\nX AAAA 2001:db8::1\ny A 192.0.2.2\n",
     );
     assert!(matches!(
         kind,
         TextErrorKind::Zone(ref ze) if ze.kind == ZoneErrorKind::DuplicateRecord
+    ));
+    assert_eq!(line, 5);
+}
+
+#[test]
+fn zone_error_line_matches_the_owner_in_any_case() {
+    // The node keeps the case of its first record (`X`), the failing record is `x` on line 5: the line is found
+    // although the two spellings differ.
+    let (line, kind) =
+        err("$ORIGIN z.test.\n$TTL 5\n@ SOA n h 1 2 3 4 5\nX A 192.0.2.1\nx CNAME a\n");
+    assert!(matches!(
+        kind,
+        TextErrorKind::Zone(ref ze) if ze.kind == ZoneErrorKind::CnameWithOtherData
     ));
     assert_eq!(line, 5);
 }
