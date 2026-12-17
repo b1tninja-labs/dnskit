@@ -692,3 +692,21 @@ fn rrset_that_fits_only_compressed_is_still_accepted() {
     }
     b.build().expect("compressed, the set fits one message");
 }
+
+#[test]
+fn zone_warnings_follow_load_order_not_name_order() {
+    // Owner warnings are reported in the order the owners were first loaded, not sorted by name.
+    let z = base()
+        .add(n("z!.lab.test"), 60, a(1))
+        .add(n("a!.lab.test"), 60, a(2))
+        .add(n("z!.lab.test"), 60, a(3))
+        .build()
+        .unwrap();
+    let owners: Vec<String> = z
+        .warnings()
+        .iter()
+        .filter(|w| w.kind == ZoneWarningKind::UnusualLabel)
+        .map(|w| w.owner.to_string())
+        .collect();
+    assert_eq!(owners, ["z!.lab.test.", "a!.lab.test."]);
+}

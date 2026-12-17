@@ -382,7 +382,7 @@ impl ZoneBuilder {
         let mut obuf = [0u8; MAX_NAME_LEN];
         let origin_key = fold(&origin, &mut obuf).to_vec();
         let mut nodes: BTreeMap<Vec<u8>, Node> = BTreeMap::new();
-        let mut owners: Vec<Name> = Vec::new();
+        let mut owner_warnings: Vec<ZoneWarning> = Vec::new();
         // Per (folded owner, type): coarse key of each record's RDATA to the positions in the `RRset` that share it.
         let mut seen: BTreeMap<(Vec<u8>, u16), BTreeMap<String, Vec<usize>>> = BTreeMap::new();
         for (owner, ttl, rdata) in records {
@@ -410,7 +410,7 @@ impl ZoneBuilder {
                 if nodes.len() >= MAX_NODES {
                     return Err(err(ZoneErrorKind::TooManyNodes));
                 }
-                owners.push(owner.clone());
+                owner_warnings.extend(owner_warnings_of(&owner, wildcards));
             }
             let index = seen.entry((key.clone(), rtype.0)).or_default();
             let node = nodes.entry(key).or_insert_with(|| Node {
@@ -466,8 +466,8 @@ impl ZoneBuilder {
         for node in nodes.values() {
             check_node(node)?;
         }
-        add_empty_non_terminals(&origin, &owners, &mut nodes)?;
-        let warnings = collect_warnings(&origin, &owners, non_test_reason.is_some(), wildcards);
+        add_empty_non_terminals(&origin, &mut nodes)?;
+        let warnings = collect_warnings(&origin, owner_warnings, non_test_reason.is_some());
         Ok(warn_about_targets(Zone {
             origin,
             soa,
@@ -594,16 +594,17 @@ fn unwritable(rdata: &Rdata) -> Option<&'static str> {
 
 /// Every ancestor of a loaded name, up to but excluding the origin, exists (RFC 4592 2.2.2).
 ///
-/// Walks up from the owner and stops at the first ancestor already present: it was added with every ancestor above
+/// Walks up from each owner and stops at the first ancestor already present: it was added with every ancestor above
 /// it, or is an owner whose own turn comes. Fails, naming the owner being walked, when the zone would pass
 /// [`MAX_NODES`].
 fn add_empty_non_terminals(
     origin: &Name,
-    owners: &[Name],
     nodes: &mut BTreeMap<Vec<u8>, Node>,
 ) -> Result<(), ZoneError> {
     let depth = origin.labels().count();
-    for owner in owners {
+    let mut added: BTreeMap<Vec<u8>, Node> = BTreeMap::new();
+    for node in nodes.values() {
+        let owner = &node.name;
         let wire = owner.as_wire();
         let above = owner.labels().count().saturating_sub(depth + 1);
         let mut offset = 0usize;
@@ -617,21 +618,17 @@ fn add_empty_non_terminals(
                 break;
             };
             let key = fold_key(&ancestor);
-            if nodes.contains_key(&key) {
+            if nodes.contains_key(&key) || added.contains_key(&key) {
                 break;
             }
-            if nodes.len() >= MAX_NODES {
-                let rtype = nodes
-                    .get(&fold_key(owner))
-                    .and_then(|n| n.sets.keys().next().copied())
-                    .unwrap_or(Type::SOA);
+            if nodes.len() + added.len() >= MAX_NODES {
                 return Err(ZoneError {
                     owner: owner.clone(),
-                    rtype,
+                    rtype: node.sets.keys().next().copied().unwrap_or(Type::SOA),
                     kind: ZoneErrorKind::TooManyNodes,
                 });
             }
-            nodes.insert(
+            added.insert(
                 key,
                 Node {
                     name: ancestor,
@@ -640,6 +637,7 @@ fn add_empty_non_terminals(
             );
         }
     }
+    nodes.append(&mut added);
     Ok(())
 }
 
@@ -650,9 +648,8 @@ fn fold_key(name: &Name) -> Vec<u8> {
 
 fn collect_warnings(
     origin: &Name,
-    owners: &[Name],
+    owner_warnings: Vec<ZoneWarning>,
     non_test_allowed: bool,
-    wildcards: bool,
 ) -> Vec<ZoneWarning> {
     let mut out = Vec::new();
     if !non_test_allowed && !under_test_tld(origin) {
@@ -661,32 +658,37 @@ fn collect_warnings(
             kind: ZoneWarningKind::OriginOutsideTestTld,
         });
     }
-    for owner in owners {
-        let mut wildcard = false;
-        let mut unusual = false;
-        for (i, label) in owner.labels().enumerate() {
-            if label == b"*" {
-                // With synthesis on, a leftmost `*` is a real wildcard owner and earns no warning.
-                wildcard |= !(wildcards && i == 0);
-            } else if !label
-                .iter()
-                .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
-            {
-                unusual = true;
-            }
+    out.extend(owner_warnings);
+    out
+}
+
+/// The label warnings of one owner, wildcard before unusual.
+fn owner_warnings_of(owner: &Name, wildcards: bool) -> Vec<ZoneWarning> {
+    let mut out = Vec::new();
+    let mut wildcard = false;
+    let mut unusual = false;
+    for (i, label) in owner.labels().enumerate() {
+        if label == b"*" {
+            // With synthesis on, a leftmost `*` is a real wildcard owner and earns no warning.
+            wildcard |= !(wildcards && i == 0);
+        } else if !label
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+        {
+            unusual = true;
         }
-        if wildcard {
-            out.push(ZoneWarning {
-                owner: owner.clone(),
-                kind: ZoneWarningKind::WildcardLabel,
-            });
-        }
-        if unusual {
-            out.push(ZoneWarning {
-                owner: owner.clone(),
-                kind: ZoneWarningKind::UnusualLabel,
-            });
-        }
+    }
+    if wildcard {
+        out.push(ZoneWarning {
+            owner: owner.clone(),
+            kind: ZoneWarningKind::WildcardLabel,
+        });
+    }
+    if unusual {
+        out.push(ZoneWarning {
+            owner: owner.clone(),
+            kind: ZoneWarningKind::UnusualLabel,
+        });
     }
     out
 }
