@@ -35,6 +35,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `server::Config::udp_cap` is limited to `server::MAX_UDP_PAYLOAD` (65507, an IPv4 UDP datagram's 65535 octets less the
+  UDP and IP headers). A larger value used to be advertised in the OPT and used as the limit, giving replies no socket
+  can send.
 - `dnskit_tls::Pin::parse` refuses base64 that is not canonical: a last character with either unused low bit set. No digest
   encodes to such text, so the pin could only have failed with `PinMismatch` at connect time.
 - `EdnsFallback::OnFormErrOrTimeout` drops the OPT only after an unanswered send over UDP. A timeout over TCP no longer

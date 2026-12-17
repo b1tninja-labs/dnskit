@@ -9,7 +9,7 @@
 //!
 //! - **D5, UDP cap:** [`Config::udp_cap`] defaults to 1232 and is also the payload size the responder advertises in
 //!   its OPT. The effective UDP limit is the smallest of 512 (no OPT), the requestor's payload size (floor 512)
-//!   and the cap. The cap itself is floored at 512 (RFC 1035 4.2.1).
+//!   and the cap. The cap itself is floored at 512 (RFC 1035 4.2.1) and limited to [`MAX_UDP_PAYLOAD`].
 //! - **D4, amplification:** [`Config::amplification_multiple`] defaults to 4. It is a design cap, not an RFC rule,
 //!   and applies to UDP only: a reply longer than `request_len * multiple + minimal_len` is replaced by the minimal
 //!   reply with TC set, so the client retries over TCP. TCP is not bounded this way (the peer proved its address).
@@ -63,6 +63,8 @@ pub const MAX_CNAME_HOPS: usize = 8;
 const TKEY: Type = Type(249);
 /// The smallest legal UDP limit (RFC 1035 2.3.4, 4.2.1; RFC 6891 6.2.3).
 const MIN_UDP: usize = 512;
+/// The largest UDP payload an IPv4 datagram can carry: 65535 less the 8-octet UDP header and the 20-octet IP header.
+pub const MAX_UDP_PAYLOAD: u16 = 65_507;
 /// The largest DNS message over TCP (a two-octet length, RFC 1035 4.2.2).
 const MAX_TCP: usize = 65535;
 
@@ -80,7 +82,9 @@ pub enum AnyPolicy {
 /// Responder settings. See the module documentation for the defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Config {
-    /// The UDP size cap, also advertised in the reply's OPT. Values under 512 act as 512. Default 1232.
+    /// The UDP size cap, also advertised in the reply's OPT. Values under 512 act as 512, and values over
+    /// [`MAX_UDP_PAYLOAD`] (65507, the largest payload of an IPv4 UDP datagram: 65535 less 8 octets of UDP header and 20 of
+    /// IP header) act as that. Default 1232.
     pub udp_cap: u16,
     /// Reply size over UDP is limited to `request_len * multiple` plus the minimal reply. Values under 1 act as 1.
     /// Default 4.
@@ -196,11 +200,11 @@ impl Body {
 }
 
 impl Responder {
-    /// A responder for `zones`. The config is normalised (cap at least 512, multiple at least 1).
+    /// A responder for `zones`. The config is normalised (cap from 512 to [`MAX_UDP_PAYLOAD`], multiple at least 1).
     #[must_use]
     pub fn new(zones: ZoneSet, config: Config) -> Self {
         let config = Config {
-            udp_cap: config.udp_cap.max(512),
+            udp_cap: config.udp_cap.clamp(512, MAX_UDP_PAYLOAD),
             amplification_multiple: config.amplification_multiple.max(1),
             ..config
         };

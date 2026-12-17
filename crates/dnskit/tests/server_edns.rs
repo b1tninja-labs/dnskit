@@ -17,6 +17,29 @@ fn opt_of(m: &Message) -> Edns {
     m.edns().unwrap().unwrap()
 }
 
+#[test]
+fn edns_udp_cap_is_clamped_to_what_a_socket_can_send() {
+    // 65535 less the 8-octet UDP header and the 20-octet IPv4 header is 65507: a larger cap could be advertised and
+    // used as the limit, yet no datagram that long can be sent.
+    for asked in [65_507u16, 65_508, u16::MAX] {
+        let r = responder_with(Config {
+            udp_cap: asked,
+            ..Config::default()
+        });
+        assert_eq!(r.config().udp_cap, 65_507, "asked {asked}");
+        let m = parse(&udp(
+            &r,
+            &Req::new("a-only.lab.test", Type::A).edns(u16::MAX),
+        ));
+        assert_eq!(opt_of(&m).udp_payload, 65_507, "asked {asked}");
+    }
+    let r = responder_with(Config {
+        udp_cap: 65_506,
+        ..Config::default()
+    });
+    assert_eq!(r.config().udp_cap, 65_506);
+}
+
 /// An OPT RR with an empty RDATA (RFC 6891 6.1.2), as 11 octets.
 const EMPTY_OPT: [u8; 11] = [0, 0, 41, 0x02, 0x00, 0, 0, 0, 0, 0, 0];
 
