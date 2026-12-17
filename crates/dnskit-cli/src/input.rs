@@ -64,9 +64,35 @@ fn read_capped(r: &mut dyn Read, cap: usize) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Whether `path` names a Windows device (`CON`, `NUL`, `AUX`, `PRN`, `COM1` to `COM9`, `LPT1` to `LPT9`), which
+/// Windows opens as the device whatever its directory or extension. Opening one can block for ever, so `@path`
+/// refuses it. Only Windows treats these names so; elsewhere they are ordinary file names.
+fn is_windows_device(path: &str) -> bool {
+    let last = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let stem = last.split('.').next().unwrap_or(last).trim_end_matches(' ');
+    let up = stem.to_ascii_uppercase();
+    matches!(
+        up.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || (up.len() == 4
+        && (up.starts_with("COM") || up.starts_with("LPT"))
+        && matches!(up.as_bytes()[3], b'1'..=b'9'))
+}
+
+/// Refuse a Windows device name given as a file, on Windows only.
+fn refuse_device(path: &str) -> Result<(), CliError> {
+    if cfg!(windows) && is_windows_device(path) {
+        return Err(CliError::Input(format!(
+            "`{path}` is a Windows device name, not a file; use `-` to read standard input"
+        )));
+    }
+    Ok(())
+}
+
 /// Read a whole file of at most `cap` octets. One octet more than `cap` is read to notice an over-long file, so a huge
 /// file or an endless device is never read to the end.
 pub fn read_file_capped(path: &str, cap: usize, what: &str) -> Result<Vec<u8>, CliError> {
+    refuse_device(path)?;
     let mut f =
         File::open(path).map_err(|e| CliError::Input(format!("cannot open `{path}`: {e}")))?;
     let bytes = read_capped(&mut f, cap)
@@ -89,6 +115,7 @@ pub fn read_source(spec: &str, stdin: &mut dyn Read) -> Result<Vec<u8>, CliError
         return parse_hex(&text);
     }
     if let Some(path) = spec.strip_prefix('@') {
+        refuse_device(path)?;
         let mut f =
             File::open(path).map_err(|e| CliError::Input(format!("cannot open `{path}`: {e}")))?;
         let bytes = read_capped(&mut f, MAX_MESSAGE)
@@ -144,5 +171,39 @@ mod tests {
         let mut empty: &[u8] = b"";
         let e = read_source("@/no/such/file/anywhere", &mut empty).unwrap_err();
         assert!(matches!(e, CliError::Input(_)));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_device_names_are_refused_not_opened() {
+        let mut empty: &[u8] = b"";
+        for name in ["CON", "con", "NUL", "aux.txt", "COM1", "dir\\LPT9", "NUL "] {
+            let e = read_source(&format!("@{name}"), &mut empty).unwrap_err();
+            assert!(
+                matches!(&e, CliError::Input(m) if m.contains("device")),
+                "{name:?}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn device_name_check_is_exact() {
+        for yes in [
+            "CON",
+            "nul",
+            "Aux.hex",
+            "COM9",
+            "lpt1",
+            "C:\\x\\PRN",
+            "a/NUL.txt",
+            "CONOUT$",
+        ] {
+            assert!(is_windows_device(yes), "{yes:?}");
+        }
+        for no in [
+            "", "CONSOLE", "COM0", "COM10", "COMA", "LPT", "x.CON", "con1", "dir/", "my file",
+        ] {
+            assert!(!is_windows_device(no), "{no:?}");
+        }
     }
 }
