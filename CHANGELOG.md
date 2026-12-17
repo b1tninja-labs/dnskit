@@ -18,8 +18,11 @@ All notable changes to this project are recorded here. The format follows
   TLSA under three octets no longer decodes.
 - `client::stub`: a sans-I/O stub resolver with a configurable `Policy` (retries, timeouts, TCP, EDNS fallback, CNAME
   limit, special-use names, failure cache); `Policy::departures` lists what a policy does against an RFC.
-- `client::SpecialUse`, `client::Negative` with `Response::negative`, and `wire::Name::from_presentation`, which reads
-  the `\.` and `\DDD` escapes. Link-local reverse names count as `.local`.
+- `client::Query::padding` adds the EDNS(0) Padding option (RFC 7830) so the query length is a multiple of the block,
+  adding an OPT record if there is none.
+- `client::SpecialUse`, `client::Negative` with `Response::negative`, and `wire::Name::from_presentation` with
+  its error type `wire::PresentationError`, which reads the `\.` and `\DDD` escapes.
+  Link-local reverse names count as `.local`.
 - Example `resolve`: the stub resolver on real sockets.
 - The responder adds the loaded A and AAAA records of SRV targets to the additional section (RFC 2782), as it does for
   NS and MX targets.
@@ -32,6 +35,8 @@ All notable changes to this project are recorded here. The format follows
 
 - A zone holds at most `zone::MAX_NODES` (131072) names, empty non-terminals included; more is refused with
   `ZoneErrorKind::TooManyNodes`. Loading deep owners no longer walks every ancestor of every owner.
+  The owner an error names when the cap is passed in the empty-non-terminal walk can differ from before, and the stored
+  case of an empty non-terminal is unspecified (`Node::name`).
 - Breaking since 0.1.0: `zone::text::TextErrorKind` has the new variants `RefusedType`, `BadHex`,
   `GenericLengthMismatch`, `GenericTooLong` and `BadRdata`, and `zone::ZoneErrorKind` has `RrsetTooLarge`,
   `BadRdata` and `TooManyNodes`. A `match` on either needs new arms.
