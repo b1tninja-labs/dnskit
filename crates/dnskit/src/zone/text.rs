@@ -676,9 +676,11 @@ impl Loader {
             });
         };
         let mut builder = Zone::builder(origin);
-        let mut index: Vec<(Name, Type, usize)> = Vec::with_capacity(records.len());
+        // Only enough to find the line of a record again if the zone is refused: a hash of the folded owner in
+        // place of a copy of it. A collision can only point an error at the wrong line.
+        let mut index: Vec<(u64, Type, usize)> = Vec::with_capacity(records.len());
         for ((owner, ttl, rdata), line) in records.into_iter().zip(lines) {
-            index.push((owner.clone(), rdata.rtype(), line));
+            index.push((owner_hash(&owner), rdata.rtype(), line));
             builder = builder.add(owner, ttl, rdata);
         }
         builder.build().map_err(|ze| {
@@ -692,7 +694,7 @@ impl Loader {
             );
             let mut hits = index
                 .iter()
-                .filter(|(o, t, _)| *o == ze.owner && *t == ze.rtype)
+                .filter(|&&(o, t, _)| o == owner_hash(&ze.owner) && t == ze.rtype)
                 .map(|&(_, _, l)| l);
             let line = if later { hits.next_back() } else { hits.next() };
             TextError {
@@ -701,6 +703,15 @@ impl Loader {
             }
         })
     }
+}
+
+/// A hash of an owner name with case folded, to find the records at one owner again.
+fn owner_hash(owner: &Name) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut buf = [0u8; crate::wire::MAX_NAME_LEN];
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    super::fold(owner, &mut buf).hash(&mut h);
+    h.finish()
 }
 
 /// The token that opens generic RDATA (RFC 3597 5): a backslash and a hash sign.

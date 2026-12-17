@@ -852,3 +852,17 @@ fn reserved_type_65535_is_refused_in_generic_form() {
     let t = format!("{HEAD}x TYPE65534 \\# 0\n");
     assert!(parse(t.as_bytes()).is_ok());
 }
+
+#[test]
+fn zone_error_line_is_the_one_at_the_owner_that_failed() {
+    // Records of one type at other owners must not be taken for the failing one: the duplicate is on line 5, the
+    // later line 6 is another owner's record, and the owner is matched without regard to case.
+    let (line, kind) = err(
+        "$ORIGIN z.test.\n$TTL 5\n@ SOA n h 1 2 3 4 5\nX A 192.0.2.1\nx A 192.0.2.1\ny A 192.0.2.2\n",
+    );
+    assert!(matches!(
+        kind,
+        TextErrorKind::Zone(ref ze) if ze.kind == ZoneErrorKind::DuplicateRecord
+    ));
+    assert_eq!(line, 5);
+}
