@@ -138,6 +138,8 @@ All notable changes to this project are recorded here. The format follows
   for") (RFC 4035 3.1.4.1, RFC 5155 8.6, RFC 6840 4.4).
 - `dnskit-dnssec`: the limit of 8 DS records in a delegation's set is enforced (`Limits::max_ds`, `Bogus` with
   `LimitKind::Rrset`); identical records count once.
+- `dnskit-dnssec::denial`: the verdict of NSEC3 records no longer depends on their order in the response. Records that
+  overlap and disagree on Opt-Out gave Secure in one order and Insecure in the other; the Opt-Out record now decides.
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.

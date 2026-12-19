@@ -184,6 +184,22 @@ impl<'a> Ring<'a> {
                 next,
             });
         }
+        // The verdict must not depend on the order the records came in: the first record to match or cover is chosen
+        // from a fixed order (hashes, then flags and type bits) and not from the response.
+        links.sort_by_cached_key(|l| {
+            (
+                l.owner,
+                l.next,
+                l.rec.rdata.flags,
+                l.rec
+                    .rdata
+                    .types
+                    .types()
+                    .iter()
+                    .map(|t| t.0)
+                    .collect::<Vec<_>>(),
+            )
+        });
         let Some(first) = links.first() else {
             return Err(explain_dropped(
                 Denial::Invalid(if unknown_algorithm && !dropped_labels {
@@ -259,10 +275,28 @@ impl<'a> Ring<'a> {
         self.links.iter().find(|l| l.owner == *hash)
     }
 
+    /// The record covering `hash`. When several do (overlapping chains) the one with the Opt-Out flag is taken, the
+    /// weaker claim, so that the verdict is the same whichever came first (RFC 5155 section 6, 9.2: Opt-Out is never
+    /// Secure).
     fn covering(&self, hash: &[u8; SHA1_LEN]) -> Option<&Link<'a>> {
-        self.links
+        self.covering_position(hash).map(|i| &self.links[i])
+    }
+
+    fn covering_position(&self, hash: &[u8; SHA1_LEN]) -> Option<usize> {
+        let mut covers = self
+            .links
             .iter()
-            .find(|l| nsec3_covers(&l.owner, &l.next, hash))
+            .enumerate()
+            .filter(|(_, l)| nsec3_covers(&l.owner, &l.next, hash));
+        let first = covers.next()?;
+        if first.1.rec.rdata.opt_out() {
+            return Some(first.0);
+        }
+        Some(
+            covers
+                .find(|(_, l)| l.rec.rdata.opt_out())
+                .map_or(first.0, |(i, _)| i),
+        )
     }
 
     /// The closest encloser proof of RFC 5155 section 8.3 for a name with no record of its own: walk up from the name
@@ -275,10 +309,7 @@ impl<'a> Ring<'a> {
         let found = loop {
             let h = self.hash(&sname)?;
             let matched = self.links.iter().position(|l| l.owner == h);
-            let cover = self
-                .links
-                .iter()
-                .position(|l| nsec3_covers(&l.owner, &l.next, &h));
+            let cover = self.covering_position(&h);
             if let Some(m) = matched {
                 break covered_below
                     .map(|c| (m, c))

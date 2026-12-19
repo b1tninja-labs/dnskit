@@ -43,6 +43,9 @@
 //!   provable encloser and an Opt-Out cover but no wildcard record is the case of verified erratum 3441, section 7.2.3;
 //!   the text it gives for section 8.5 is not available to this crate's authors, and the validator side is read from
 //!   sections 8.6 and 8.9.
+//! - Records that overlap (two chains over the same names) do not make the verdict depend on their order: the records
+//!   are put in a fixed order before any is chosen, and of several that cover a name the one with the Opt-Out flag is
+//!   taken, the weaker claim. RFC 5155 section 8.2 says nothing of flags that differ.
 //! - NSEC3 iterations above [`DenialConfig::max_nsec3_iterations`] make a proof that holds [`Denial::IterationsTooHigh`],
 //!   not a refusal: RFC 9276 section 3.2 allows an insecure answer, and section 4 asks that this limit also be the
 //!   SERVFAIL limit. The proof is still checked within the hash budget, so that an unrelated record of the zone cannot

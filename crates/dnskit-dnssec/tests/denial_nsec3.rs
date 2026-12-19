@@ -700,3 +700,39 @@ fn compact_denial_with_nsec3() {
         Denial::Proven(ProofKind::NoDataEmptyNonTerminal)
     );
 }
+
+#[test]
+fn the_order_of_records_that_disagree_on_opt_out_does_not_decide_the_verdict() {
+    // Two chains over the same names, one with the Opt-Out flag, both signed by the zone, are all in the response. The
+    // record covering the next closer name used to be the first one that covered, so the same records were Secure in
+    // one order and Insecure in the other. Opt-Out is the weaker claim and is the one a proof must be judged by.
+    let plain = rfc5155_zone(0);
+    let opt = rfc5155_zone(1);
+    let mut config = cfg();
+    config.max_records = 100;
+    let verdict = |records: &[DenialRecord], qname: &str, qtype: u16| {
+        prove_denial(&n("example."), &n(qname), Type(qtype), records, &config)
+    };
+    let mut one = plain.clone();
+    one.extend(opt.iter().cloned());
+    let mut two = opt;
+    two.extend(plain);
+    for (qname, qtype) in [("a.b.example.", 15), ("a.c.x.w.example.", 1)] {
+        let a = verdict(&one, qname, qtype);
+        let b = verdict(&two, qname, qtype);
+        assert_eq!(a, b, "{qname}");
+        assert!(matches!(a, Denial::OptOut(_)), "{qname}: {a:?}");
+    }
+    // Every rotation of the records agrees too.
+    let all: Vec<DenialRecord> = one;
+    let first = verdict(&all, "a.b.example.", 15);
+    for by in 1..all.len() {
+        let mut rotated = all.clone();
+        rotated.rotate_left(by);
+        assert_eq!(
+            verdict(&rotated, "a.b.example.", 15),
+            first,
+            "rotated by {by}"
+        );
+    }
+}
