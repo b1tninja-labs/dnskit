@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `client::stub::StubResolver::resolve_raw` starts a `RawResolution`, a sibling of `Resolution` for a caller that
+  validates DNSSEC itself: DO and CD in every query, no CNAME followed, and the accepted `Response` (RRSIG and authority
+  records included, TTLs uncapped) handed over as a `RawAnswer` instead of an `Answer`. It shares the stub's servers,
+  retries, TCP after truncation and failure cache, and refuses `TcpUse::Never`, a policy without an OPT record and a
+  special-use name kept local (`RawError`).
 - `wire::Name::canonical_cmp` compares in canonical DNS name order (RFC 4034 6.1), which the `Ord` of `Name` is not.
 - `client::Query::checking_disabled` sets CD in a query (RFC 4035 3.2.2, RFC 6840 5.9), for a caller that validates
   DNSSEC itself.

@@ -25,6 +25,13 @@
 //!
 //! No positive or negative cache (the recursive resolver has one; [`Answer::negative_ttl`] is there for a caller that
 //! keeps its own), no DNSSEC validation, no search list, no server ranking by round-trip time.
+//!
+//! # Raw resolution, for a validator
+//!
+//! An [`Answer`] holds neither the RRSIG records nor the authority section, which a caller that validates DNSSEC itself
+//! needs. [`StubResolver::resolve_raw`] starts a [`RawResolution`] instead: the same loop, over the same transport,
+//! retry, TCP and failover rules, with DO and CD set in every query, no CNAME followed and no local answers, ending
+//! in the accepted [`Response`], whole and unchanged. See [`RawResolution`] for what it refuses.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -144,7 +151,7 @@ pub struct Policy {
     pub recursion_desired: bool,
     /// Set AD in queries, asking to be told whether the resolver validated (RFC 6840 5.7). Default false.
     pub authentic_data: bool,
-    /// Set DO, asking for DNSSEC records (RFC 3225). Default false.
+    /// Set DO, asking for DNSSEC records (RFC 3225). Default false. A [`RawResolution`] sets it whatever this says.
     pub dnssec_ok: bool,
     /// The most CNAME records followed for one question. Default 8.
     pub max_cnames: usize,
@@ -216,9 +223,13 @@ impl Departure {
 }
 
 impl Policy {
-    /// Whether a query may ever be sent again without its OPT record.
-    fn may_drop_opt(&self) -> bool {
-        self.edns_fallback != EdnsFallback::Never && !self.dnssec_ok && self.padding.is_none()
+    /// Whether a query may ever be sent again without its OPT record. `raw` is a [`RawResolution`], which always asks
+    /// for DO.
+    fn may_drop_opt(&self, raw: bool) -> bool {
+        self.edns_fallback != EdnsFallback::Never
+            && !raw
+            && !self.dnssec_ok
+            && self.padding.is_none()
     }
 
     /// What this policy does against an RFC; empty for the default.
@@ -348,6 +359,63 @@ pub enum Step {
     Done(Result<Answer, Failure>),
 }
 
+/// What a [`RawResolution`] could not be started for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawError {
+    /// The question cannot be asked.
+    Query(Error),
+    /// The policy is [`TcpUse::Never`]: a signed answer is often too big for UDP, and a truncated one cannot be checked.
+    NoTcp,
+    /// [`Policy::edns_payload`] is `None`: DO travels in the OPT record.
+    NoEdns,
+    /// The name is special-use and the policy keeps it local ([`Policy::local_names`]): there is no response to hand
+    /// over. Answer it as [`StubResolver::resolve`] would, or treat it as the caller sees fit.
+    SpecialUse(SpecialUse),
+}
+
+impl fmt::Display for RawError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Query(e) => write!(f, "{e}"),
+            Self::NoTcp => f.write_str("a raw resolution needs TCP for truncated replies"),
+            Self::NoEdns => f.write_str("a raw resolution needs an OPT record to carry DO"),
+            Self::SpecialUse(_) => f.write_str("the name is special-use and kept local"),
+        }
+    }
+}
+
+impl std::error::Error for RawError {}
+
+/// The response a [`RawResolution`] accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawAnswer {
+    /// The whole message as the server sent it: answer, authority and additional sections, RRSIG and NSEC records
+    /// included, with no TTL capped and no record dropped. It passed the matcher (ID, question and source) and has
+    /// NOERROR or NXDOMAIN, and is not truncated. [`Response::cname_chain`] and [`Response::addresses`] are what the
+    /// parser read, not something this followed. The AD bit is the server's claim only.
+    pub response: Response,
+    /// The number of the server that sent it.
+    pub server: usize,
+}
+
+/// What to do next in a [`RawResolution`]: [`Step`] with a [`RawAnswer`] in place of an [`Answer`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RawStep {
+    /// Send `message` to server number `server` over `transport` and wait at most `timeout`.
+    Send {
+        /// The server's number.
+        server: usize,
+        /// UDP or TCP.
+        transport: Transport,
+        /// The query, unframed.
+        message: Vec<u8>,
+        /// How long to wait.
+        timeout: Duration,
+    },
+    /// The resolution is over.
+    Done(Result<RawAnswer, Failure>),
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Remembered {
     expires: Duration,
@@ -359,7 +427,9 @@ struct Remembered {
 pub struct StubResolver {
     policy: Policy,
     servers: usize,
-    failed: BTreeMap<(Name, u16), Remembered>,
+    /// By name, type and whether the question was raw: a failure of a query without CD says nothing about one with it
+    /// (RFC 6840 5.9).
+    failed: BTreeMap<(Name, u16, bool), Remembered>,
 }
 
 impl StubResolver {
@@ -409,13 +479,51 @@ impl StubResolver {
     /// # Errors
     /// [`Error::InvalidQtype`] for a type that cannot be asked.
     pub fn resolve(&self, name: Name, qtype: Type, now: Duration) -> Result<Resolution, Error> {
+        self.begin(name, qtype, now, false)
+    }
+
+    /// Start on a question in class IN whose answer is the whole accepted [`Response`], for a caller that validates
+    /// DNSSEC itself: see [`RawResolution`].
+    ///
+    /// # Errors
+    /// [`RawError`]: the question cannot be asked, or the policy or the name is one a raw resolution refuses.
+    pub fn resolve_raw(
+        &self,
+        name: Name,
+        qtype: Type,
+        now: Duration,
+    ) -> Result<RawResolution, RawError> {
+        if self.policy.tcp == TcpUse::Never {
+            return Err(RawError::NoTcp);
+        }
+        if self.policy.edns_payload.is_none() {
+            return Err(RawError::NoEdns);
+        }
+        if let Some(special) = kept_local(&name, self.policy.local_names) {
+            return Err(RawError::SpecialUse(special));
+        }
+        let inner = self
+            .begin(name, qtype, now, true)
+            .map_err(RawError::Query)?;
+        Ok(RawResolution { inner })
+    }
+
+    fn begin(
+        &self,
+        name: Name,
+        qtype: Type,
+        now: Duration,
+        raw: bool,
+    ) -> Result<Resolution, Error> {
         Query::new(0, name.clone(), qtype)?;
         let done = self
             .failed
-            .get(&(name.clone(), qtype.0))
+            .get(&(name.clone(), qtype.0, raw))
             .filter(|f| now < f.expires)
             .map(|_| Err(Failure::Cached));
         Ok(Resolution {
+            mode: if raw { Mode::Raw } else { Mode::Plain },
+            taken: None,
             qtype,
             chain: vec![name],
             started: now,
@@ -433,7 +541,7 @@ impl StubResolver {
     }
 
     /// Remember a failure of a resolution that began at `started`.
-    fn remember(&mut self, key: (Name, u16), started: Duration, now: Duration) {
+    fn remember(&mut self, key: (Name, u16, bool), started: Duration, now: Duration) {
         let Some(caching) = self.policy.failures else {
             return;
         };
@@ -470,6 +578,62 @@ struct Flight {
     transport: Transport,
 }
 
+/// One question in progress for a caller that validates DNSSEC itself, begun by [`StubResolver::resolve_raw`]. It is
+/// a sibling of [`Resolution`] and runs the same loop, with the same [`Policy`]: servers, retries, backoff, the
+/// deadline, TCP after truncation and the failure cache all behave as there (the failure cache keeps raw questions
+/// apart from the others, as a failure of a query without CD says nothing about one with it, RFC 6840 5.9). What
+/// differs:
+///
+/// * Every query has DO and CD set, whatever [`Policy::dnssec_ok`] says (RFC 4035 3.2.1, 3.2.2; RFC 6840 5.9), and
+///   keeps its OPT record: the EDNS fallback never drops it.
+/// * No CNAME is followed: the reply to the name asked is the answer, a CNAME and all.
+/// * It ends in the accepted [`Response`], not an [`Answer`]. The usual rules still decide which reply that is: one
+///   with an error code other than NOERROR or NXDOMAIN, one still truncated over TCP, and a reply that says nothing
+///   (no recursion offered, no authority claimed, no data and no SOA, or a referral) are passed over for the next
+///   server, and [`Policy::ttl_cap`] does not touch the records.
+///
+/// [`StubResolver::resolve_raw`] refuses [`TcpUse::Never`], a policy without an OPT record, and a special-use name
+/// the policy keeps local, which the stub would otherwise answer without asking anyone.
+#[derive(Debug, Clone)]
+pub struct RawResolution {
+    inner: Resolution,
+}
+
+impl RawResolution {
+    /// What to do now: as [`Resolution::step`].
+    pub fn step(&mut self, stub: &mut StubResolver, now: Duration, id: u16) -> RawStep {
+        if let Some(taken) = &self.inner.taken {
+            return RawStep::Done(Ok(taken.clone()));
+        }
+        match self.inner.step(stub, now, id) {
+            Step::Send {
+                server,
+                transport,
+                message,
+                timeout,
+            } => RawStep::Send {
+                server,
+                transport,
+                message,
+                timeout,
+            },
+            Step::Done(Err(failure)) => RawStep::Done(Err(failure)),
+            // A raw resolution never produces an Answer; this keeps the match total without a panic.
+            Step::Done(Ok(_)) => RawStep::Done(Err(Failure::NoAnswer { rcode: None })),
+        }
+    }
+
+    /// Judge a message received from the server of the send in flight: as [`Resolution::receive`].
+    pub fn receive(
+        &mut self,
+        stub: &mut StubResolver,
+        now: Duration,
+        bytes: &[u8],
+    ) -> Option<IgnoreReason> {
+        self.inner.receive(stub, now, bytes)
+    }
+}
+
 /// The special use of `name`, when the policy keeps it off the wire.
 fn kept_local(name: &Name, names: LocalNames) -> Option<SpecialUse> {
     SpecialUse::of(name).filter(|special| match special {
@@ -480,9 +644,18 @@ fn kept_local(name: &Name, names: LocalNames) -> Option<SpecialUse> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Plain,
+    Raw,
+}
+
 /// One question in progress.
 #[derive(Debug, Clone)]
 pub struct Resolution {
+    /// Run for a [`RawResolution`]: DO and CD, no CNAME followed, the response kept whole in `taken`.
+    mode: Mode,
+    taken: Option<RawAnswer>,
     qtype: Type,
     /// The question name, then each CNAME target followed.
     chain: Vec<Name>,
@@ -503,6 +676,10 @@ pub struct Resolution {
 }
 
 impl Resolution {
+    fn raw(&self) -> bool {
+        self.mode == Mode::Raw
+    }
+
     /// The name being asked about: the question's, or the last CNAME target followed. After
     /// [`Failure::MulticastName`] it is the one to ask over multicast DNS.
     #[must_use]
@@ -516,7 +693,7 @@ impl Resolution {
     pub fn step(&mut self, stub: &mut StubResolver, now: Duration, id: u16) -> Step {
         if let Some(flight) = self.flight.take() {
             if stub.policy.edns_fallback == EdnsFallback::OnFormErrOrTimeout
-                && stub.policy.may_drop_opt()
+                && stub.policy.may_drop_opt(self.raw())
                 && flight.edns
                 && flight.transport == Transport::Udp
             {
@@ -530,7 +707,8 @@ impl Resolution {
             if let Some(done) = &self.done {
                 return Step::Done(done.clone());
             }
-            if let Some(answer) = self.local(stub.policy.local_names) {
+            // A raw resolution is never begun for a name kept local, so there is nothing to answer here.
+            if let Some(answer) = self.local(stub.policy.local_names).filter(|_| !self.raw()) {
                 self.settle(stub, answer);
                 continue;
             }
@@ -628,7 +806,7 @@ impl Resolution {
         if response.rcode == Rcode::FORMERR
             && response.edns.is_none()
             && edns
-            && stub.policy.may_drop_opt()
+            && stub.policy.may_drop_opt(self.raw())
         {
             if let Some(no_edns) = self.no_edns.get_mut(self.server) {
                 *no_edns = true;
@@ -654,13 +832,14 @@ impl Resolution {
         let mut query = Query::new(id, name, self.qtype)
             .ok()?
             .recursion_desired(policy.recursion_desired)
-            .authentic_data(policy.authentic_data);
+            .authentic_data(policy.authentic_data)
+            .checking_disabled(self.raw());
         if edns {
             if let Some(payload) = policy.edns_payload {
                 query = query.edns(payload).ok()?;
             }
             // DO travels in the OPT, so asking for it brings one even with no payload size set.
-            query = query.dnssec_ok(policy.dnssec_ok);
+            query = query.dnssec_ok(policy.dnssec_ok || self.raw());
             if let Some(block) = policy.padding {
                 query = query.padding(block);
             }
@@ -681,7 +860,7 @@ impl Resolution {
 
     fn fail(&mut self, stub: &mut StubResolver, now: Duration, failure: Failure) {
         if let Some(name) = self.chain.first().filter(|_| self.asked) {
-            stub.remember((name.clone(), self.qtype.0), self.started, now);
+            stub.remember((name.clone(), self.qtype.0, self.raw()), self.started, now);
         }
         self.done = Some(Err(failure));
     }
@@ -691,7 +870,8 @@ impl Resolution {
     fn settle(&mut self, stub: &mut StubResolver, outcome: Result<Answer, Failure>) {
         let answered = matches!(outcome, Ok(_) | Err(Failure::MulticastName));
         if let Some(name) = self.chain.first().filter(|_| answered) {
-            stub.failed.remove(&(name.clone(), self.qtype.0));
+            stub.failed
+                .remove(&(name.clone(), self.qtype.0, self.raw()));
         }
         self.done = Some(outcome);
     }
@@ -732,10 +912,21 @@ impl Resolution {
         }))
     }
 
+    /// End a raw resolution with `response`, which clears what was remembered against the question.
+    fn keep(&mut self, stub: &mut StubResolver, response: Response) {
+        if let Some(name) = self.chain.first() {
+            stub.failed.remove(&(name.clone(), self.qtype.0, true));
+        }
+        self.taken = Some(RawAnswer {
+            response,
+            server: self.server,
+        });
+    }
+
     /// Take a usable response: an answer, a referral, or a CNAME chain to carry on with.
     fn read(&mut self, stub: &mut StubResolver, now: Duration, mut response: Response) {
-        // CNAME and ANY are asked about the name itself, so nothing is followed.
-        let follow = !matches!(self.qtype, Type::CNAME | Type::ANY);
+        // CNAME and ANY are asked about the name itself, so nothing is followed. Nor is anything in a raw resolution.
+        let follow = !self.raw() && !matches!(self.qtype, Type::CNAME | Type::ANY);
         if follow {
             let names = stub.policy.local_names;
             (response.cname_chain, response.chain) =
@@ -767,29 +958,35 @@ impl Resolution {
         let Some(owner) = self.chain.last().cloned() else {
             return;
         };
-        let records: Vec<Record> = response
-            .message
-            .answers
-            .iter()
-            .filter(|r| {
-                r.class == Class::IN
-                    && r.name == owner
-                    && (self.qtype == Type::ANY || r.rdata.rtype() == self.qtype)
-            })
-            .cloned()
-            .map(|r| Record {
-                ttl: r.ttl.capped(stub.policy.ttl_cap),
-                ..r
-            })
-            .collect();
+        // A raw resolution passes the message on as it is: the records are not copied or capped.
+        let records: Vec<Record> = if self.raw() {
+            Vec::new()
+        } else {
+            response
+                .message
+                .answers
+                .iter()
+                .filter(|r| {
+                    r.class == Class::IN
+                        && r.name == owner
+                        && (self.qtype == Type::ANY || r.rdata.rtype() == self.qtype)
+                })
+                .cloned()
+                .map(|r| Record {
+                    ttl: r.ttl.capped(stub.policy.ttl_cap),
+                    ..r
+                })
+                .collect()
+        };
         // With a chain, the response code is about its last name (RFC 6604 3).
         let nxdomain = response.rcode == Rcode::NXDOMAIN;
-        let negative = if nxdomain || records.is_empty() {
+        let negative = if self.raw() || nxdomain || records.is_empty() {
             response.negative_capped(stub.policy.ttl_cap)
         } else {
             None
         };
-        let moved = follow && !response.cname_chain.is_empty();
+        // The chain of a raw response is the one the parser read: the reply is a CNAME and the server has answered.
+        let moved = (follow || self.raw()) && !response.cname_chain.is_empty();
         // Asked to recurse, a server that offers no recursion, claims no authority and says nothing about the name
         // has not answered (RFC 1034 4.3.1, RFC 9520 2). For a `localhost.` name asked for anything but an address,
         // such a reply is the immediate negative answer a server owes (RFC 6761 6.3 item 4).
@@ -803,6 +1000,9 @@ impl Resolution {
         if (silent || negative == Some(Negative::Referral)) && !moved {
             self.advance(stub);
             return;
+        }
+        if self.raw() {
+            return self.keep(stub, response);
         }
         // AD on a truncated reply says nothing about what was cut off.
         self.authentic_data &= response.message.header.ad && !response.truncated;
