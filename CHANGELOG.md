@@ -22,6 +22,17 @@ All notable changes to this project are recorded here. The format follows
   RFC 6840 section 5.1; and `verify_rrset` for algorithms 8, 10, 13, 14, 15 and 16, with 5 and 7 behind
   `Policy::allow_sha1_signatures` (RFC 9905 section 2) and `Limits` against hostile RRsets. Offline: it needs no
   resolver and no clock. The chain of trust, denial of existence and the validator are later stages.
+- `dnskit-dnssec` (not published): the chain of trust and the validator. `TrustAnchors` (DS or DNSKEY form) and
+  `root_anchors()`, the IANA root key signing keys 20326 and 38696 taken from `root-anchors.xml` on 2026-12-19 and
+  replaceable; `validate_dnskey_set`, which authenticates a DNSKEY RRset by a DS set or an anchor, with every DS, every
+  signature and colliding key tags tried within the limits; `ZoneStatus` and the typed `BogusReason`,
+  `InsecureReason` and `IndeterminateReason`; `Validator` and `Validation`, a sans-I/O state machine with the
+  step/receive shape of `Resolution` that climbs from a signature to an anchor and walks down from an anchor for
+  unsigned answers, checks wildcard expansions and CNAME chains (each link in its own zone, the weakest result), caches
+  validated zones and delegations bounded and capped by TTL, budgets queries and verifications across the whole
+  validation, and remembers failures for 5 seconds doubling to 5 minutes (RFC 9520). Denial proofs are the
+  crate-internal `DenialProofs` trait with no implementation yet, so an answer that needs an NSEC or NSEC3 proof is
+  Bogus; a DNAME in an answer is Bogus (not validated, failed closed).
 - `server::Config::any_hinfo_ttl` sets the TTL of the HINFO record synthesised for ANY (RFC 8482 4.2). The default,
   `None`, keeps the zone's negative TTL.
 - `client::stub::Policy::ttl_cap` (default one week) caps the TTLs of an `Answer`: its records and `negative_ttl`.

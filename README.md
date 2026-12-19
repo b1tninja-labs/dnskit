@@ -84,9 +84,12 @@ responder over a zone file: `dnskit answer --zone lab.zone boot.lab.test A`.
 `crates/dnskit-tls` (not published) carries the stub resolver over DNS over TLS or HTTPS, with the server's key pinned; its
 TLS dependencies stay out of the library. See its `README.md`.
 
-`crates/dnskit-dnssec` (not published) holds the offline half of DNSSEC validation: the record types, key tags and DS
-digests, the canonical form, and RRset signature verification with limits. It validates nothing end to end yet
-(`docs/dnssec-design.md`).
+`crates/dnskit-dnssec` (not published) holds the offline half of DNSSEC validation and its state machine: the record
+types, key tags and DS digests, the canonical form, RRset signature verification with limits, trust anchors (the
+built-in root DS records come from IANA's file, dated), the chain of trust from a DS or an anchor to a signed answer, and
+`Validator`, which drives `StubResolver::resolve_raw` to say Secure, Insecure or Bogus for an answer (positive answers,
+wildcard expansion, CNAME chains and unsigned answers under an insecure delegation). Proofs of nonexistence from NSEC
+and NSEC3 are not wired in yet, so an answer that needs one is Bogus (`docs/dnssec-design.md`).
 
 ## Develop
 

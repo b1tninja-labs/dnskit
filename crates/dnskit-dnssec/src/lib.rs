@@ -1,7 +1,7 @@
-//! Offline DNSSEC building blocks for `dnskit`: typed DNSSEC records, key tags and DS digests, the canonical form of an
-//! RRset, and RRset signature verification. There is no network, no resolver and no clock: the caller passes the Unix
-//! time. This is stage 2 of `docs/dnssec-design.md`; the chain of trust, denial of existence and the validator state
-//! machine are not here.
+//! DNSSEC for `dnskit`, sans-I/O: typed DNSSEC records, key tags and DS digests, the canonical form of an RRset,
+//! RRset signature verification, the chain of trust, and a validator state machine. There is no socket and no clock: the
+//! caller moves the bytes, and passes the monotonic time and the Unix time. This is stages 2 and 3 of
+//! `docs/dnssec-design.md`; denial of existence is stage 4 and is not wired in.
 //!
 //! No `cryptokit` type appears in the public API.
 //!
@@ -12,13 +12,22 @@
 //!   RFC 6840 section 5.1.
 //! - [`verify_rrset`] checks an RRset against its RRSIGs and DNSKEYs under a [`Policy`] and its [`Limits`], and says why
 //!   it failed with a [`VerifyError`].
+//! - [`TrustAnchors`] hold the caller's anchors, DS or DNSKEY ([`root_anchors`] has IANA's, dated and replaceable), and
+//!   [`validate_dnskey_set`] decides whether a zone's DNSKEY RRset is authenticated by a DS set or an anchor, with a
+//!   [`ZoneStatus`] and typed [`BogusReason`], [`InsecureReason`] and [`IndeterminateReason`].
+//! - [`Validator`] and [`Validation`] run a whole question: the same `step` and `receive` loop as the stub resolver's
+//!   `Resolution`, over [`dnskit::client::stub::StubResolver::resolve_raw`]. The answer is [`Validated`] with
+//!   [`Security::Secure`] or [`Security::Insecure`], or a [`ValidationError`]: Bogus, which carries no records, or
+//!   Indeterminate, a lookup that failed.
 //!
 //! # What it does not do
 //!
-//! It does not decide that a DNSKEY is trusted (a DS or a trust anchor is the caller's), prove a wildcard expansion
-//! ([`Verified::wildcard_expanded`] tells the caller to), check NSEC or NSEC3 proofs, hash NSEC3 names, or read RFC 5011
-//! revocation. Signature algorithms 5 and 7 (SHA-1) verify only when [`Policy::allow_sha1_signatures`] is set, a departure
-//! from RFC 9905 section 2 that a caller should report; 1, 3, 6 and 12 never verify.
+//! Proofs of nonexistence are not here: the NSEC and NSEC3 chains, closest encloser and Opt-Out are stage 4, behind a
+//! crate-internal trait with no implementation wired in, so a negative answer, an unsigned answer (its insecure
+//! delegation is proved by the absence of a DS) and a wildcard answer are Bogus until it is. DNAME is not validated: an answer with
+//! one is Bogus. There is no RFC 5011 rollover and no NSEC3 hashing. Signature algorithms 5 and 7 (SHA-1) verify only
+//! when [`Policy::allow_sha1_signatures`] is set, a departure from RFC 9905 section 2 that a caller should report; 1, 3,
+//! 6 and 12 never verify.
 
 mod algorithm;
 mod anchors;
