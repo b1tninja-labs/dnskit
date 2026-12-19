@@ -41,3 +41,5 @@ pub use policy::{Limits, Policy};
 pub use records::{Dnskey, Ds, Nsec, Nsec3, Nsec3Param, Rrsig, TypeBitmap, types};
 pub use time::{ValidityError, serial_le};
 pub use verify::{SignatureFailure, SignatureProblem, Verified, VerifyError, verify_rrset};
+
+pub mod denial;
