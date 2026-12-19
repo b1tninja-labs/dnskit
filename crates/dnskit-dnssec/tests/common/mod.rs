@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod capture;
+pub mod net;
 
 use dnskit::wire::{Class, Name, Rdata, Record, Ttl, Type};
 use dnskit_dnssec::{Dnskey, Rrsig, types};

@@ -30,6 +30,10 @@ resolver answers SERVFAIL to a zone it finds bogus.
 | `dnsviz_www_cname` | `www.dnsviz.net. A` | a CNAME and its target in one message, both signed |
 | `dnsviz_wildcard_cname` | `x7q9zz-nonexistent.dnsviz.net. A` | a wildcard-expanded CNAME (RRSIG Labels 2, owner 3 labels), its target, and the NSEC that denies a closer name |
 | `dnssecfailed_a_cd`, `dnssecfailed_dnskey_cd`, `dnssecfailed_ds` | `dnssec-failed.org.` A, DNSKEY, DS | the DS names tag 42069, which no DNSKEY has (32784 and 50719): a broken chain |
+| `isc_nodata_nsec`, `isc_nxdomain_nsec` | `isc.org. HINFO`, `x7q9zz-nonexistent.isc.org. A` | NODATA and NXDOMAIN by NSEC, with the SOA and the signed NSEC records in Authority (algorithm 13) |
+| `debian_nodata_nsec3`, `debian_nxdomain_nsec3`, `debian_nsec3param` | `debian.org.` HINFO, a nonexistent name, NSEC3PARAM | NSEC3 with iterations 0, empty salt, no Opt-Out (algorithm 13) |
+| `root_nxdomain_nsec` | `x7q9zz-nonexistent. A` | NXDOMAIN at the root by NSEC (algorithm 8) |
+| `com_nxdomain_nsec3_optout` | `x7q9zz-nonexistent.com. A` | NXDOMAIN with three Opt-Out NSEC3 records |
 | `google_ds_insecure` | `google.com. DS` | NODATA with an Opt-Out NSEC3 proof signed by the com ZSK: no DS, an insecure delegation |
 | `ao_ds_insecure` | `ao. DS` | NODATA under the root with NSEC `ao. -> aol.` of `NS RRSIG NSEC`: an insecure delegation |
 

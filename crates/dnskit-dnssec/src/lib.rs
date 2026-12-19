@@ -22,6 +22,7 @@
 
 mod algorithm;
 mod anchors;
+mod cache;
 mod canonical;
 mod chain;
 mod crypto;
@@ -29,8 +30,10 @@ mod error;
 mod keys;
 mod names;
 mod policy;
+mod proofs;
 mod records;
 mod time;
+mod validator;
 mod verify;
 
 pub use algorithm::{Algorithm, AlgorithmStatus, DigestType};
@@ -48,4 +51,16 @@ pub use keys::{ds_digest, usable_ds};
 pub use policy::{Limits, Policy};
 pub use records::{Dnskey, Ds, Nsec, Nsec3, Nsec3Param, Rrsig, TypeBitmap, types};
 pub use time::{ValidityError, serial_le};
+pub use validator::{
+    AnswerKind, Security, ValStep, Validated, Validation, ValidationError, Validator,
+    ValidatorConfig, ValidatorError,
+};
 pub use verify::{SignatureFailure, SignatureProblem, Verified, VerifyError, verify_rrset};
+
+#[cfg(test)]
+extern crate self as dnskit_dnssec;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
+mod validator_tests;

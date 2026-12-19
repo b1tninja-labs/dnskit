@@ -28,6 +28,17 @@ pub(crate) fn below(name: &Name, zone: &Name) -> bool {
     label_count(name) > label_count(zone) && at_or_below(name, zone)
 }
 
+/// The names from the child of `zone` towards `name`, one label at a time, `name` last. Empty when `name` is not
+/// below `zone`.
+pub(crate) fn descending(zone: &Name, name: &Name) -> Vec<Name> {
+    if !below(name, zone) {
+        return Vec::new();
+    }
+    (label_count(zone) + 1..=label_count(name))
+        .map(|keep| suffix(name, keep))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -44,5 +55,17 @@ mod tests {
         assert!(below(&n("a.b"), &Name::root()));
         assert!(!at_or_below(&n("example.org"), &n("example.com")));
         assert!(!at_or_below(&n("com"), &n("example.com")));
+    }
+
+    #[test]
+    fn the_names_between_a_zone_and_a_name() {
+        assert_eq!(
+            descending(&n("com"), &n("www.example.com")),
+            vec![n("example.com"), n("www.example.com")]
+        );
+        assert_eq!(descending(&Name::root(), &n("com")), vec![n("com")]);
+        let none: Vec<Name> = Vec::new();
+        assert_eq!(descending(&n("com"), &n("com")), none);
+        assert_eq!(descending(&n("org"), &n("example.com")), none);
     }
 }
