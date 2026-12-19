@@ -3,6 +3,7 @@
 
 pub mod capture;
 pub mod net;
+pub mod signer;
 
 use dnskit::wire::{Class, Name, Rdata, Record, Ttl, Type};
 use dnskit_dnssec::{Dnskey, Rrsig, types};
