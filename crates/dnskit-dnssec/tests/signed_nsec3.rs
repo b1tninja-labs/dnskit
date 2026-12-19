@@ -1,0 +1,216 @@
+//! NSEC3 zones made by the test signer: iterations and salts the capture does not have, the iteration limit, the
+//! wildcard proofs of RFC 5155 7.2.5 and 7.2.6, and Opt-Out (RFC 5155 6, 7.2.4). Each zone is anchored by its own key.
+
+mod common;
+
+use common::name;
+use common::net::validator;
+use common::signer::{
+    Alg, Chain, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, edit_rrsigs, message,
+};
+use dnskit::wire::Type;
+use dnskit_dnssec::{
+    AnswerKind, BogusReason, InsecureReason, Security, ValidationError, Validator, types,
+};
+
+fn zone(chain: Chain) -> World {
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 21)
+        .chain(chain)
+        .a("www.ex", [192, 0, 2, 1])
+        .a("a.b.c.ex", [192, 0, 2, 2])
+        .a("*.w.ex", [192, 0, 2, 9])
+        .build();
+    World::new().with(ex)
+}
+
+fn setup(chain: Chain, extra: &[&str]) -> (World, common::net::Net, Validator) {
+    let w = zone(chain);
+    let mut names = vec!["nx.ex", "nx.www.ex", "a.b.d.c.ex", "a.z.w.ex"];
+    names.extend_from_slice(extra);
+    let net = w.net(&names);
+    let v = validator(anchor_dnskey(w.zone("ex")));
+    (w, net, v)
+}
+
+fn bogus(r: Result<dnskit_dnssec::Validated, ValidationError>) -> BogusReason {
+    match r {
+        Err(ValidationError::Bogus(b)) => b,
+        other => panic!("expected Bogus, got {other:?}"),
+    }
+}
+
+#[test]
+fn every_kind_of_answer_is_secure_with_iterations_and_a_salt() {
+    for (iterations, salt) in [
+        (0u16, &[][..]),
+        (1, &[0xaa][..]),
+        (10, &[0xab, 0xcd][..]),
+        (50, &[1, 2, 3, 4, 5, 6, 7, 8][..]),
+    ] {
+        let what = format!("{iterations} iterations, salt {salt:02x?}");
+        let (_w, mut net, mut v) = setup(Chain::nsec3(iterations, salt), &[]);
+        let mut secure = |qname: &str, qtype: Type, kind: AnswerKind, records: usize| {
+            let got = ask(&mut net, &mut v, qname, qtype, SIGN_NOW)
+                .unwrap_or_else(|e| panic!("{what}: {qname} {qtype:?}: {e}"));
+            assert_eq!(got.security, Security::Secure, "{what}: {qname}");
+            assert_eq!(got.kind, kind, "{what}: {qname}");
+            assert_eq!(got.records.len(), records, "{what}: {qname}");
+        };
+        secure("www.ex", Type::A, AnswerKind::Positive, 1);
+        // The name exists and has no AAAA: the NSEC3 that matches it says so.
+        secure("www.ex", Type::AAAA, AnswerKind::NoData, 0);
+        // An empty non-terminal has an NSEC3 with an empty bit map (RFC 5155 7.2.3, 6840 6.4).
+        secure("b.c.ex", Type::A, AnswerKind::NoData, 0);
+        // A name error: the closest encloser, the next closer name and the wildcard (RFC 5155 7.2.2).
+        secure("nx.ex", Type::A, AnswerKind::NxDomain, 0);
+        secure("nx.www.ex", Type::A, AnswerKind::NxDomain, 0);
+        secure("a.b.d.c.ex", Type::A, AnswerKind::NxDomain, 0);
+    }
+}
+
+#[test]
+fn a_wildcard_answer_and_a_wildcard_no_data_are_proved_with_nsec3() {
+    let (_w, mut net, mut v) = setup(Chain::nsec3(10, &[0xab, 0xcd]), &["a.z.w.ex"]);
+    // RFC 5155 7.2.6: the answer is signed with the wildcard's name, and the NSEC3 that covers the next closer name
+    // (z.w.ex) shows nothing closer exists.
+    let got = ask(&mut net, &mut v, "a.z.w.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    assert_eq!(got.kind, AnswerKind::Positive);
+    assert_eq!(got.records.len(), 1);
+    assert_eq!(got.records[0].name, name("a.z.w.ex"));
+    // RFC 5155 7.2.5: no AAAA at the wildcard: the closest encloser, the next closer name and the wildcard's own NSEC3.
+    let got = ask(&mut net, &mut v, "a.z.w.ex", Type::AAAA, SIGN_NOW).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    assert_eq!(got.kind, AnswerKind::NoData);
+    // The wildcard's own name is not a name that matches it: w.ex is an empty non-terminal.
+    let got = ask(&mut net, &mut v, "w.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(got.kind, AnswerKind::NoData);
+}
+
+#[test]
+fn a_wildcard_answer_without_the_covering_nsec3_is_bogus() {
+    let (_w, mut net, mut v) = setup(Chain::nsec3(10, &[0xab, 0xcd]), &["a.z.w.ex"]);
+    let mut m = message(&net, "a.z.w.ex", Type::A);
+    m.authority
+        .retain(|r| r.rtype() != types::NSEC3 && r.rtype() != types::RRSIG);
+    net.put(&m);
+    let r = ask(&mut net, &mut v, "a.z.w.ex", Type::A, SIGN_NOW);
+    assert_eq!(bogus(r), BogusReason::WildcardWithoutProof);
+}
+
+#[test]
+fn a_wildcard_answer_with_an_nsec3_that_covers_something_else_is_bogus() {
+    let (_w, mut net, mut v) = setup(Chain::nsec3(10, &[0xab, 0xcd]), &["a.z.w.ex"]);
+    // The NSEC3 that matches www.ex proves www.ex exists, not that z.w.ex does not.
+    let other = message(&net, "www.ex", Type::AAAA);
+    let mut m = message(&net, "a.z.w.ex", Type::A);
+    m.authority = other.authority;
+    net.put(&m);
+    let r = ask(&mut net, &mut v, "a.z.w.ex", Type::A, SIGN_NOW);
+    assert_eq!(bogus(r), BogusReason::WildcardWithoutProof);
+}
+
+#[test]
+fn an_nsec3_over_the_iteration_limit_makes_a_denial_insecure_not_bogus() {
+    // The limit is 50 (RFC 9276 3.2 leaves the number to the validator): 50 proves, 51 does not.
+    let (_w, mut net, mut v) = setup(Chain::nsec3(50, &[0x01]), &[]);
+    let got = ask(&mut net, &mut v, "nx.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    for iterations in [51, 100, 500] {
+        let (_w, mut net, mut v) = setup(Chain::nsec3(iterations, &[0x01]), &[]);
+        let want = Security::Insecure(InsecureReason::Nsec3Iterations);
+        let got = ask(&mut net, &mut v, "nx.ex", Type::A, SIGN_NOW).unwrap();
+        assert_eq!(got.security, want, "{iterations}");
+        assert_eq!(got.kind, AnswerKind::NxDomain, "{iterations}");
+        let got = ask(&mut net, &mut v, "www.ex", Type::AAAA, SIGN_NOW).unwrap();
+        assert_eq!(got.security, want, "{iterations}");
+        assert_eq!(got.kind, AnswerKind::NoData, "{iterations}");
+        // A positive answer needs no NSEC3, so the count does not matter.
+        let got = ask(&mut net, &mut v, "www.ex", Type::A, SIGN_NOW).unwrap();
+        assert_eq!(got.security, Security::Secure, "{iterations}");
+    }
+}
+
+#[test]
+fn an_nsec3_over_the_limit_must_still_have_a_good_signature() {
+    // RFC 9276 3.2: a validator that returns insecure for too many iterations MUST validate the NSEC3 signature first.
+    let (_w, mut net, mut v) = setup(Chain::nsec3(100, &[0x01]), &[]);
+    let mut m = message(&net, "nx.ex", Type::A);
+    edit_rrsigs(&mut m.authority, types::NSEC3, |s| {
+        let last = s.signature.len() - 1;
+        s.signature[last] ^= 0x01;
+    });
+    net.put(&m);
+    let r = ask(&mut net, &mut v, "nx.ex", Type::A, SIGN_NOW);
+    assert!(
+        matches!(bogus(r), BogusReason::DenialProof { .. }),
+        "an unverified NSEC3 proves nothing"
+    );
+}
+
+fn delegated(chain: Chain) -> World {
+    let sub = ZoneBuilder::unsigned("sub.ex")
+        .a("www.sub.ex", [198, 51, 100, 1])
+        .build();
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 21)
+        .chain(chain)
+        .a("www.ex", [192, 0, 2, 1])
+        .delegate(&sub)
+        .build();
+    World::new().with(ex).with(sub)
+}
+
+fn ask_delegated(chain: Chain, qname: &str, qtype: Type) -> dnskit_dnssec::Validated {
+    let w = delegated(chain);
+    let mut net = w.net(&["nx.ex"]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    ask(&mut net, &mut v, qname, qtype, SIGN_NOW).unwrap()
+}
+
+#[test]
+fn an_insecure_delegation_is_proved_by_its_nsec3() {
+    let got = ask_delegated(Chain::nsec3(5, &[0xee]), "www.sub.ex", Type::A);
+    assert_eq!(got.kind, AnswerKind::Positive);
+    assert_eq!(got.records.len(), 1);
+    assert_eq!(
+        got.security,
+        Security::Insecure(InsecureReason::InsecureDelegation { at: name("sub.ex") })
+    );
+}
+
+#[test]
+fn an_opt_out_span_over_an_insecure_delegation_is_insecure_and_never_secure() {
+    // With Opt-Out the delegation has no NSEC3 of its own; the record that covers its hash says so (RFC 5155 6, 7.2.4),
+    // and a proof that rests on an Opt-Out span cannot be Secure (RFC 5155 9.2).
+    let got = ask_delegated(Chain::nsec3_opt_out(5, &[0xee]), "www.sub.ex", Type::A);
+    assert_eq!(got.kind, AnswerKind::Positive);
+    assert_eq!(
+        got.security,
+        Security::Insecure(InsecureReason::OptOut { at: name("sub.ex") })
+    );
+    // The same zone still proves what it can securely.
+    let got = ask_delegated(Chain::nsec3_opt_out(5, &[0xee]), "www.ex", Type::A);
+    assert_eq!(got.security, Security::Secure);
+    let got = ask_delegated(Chain::nsec3_opt_out(5, &[0xee]), "www.ex", Type::AAAA);
+    assert_eq!(got.security, Security::Secure);
+    assert_eq!(got.kind, AnswerKind::NoData);
+}
+
+#[test]
+fn a_name_error_under_an_opt_out_span_is_insecure() {
+    // An Opt-Out NSEC3 does not say the names it spans are absent: they may be unsigned delegations (RFC 5155 6).
+    let got = ask_delegated(Chain::nsec3_opt_out(5, &[0xee]), "nx.ex", Type::A);
+    assert_eq!(got.kind, AnswerKind::NxDomain);
+    assert_eq!(
+        got.security,
+        Security::Insecure(InsecureReason::OptOut { at: name("nx.ex") })
+    );
+}
+
+#[test]
+fn the_opt_out_flag_is_what_makes_the_difference() {
+    // The same zone without Opt-Out proves the same name error Secure.
+    let got = ask_delegated(Chain::nsec3(5, &[0xee]), "nx.ex", Type::A);
+    assert_eq!(got.kind, AnswerKind::NxDomain);
+    assert_eq!(got.security, Security::Secure);
+}
