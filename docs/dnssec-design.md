@@ -86,7 +86,13 @@ Insecure (RFC 6840 section 5.2). NSEC3 hashing needs SHA-1 whatever the signatur
 Against colliding key tags and NSEC3 hash floods, per validation: 64 queries, 32 signature verifications, 2 keys per
 tag, 8 RRSIGs per RRset, 16 DNSKEYs, 8 DS, 256 records per RRset, 8 CNAME links and an NSEC3 hash budget. RSA keys at
 most 4096 bits with a short exponent. Running out is Bogus with its own reason. NSEC3 iteration limits follow RFC 9276
-section 3.2; an NSEC3 signature is verified before it is used to call a zone Insecure.
+section 3.2; an NSEC3 signature is verified before it is used to call a zone Insecure, and so is the proof itself: above
+the limit the records are still checked, within the NSEC3 hash budget, and only a proof that holds is Insecure
+(`Nsec3Iterations`). An NSEC3 record that has nothing to do with the name proves nothing and is Bogus, or any signed
+record of a high-iteration zone could stand for the absence of a DS and turn a secure delegation Insecure (RFC 5155
+section 8, RFC 9276 section 4). When one hash at the count costs more than the budget, nothing can be checked: a denial
+of data is Insecure as RFC 9276 section 3.2 allows, and the absence of a DS is Bogus (SERVFAIL, which the same section
+allows), because that is the proof that decides whether a secure child stays secure.
 
 ## Results
 
@@ -126,7 +132,7 @@ zones signed in the tests.
 |---|---|
 | Placement | A separate published crate |
 | SHA-1 signatures | Off by default; turning them on is reported as a departure |
-| NSEC3 iterations | Compute up to 50, Insecure above. Zero follows RFC 9276 more strictly and loses DANE on zones that do not comply |
+| NSEC3 iterations | Compute up to 50, Insecure above for a proof that holds. Zero follows RFC 9276 more strictly and loses DANE on zones that do not comply |
 | Root anchor | Ship one the caller can replace, checked at each release against IANA's file (RFC 9718) |
 | Ed25519 | Release `cryptokit` with it first; until then those zones are Insecure |
 | Clock skew | Zero by default, with a setting |

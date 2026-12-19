@@ -126,6 +126,10 @@ All notable changes to this project are recorded here. The format follows
   its absence that made it so, not for a day (RFC 4035 5.3.3).
 - `dnskit-dnssec`: `usable_ds` drops SHA-1 DS records only for a SHA-256 or SHA-384 DS whose algorithm is supported, so
   `{alg 8 SHA-1, alg 12 SHA-256}` is no longer an empty set that made the zone Insecure (RFC 4509 3, RFC 6840 5.2).
+- `dnskit-dnssec`: an NSEC3 record over the iteration limit no longer makes any denial Insecure. The records are still
+  checked within the hash budget and only a proof that holds is `Nsec3Iterations`, so an unrelated signed record of a
+  high-iteration zone cannot strip a secure delegation's DS; when one hash costs more than the budget, a DS absence is
+  Bogus and other denials stay Insecure (RFC 9276 3.2, 4; RFC 5155 8).
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.

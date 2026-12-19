@@ -140,6 +140,8 @@ struct Ring<'a> {
     salt: &'a [u8],
     budget: u32,
     hashed: Vec<(Vec<u8>, [u8; SHA1_LEN])>,
+    /// The limit the iteration count is over, when it is: the proof is still checked, and what it proves is Insecure.
+    over_limit: Option<u16>,
 }
 
 /// What the closest encloser proof of RFC 5155 section 8.3 found.
@@ -199,9 +201,15 @@ impl<'a> Ring<'a> {
         {
             return Err(Denial::Invalid(InvalidProof::MixedNsec3Parameters));
         }
-        // Before hashing: RFC 9276 section 3.2 allows an insecure answer, once the signature has verified, for
-        // iterations above any local limit.
-        if iterations > ctx.cfg.max_nsec3_iterations {
+        // RFC 9276 section 3.2 allows an insecure answer, once the signature has verified, for iterations above any
+        // local limit. It does not say that any signed NSEC3 record of the zone stands for a proof, so a count over the
+        // limit is still checked, within the hash budget, and only a proof that holds is Insecure: otherwise a
+        // resolver could take the DS of a secure delegation away and send an unrelated record of a zone with a high
+        // count to make it Insecure (RFC 5155 section 8, RFC 9276 section 4). When not even one name can be hashed
+        // within the budget there is nothing to check with, and the answer is Insecure at once.
+        let over_limit =
+            (iterations > ctx.cfg.max_nsec3_iterations).then_some(ctx.cfg.max_nsec3_iterations);
+        if over_limit.is_some() && u32::from(iterations) + 1 > ctx.cfg.hash_budget {
             return Err(Denial::IterationsTooHigh {
                 iterations,
                 limit: ctx.cfg.max_nsec3_iterations,
@@ -214,7 +222,20 @@ impl<'a> Ring<'a> {
             salt,
             budget: ctx.cfg.hash_budget,
             hashed: Vec::new(),
+            over_limit,
         })
+    }
+
+    /// `denial`, or Insecure for the iteration count when the proof holds and the count is over the limit. A proof
+    /// that does not hold stays what it is: Bogus.
+    fn judge(&self, denial: Denial) -> Denial {
+        match (self.over_limit, denial) {
+            (Some(limit), Denial::Proven(_) | Denial::OptOut(_)) => Denial::IterationsTooHigh {
+                iterations: self.iterations,
+                limit,
+            },
+            (_, other) => other,
+        }
     }
 
     /// The hash of `name` under the records' parameters, paid for out of the budget once per name.
@@ -358,8 +379,16 @@ pub(super) fn denial(
     qtype: Type,
 ) -> Denial {
     match Ring::new(ctx, recs) {
+        // The absence of a DS decides whether a secure child stays secure: when it cannot be checked it is refused
+        // (RFC 9276 section 3.2 allows SERVFAIL), not taken as Insecure.
+        Err(Denial::IterationsTooHigh { .. }) if qtype == types::DS => {
+            Denial::Invalid(InvalidProof::HashBudget)
+        }
         Err(d) => d,
-        Ok(mut ring) => ring.prove(qname, qtype).unwrap_or_else(Denial::Invalid),
+        Ok(mut ring) => {
+            let proof = ring.prove(qname, qtype).unwrap_or_else(Denial::Invalid);
+            ring.judge(proof)
+        }
     }
 }
 
@@ -367,6 +396,9 @@ pub(super) fn denial(
 pub(super) fn answer(ctx: &Context<'_>, recs: &[&Nsec3Record], next_closer: &Name) -> Denial {
     match Ring::new(ctx, recs) {
         Err(d) => d,
-        Ok(mut ring) => ring.answer(next_closer).unwrap_or_else(Denial::Invalid),
+        Ok(mut ring) => {
+            let proof = ring.answer(next_closer).unwrap_or_else(Denial::Invalid);
+            ring.judge(proof)
+        }
     }
 }

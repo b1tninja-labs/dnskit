@@ -43,8 +43,12 @@
 //!   provable encloser and an Opt-Out cover but no wildcard record is the case of verified erratum 3441, section 7.2.3;
 //!   the text it gives for section 8.5 is not available to this crate's authors, and the validator side is read from
 //!   sections 8.6 and 8.9.
-//! - NSEC3 iterations above [`DenialConfig::max_nsec3_iterations`] are [`Denial::IterationsTooHigh`], not a refusal:
-//!   RFC 9276 section 3.2 allows an insecure answer, and section 4 asks that this limit also be the SERVFAIL limit.
+//! - NSEC3 iterations above [`DenialConfig::max_nsec3_iterations`] make a proof that holds [`Denial::IterationsTooHigh`],
+//!   not a refusal: RFC 9276 section 3.2 allows an insecure answer, and section 4 asks that this limit also be the
+//!   SERVFAIL limit. The proof is still checked within the hash budget, so that an unrelated record of the zone cannot
+//!   stand for it (RFC 5155 section 8); a proof that does not hold stays Bogus. If one hash at the count costs more
+//!   than the whole budget, nothing is checked and the answer is `IterationsTooHigh`, except for the absence of a DS,
+//!   which is Bogus ([`InvalidProof::HashBudget`]): it decides whether a secure child stays secure.
 //!
 //! # Not here
 //!
@@ -176,9 +180,11 @@ pub enum Denial {
     /// at best. The kind is what the proof would be otherwise; for a missing DS it is
     /// [`ProofKind::InsecureDelegation`].
     OptOut(ProofKind),
-    /// The NSEC3 records use more iterations than [`DenialConfig::max_nsec3_iterations`] allows, so nothing was
-    /// hashed. RFC 9276 section 3.2 allows treating this as insecure if the signature over the NSEC3 record verified,
-    /// and the caller verified it before passing the record.
+    /// The NSEC3 records use more iterations than [`DenialConfig::max_nsec3_iterations`] allows. The records were
+    /// checked, within the hash budget, and prove what was asked; RFC 9276 section 3.2 allows treating that as insecure
+    /// if the signature over the NSEC3 record verified, and the caller verified it before passing the record. Records
+    /// that prove nothing are [`Denial::Invalid`] whatever their count. When the budget cannot pay for one hash at the
+    /// count, nothing is checked and this is the answer, except for a DS (below).
     IterationsTooHigh {
         /// The iteration count the records carry.
         iterations: u16,

@@ -214,3 +214,75 @@ fn the_opt_out_flag_is_what_makes_the_difference() {
     assert_eq!(got.kind, AnswerKind::NxDomain);
     assert_eq!(got.security, Security::Secure);
 }
+
+/// `ex.` with NSEC3 records of `iterations`, a signed child `sub.ex.` that has a DS and an unsigned one `ins.ex.`.
+fn high_iteration_world(iterations: u16) -> World {
+    let sub = ZoneBuilder::new("sub.ex", Alg::EcdsaP256, 22)
+        .a("www.sub.ex", [192, 0, 2, 7])
+        .build();
+    let ins = ZoneBuilder::unsigned("ins.ex")
+        .a("www.ins.ex", [198, 51, 100, 7])
+        .build();
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 21)
+        .chain(Chain::nsec3(iterations, &[0x5a]))
+        .a("www.ex", [192, 0, 2, 1])
+        .delegate(&sub)
+        .delegate(&ins)
+        .build();
+    World::new().with(ex).with(sub).with(ins)
+}
+
+#[test]
+fn an_nsec3_over_the_limit_that_has_nothing_to_do_with_the_name_does_not_strip_a_ds() {
+    // RFC 9276 3.2 lets an insecure answer stand for a proof the validator will not compute; it does not let any signed
+    // NSEC3 of the zone stand for the absence of a DS. A resolver that strips the DS of the secure `sub.ex.` and
+    // sends the NSEC3 of `www.ex.` instead must not turn the zone's secure delegation Insecure.
+    let w = high_iteration_world(100);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    let got = ask(&mut net, &mut v, "www.sub.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    let unrelated = message(&net, "www.ex", Type::AAAA);
+    let mut m = message(&net, "sub.ex", types::DS);
+    m.answers.clear();
+    m.authority = unrelated.authority;
+    net.put(&m);
+    v.forget();
+    let r = ask(&mut net, &mut v, "www.sub.ex", Type::A, SIGN_NOW);
+    assert!(
+        matches!(bogus(r), BogusReason::DenialProof { .. }),
+        "an NSEC3 of other names proves nothing"
+    );
+}
+
+#[test]
+fn a_real_insecure_delegation_under_high_iterations_is_still_insecure() {
+    for iterations in [51, 100, 500] {
+        let w = high_iteration_world(iterations);
+        let mut net = w.net(&[]);
+        let mut v = validator(anchor_dnskey(w.zone("ex")));
+        let got = ask(&mut net, &mut v, "www.ins.ex", Type::A, SIGN_NOW).unwrap();
+        assert_eq!(
+            got.security,
+            Security::Insecure(InsecureReason::Nsec3Iterations),
+            "{iterations}"
+        );
+    }
+}
+
+#[test]
+fn a_ds_proof_too_costly_to_check_is_bogus_and_another_denial_is_insecure() {
+    // 20000 iterations are over the hash budget of one proof: nothing can be related to the name. A denial of data is
+    // Insecure as before; a DS proof, which decides whether a secure child stays secure, fails closed (RFC 9276 3.2
+    // allows SERVFAIL).
+    let w = high_iteration_world(20_000);
+    let mut net = w.net(&["nx.ex"]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    let got = ask(&mut net, &mut v, "nx.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(
+        got.security,
+        Security::Insecure(InsecureReason::Nsec3Iterations)
+    );
+    let r = ask(&mut net, &mut v, "www.ins.ex", Type::A, SIGN_NOW);
+    assert!(matches!(bogus(r), BogusReason::DenialProof { .. }));
+}
