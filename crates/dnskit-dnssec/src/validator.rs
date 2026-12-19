@@ -136,6 +136,9 @@ pub enum AnswerKind {
     NoData,
     /// The name does not exist.
     NxDomain,
+    /// A DNAME applies and substituting its target would make a name over 255 octets (RFC 6672 2.2): YXDOMAIN. The
+    /// records are the DNAME that proves it.
+    YxDomain,
 }
 
 /// A validated answer.
@@ -480,6 +483,53 @@ fn weaker(a: Security, b: Security) -> Security {
     }
 }
 
+/// What a walk down a chain of links has gathered so far.
+struct Walk {
+    seen: Vec<Name>,
+    security: Security,
+    ttl: u32,
+    records: Vec<Record>,
+}
+
+impl Walk {
+    fn new(start: &Name) -> Self {
+        Self {
+            seen: vec![start.clone()],
+            security: Security::Secure,
+            ttl: u32::MAX,
+            records: Vec::new(),
+        }
+    }
+}
+
+/// Where a DNAME sent the question.
+enum Redirect {
+    /// To this name.
+    To(Name),
+    /// Nowhere: the substitution is too long, and the response holds the DNAME.
+    TooLong(Arc<Response>),
+}
+
+/// The target of a DNAME record: its RDATA is one name, uncompressed (RFC 6672 2.1).
+fn dname_target(record: &Record) -> Option<Name> {
+    let Rdata::Unknown { rtype, data } = &record.rdata else {
+        return None;
+    };
+    if *rtype != DNAME {
+        return None;
+    }
+    let (target, end) = Name::decode(data, 0, data.len()).ok()?;
+    (end == data.len() && target.as_wire().len() == data.len()).then_some(target)
+}
+
+/// `name` with its suffix `owner` replaced by `target` (RFC 6672 2.2), or `None` when the result is over 255 octets.
+/// `name` must be below `owner`.
+pub(crate) fn dname_substitute(name: &Name, owner: &Name, target: &Name) -> Option<Name> {
+    let keep = names::label_count(name).saturating_sub(names::label_count(owner));
+    let labels: Vec<&[u8]> = name.labels().take(keep).chain(target.labels()).collect();
+    Name::from_labels(labels).ok()
+}
+
 impl Validation {
     /// The question's name.
     #[must_use]
@@ -639,49 +689,121 @@ impl Validation {
         }
     }
 
-    /// A DNAME above `name` in the answer: not validated here, and refused rather than passed.
-    fn refuse_dname(resp: &Response, name: &Name) -> Step<()> {
-        if resp
-            .message
-            .answers
-            .iter()
-            .any(|r| r.rtype() == DNAME && names::below(name, &r.name))
-        {
-            return Err(BogusReason::DnameUnsupported.into());
+    /// A response already fetched with a DNAME that redirects `name`, and the DNAME's owner. Only a proper subdomain
+    /// of the owner is redirected, never the owner itself (RFC 6672 2.3). When more than one owner is above `name`
+    /// the highest is taken, as matching down the tree reaches it first (RFC 6672 3.2, step 3C).
+    fn find_dname(&self, name: &Name) -> Option<(Arc<Response>, Name)> {
+        let mut best: Option<(Arc<Response>, Name)> = None;
+        for resp in self.fetched.values() {
+            for r in &resp.message.answers {
+                if r.rtype() == DNAME && r.class == Class::IN && names::below(name, &r.name) {
+                    let higher = best
+                        .as_ref()
+                        .is_none_or(|(_, o)| names::label_count(&r.name) < names::label_count(o));
+                    if higher {
+                        best = Some((Arc::clone(resp), r.name.clone()));
+                    }
+                }
+            }
         }
-        Ok(())
+        best
     }
 
-    /// The question, through its CNAME links, each link checked in its own zone.
+    /// Apply the DNAME that redirects `current`, if one is in what was fetched: validate its RRset like any other, and
+    /// check that the CNAME the server synthesised, if any, is exactly what the DNAME implies, since that CNAME is
+    /// never signed (RFC 6672 5.3.1, RFC 4035 4.8). The DNAME and the CNAME are added to `walk`.
+    fn redirect(
+        &mut self,
+        v: &mut Validator,
+        walk: &mut Walk,
+        current: &Name,
+    ) -> Step<Option<Redirect>> {
+        let Some((resp, owner)) = self.find_dname(current) else {
+            return Ok(None);
+        };
+        let set = rrset_of(&resp.message.answers, &owner, DNAME);
+        let [dname] = set.as_slice() else {
+            return Err(BogusReason::Malformed(CanonicalError::Mixed).into());
+        };
+        let Some(target) = dname_target(dname) else {
+            return Err(BogusReason::DnameMismatch {
+                owner: owner.clone(),
+            }
+            .into());
+        };
+        let checked = self.validate_set(v, &resp, &owner, DNAME)?;
+        walk.security = weaker(walk.security.clone(), checked.security);
+        walk.ttl = walk.ttl.min(checked.ttl);
+        walk.records.extend(set.iter().cloned());
+        let Some(next) = dname_substitute(current, &owner, &target) else {
+            return Ok(Some(Redirect::TooLong(resp)));
+        };
+        let synthesised = rrset_of(&resp.message.answers, current, Type::CNAME);
+        let acceptable = match synthesised.as_slice() {
+            [] => true,
+            // The TTL is the DNAME's, or lower in a cache, or zero from older servers (RFC 6672 3.1).
+            [one] => {
+                matches!(&one.rdata, Rdata::Cname(t) if *t == next)
+                    && one.ttl.get() <= dname.ttl.get()
+            }
+            _ => false,
+        };
+        if !acceptable {
+            return Err(BogusReason::DnameMismatch {
+                owner: current.clone(),
+            }
+            .into());
+        }
+        walk.records.push(Record {
+            name: current.clone(),
+            class: Class::IN,
+            ttl: dname.ttl,
+            rdata: Rdata::Cname(next.clone()),
+        });
+        if walk.seen.contains(&next) {
+            return Err(BogusReason::CnameLoop.into());
+        }
+        if walk.seen.len() > v.config.max_cname_links {
+            return Err(BogusReason::Limit(LimitKind::CnameLinks).into());
+        }
+        walk.seen.push(next.clone());
+        Ok(Some(Redirect::To(next)))
+    }
+
+    /// The question, through its CNAME and DNAME links, each link checked in its own zone.
     fn chain(&mut self, v: &mut Validator) -> Step<Validated> {
         let qtype = self.qtype;
         let mut current = self.qname.clone();
-        let mut seen = vec![current.clone()];
-        let mut security = Security::Secure;
-        let mut ttl = u32::MAX;
-        let mut records: Vec<Record> = Vec::new();
+        let mut walk = Walk::new(&current);
         loop {
+            match self.redirect(v, &mut walk, &current)? {
+                Some(Redirect::To(next)) => {
+                    current = next;
+                    continue;
+                }
+                Some(Redirect::TooLong(resp)) => return Ok(self.too_long(current, walk, &resp)),
+                None => {}
+            }
             if let Some(resp) = self.find(&current, qtype) {
-                Self::refuse_dname(&resp, &current)?;
                 let set = self.validate_set(v, &resp, &current, qtype)?;
-                security = weaker(security, set.security);
-                ttl = ttl.min(set.ttl);
-                records.extend(rrset_of(&resp.message.answers, &current, qtype));
+                walk.security = weaker(walk.security, set.security);
+                walk.ttl = walk.ttl.min(set.ttl);
+                walk.records
+                    .extend(rrset_of(&resp.message.answers, &current, qtype));
                 return Ok(self.validated(
                     current,
                     AnswerKind::Positive,
-                    security,
-                    records,
+                    walk.security,
+                    walk.records,
                     &resp,
-                    ttl,
+                    walk.ttl,
                 ));
             }
             if qtype != Type::CNAME {
                 if let Some(resp) = self.find(&current, Type::CNAME) {
-                    Self::refuse_dname(&resp, &current)?;
                     let set = self.validate_set(v, &resp, &current, Type::CNAME)?;
-                    security = weaker(security, set.security);
-                    ttl = ttl.min(set.ttl);
+                    walk.security = weaker(walk.security, set.security);
+                    walk.ttl = walk.ttl.min(set.ttl);
                     let links = rrset_of(&resp.message.answers, &current, Type::CNAME);
                     let target = match links.as_slice() {
                         [one] => match &one.rdata {
@@ -692,51 +814,87 @@ impl Validation {
                             return Err(BogusReason::Malformed(CanonicalError::Mixed).into());
                         }
                     };
-                    records.extend(links);
-                    if seen.contains(&target) {
+                    walk.records.extend(links);
+                    if walk.seen.contains(&target) {
                         return Err(BogusReason::CnameLoop.into());
                     }
-                    if seen.len() > v.config.max_cname_links {
+                    if walk.seen.len() > v.config.max_cname_links {
                         return Err(BogusReason::Limit(LimitKind::CnameLinks).into());
                     }
-                    seen.push(target.clone());
+                    walk.seen.push(target.clone());
                     current = target;
                     continue;
                 }
             }
             let resp = self.fetch(&current, qtype)?;
-            Self::refuse_dname(&resp, &current)?;
-            return self.negative(v, &current, &resp, security, ttl, records);
+            if self.find_dname(&current).is_some() {
+                continue;
+            }
+            return self.negative(v, &current, &resp, walk.security, walk.ttl, walk.records);
         }
     }
 
-    /// ANY: every RRset at the name must validate (RFC 6840 4.2).
+    /// The answer when a DNAME's substitution would make a name over 255 octets: YXDOMAIN, proved by the DNAME, which
+    /// is already in the walk (RFC 6672 2.2).
+    fn too_long(&self, current: Name, walk: Walk, resp: &Response) -> Validated {
+        self.validated(
+            current,
+            AnswerKind::YxDomain,
+            walk.security,
+            walk.records,
+            resp,
+            walk.ttl,
+        )
+    }
+
+    /// ANY: every RRset at the name must validate (RFC 6840 4.2), and a DNAME above the name redirects the question
+    /// to its target as it does any other (RFC 6672 2.3: the owner of a DNAME is not redirected, so an ANY at the
+    /// owner is answered from the owner).
     fn any(&mut self, v: &mut Validator) -> Step<Validated> {
-        let name = self.qname.clone();
-        let resp = self.fetch(&name, Type::ANY)?;
-        let mut kinds: Vec<Type> = Vec::new();
-        for r in &resp.message.answers {
-            if r.name == name
-                && r.class == Class::IN
-                && r.rtype() != types::RRSIG
-                && !kinds.contains(&r.rtype())
-            {
-                kinds.push(r.rtype());
+        let mut name = self.qname.clone();
+        let mut walk = Walk::new(&name);
+        loop {
+            match self.redirect(v, &mut walk, &name)? {
+                Some(Redirect::To(next)) => {
+                    name = next;
+                    continue;
+                }
+                Some(Redirect::TooLong(resp)) => return Ok(self.too_long(name, walk, &resp)),
+                None => {}
             }
+            let resp = self.fetch(&name, Type::ANY)?;
+            if self.find_dname(&name).is_some() {
+                continue;
+            }
+            let mut kinds: Vec<Type> = Vec::new();
+            for r in &resp.message.answers {
+                if r.name == name
+                    && r.class == Class::IN
+                    && r.rtype() != types::RRSIG
+                    && !kinds.contains(&r.rtype())
+                {
+                    kinds.push(r.rtype());
+                }
+            }
+            if kinds.is_empty() {
+                return self.negative(v, &name, &resp, walk.security, walk.ttl, walk.records);
+            }
+            for t in kinds {
+                let set = self.validate_set(v, &resp, &name, t)?;
+                walk.security = weaker(walk.security, set.security);
+                walk.ttl = walk.ttl.min(set.ttl);
+                walk.records
+                    .extend(rrset_of(&resp.message.answers, &name, t));
+            }
+            return Ok(self.validated(
+                name,
+                AnswerKind::Positive,
+                walk.security,
+                walk.records,
+                &resp,
+                walk.ttl,
+            ));
         }
-        if kinds.is_empty() {
-            return self.negative(v, &name, &resp, Security::Secure, u32::MAX, Vec::new());
-        }
-        let mut security = Security::Secure;
-        let mut ttl = u32::MAX;
-        let mut records = Vec::new();
-        for t in kinds {
-            let set = self.validate_set(v, &resp, &name, t)?;
-            security = weaker(security, set.security);
-            ttl = ttl.min(set.ttl);
-            records.extend(rrset_of(&resp.message.answers, &name, t));
-        }
-        Ok(self.validated(name, AnswerKind::Positive, security, records, &resp, ttl))
     }
 
     /// The RRset `rtype` at `owner` in the answer section of `resp`.

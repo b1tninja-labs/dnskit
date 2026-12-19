@@ -14,6 +14,8 @@ use crate::proofs::{
     DenialFailure, DenialProofs, DsAbsence, NegativeKind, NegativeProof, NoProofs, VerifiedDenial,
     WildcardProof,
 };
+use crate::records::Rrsig;
+use crate::validator::dname_substitute;
 use crate::{
     AnswerKind, BogusReason, InsecureReason, LimitKind, Security, TrustAnchors, ValidationError,
     Validator, ValidatorConfig, root_anchors, types,
@@ -640,26 +642,425 @@ fn a_cname_chain_the_resolver_cut_short_is_followed_with_a_new_query() {
     assert_eq!(got.queries, 2);
 }
 
-#[test]
-fn a_dname_is_refused_not_passed() {
-    let mut net = Net::captured();
-    let mut m = chain(1, Some("c1.other.test"), "www.example.test");
-    m.answers.insert(
-        0,
-        Record {
-            name: n("example.test"),
-            class: Class::IN,
-            ttl: Ttl::from_wire(300),
-            rdata: Rdata::Unknown {
-                rtype: Type(39),
-                data: n("other.test").as_wire().to_vec(),
-            },
+fn dname(owner: &str, target: &str, ttl: u32) -> Record {
+    Record {
+        name: n(owner),
+        class: Class::IN,
+        ttl: Ttl::from_wire(ttl),
+        rdata: Rdata::Unknown {
+            rtype: Type(39),
+            data: n(target).as_wire().to_vec(),
         },
-    );
-    net.put(&m);
+    }
+}
+
+fn cname(owner: &str, target: &str, ttl: u32) -> Record {
+    Record {
+        name: n(owner),
+        class: Class::IN,
+        ttl: Ttl::from_wire(ttl),
+        rdata: Rdata::Cname(n(target)),
+    }
+}
+
+fn a_rec(owner: &str, ip: [u8; 4]) -> Record {
+    Record {
+        name: n(owner),
+        class: Class::IN,
+        ttl: Ttl::from_wire(300),
+        rdata: a(ip),
+    }
+}
+
+/// A response to `qname`/`qtype` with these answers.
+fn reply(qname: &str, qtype: Type, answers: Vec<Record>) -> Message {
+    let mut m = unsigned_answer(qname, a([0; 4]), qtype);
+    m.answers = answers;
+    m
+}
+
+const NO_ANCHOR: Security = Security::Insecure(InsecureReason::NoTrustAnchor);
+
+#[test]
+fn a_dname_and_its_synthesised_cname_lead_to_the_target() {
+    // RFC 6672 5.3.4.3, with the target's address in the same response (a recursive resolver's way).
+    let mut net = Net::captured();
+    net.put(&reply(
+        "foo.bar.example.com",
+        Type::A,
+        vec![
+            dname("bar.example.com", "bar.example.net", 300),
+            cname("foo.bar.example.com", "foo.bar.example.net", 300),
+            a_rec("foo.bar.example.net", [192, 0, 2, 1]),
+        ],
+    ));
     let mut v = validator(TrustAnchors::new());
-    let r = ask(&mut net, &mut v, "www.example.test", Type::A);
-    assert_eq!(bogus(r), BogusReason::DnameUnsupported);
+    let got = ask(&mut net, &mut v, "foo.bar.example.com", Type::A).unwrap();
+    assert_eq!(got.security, NO_ANCHOR);
+    assert_eq!(got.kind, AnswerKind::Positive);
+    assert_eq!(got.final_name, n("foo.bar.example.net"));
+    let shown: Vec<_> = got.records.iter().map(Record::rtype).collect();
+    assert_eq!(shown, vec![Type(39), Type::CNAME, Type::A]);
+    assert_eq!(got.queries, 1);
+}
+
+#[test]
+fn a_dname_without_its_cname_is_followed_by_a_query_for_the_derived_name() {
+    let mut net = Net::captured();
+    net.put(&reply(
+        "foo.bar.example.com",
+        Type::A,
+        vec![dname("bar.example.com", "bar.example.net", 300)],
+    ));
+    net.put(&unsigned_answer(
+        "foo.bar.example.net",
+        a([192, 0, 2, 7]),
+        Type::A,
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "foo.bar.example.com", Type::A).unwrap();
+    assert_eq!(got.queries, 2);
+    assert_eq!(got.final_name, n("foo.bar.example.net"));
+    // The CNAME handed up is the one the DNAME implies.
+    assert_eq!(got.records[1].rdata, Rdata::Cname(n("foo.bar.example.net")));
+    assert_eq!(got.records[1].name, n("foo.bar.example.com"));
+}
+
+#[test]
+fn a_cname_that_is_not_what_the_dname_implies_is_bogus() {
+    // RFC 6672 5.3.4.3: "foo.bar.example.com CNAME bla.bla.example" is what an attacker would send.
+    let mut net = Net::captured();
+    net.put(&reply(
+        "foo.bar.example.com",
+        Type::A,
+        vec![
+            dname("bar.example.com", "bar.example.net", 300),
+            cname("foo.bar.example.com", "bla.bla.example", 300),
+            a_rec("bla.bla.example", [192, 0, 2, 1]),
+        ],
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let r = ask(&mut net, &mut v, "foo.bar.example.com", Type::A);
+    assert_eq!(
+        bogus(r),
+        BogusReason::DnameMismatch {
+            owner: n("foo.bar.example.com")
+        }
+    );
+}
+
+#[test]
+fn a_synthesised_cname_may_have_ttl_zero_or_the_dnames_and_not_more() {
+    // RFC 6672 3.1: equal to the DNAME's, or zero from older servers, or lower in a cache; more is not synthesis.
+    for (ttl, ok) in [(300, true), (0, true), (120, true), (301, false)] {
+        let mut net = Net::captured();
+        net.put(&reply(
+            "foo.bar.example.com",
+            Type::A,
+            vec![
+                dname("bar.example.com", "bar.example.net", 300),
+                cname("foo.bar.example.com", "foo.bar.example.net", ttl),
+                a_rec("foo.bar.example.net", [192, 0, 2, 1]),
+            ],
+        ));
+        let mut v = validator(TrustAnchors::new());
+        let r = ask(&mut net, &mut v, "foo.bar.example.com", Type::A);
+        assert_eq!(r.is_ok(), ok, "ttl {ttl}: {r:?}");
+    }
+}
+
+#[test]
+fn the_owner_of_a_dname_is_not_redirected() {
+    // RFC 6672 2.3: the A record at the owner is the answer; the DNAME beside it does not apply.
+    let mut net = Net::captured();
+    net.put(&reply(
+        "bar.example.com",
+        Type::A,
+        vec![
+            dname("bar.example.com", "bar.example.net", 300),
+            a_rec("bar.example.com", [192, 0, 2, 1]),
+        ],
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "bar.example.com", Type::A).unwrap();
+    assert_eq!(got.final_name, n("bar.example.com"));
+    assert_eq!(got.records.len(), 1);
+    assert_eq!(got.queries, 1);
+}
+
+#[test]
+fn a_dname_asked_for_at_its_owner_is_the_answer() {
+    let mut net = Net::captured();
+    net.put(&reply(
+        "bar.example.com",
+        Type(39),
+        vec![dname("bar.example.com", "bar.example.net", 300)],
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "bar.example.com", Type(39)).unwrap();
+    assert_eq!(got.final_name, n("bar.example.com"));
+    assert_eq!(got.records.len(), 1);
+}
+
+#[test]
+fn a_record_below_a_dname_does_not_shadow_the_redirect() {
+    // RFC 6672 2.4: data below a DNAME is occluded, so an A record the response adds at the name is not an answer.
+    let mut net = Net::captured();
+    net.put(&reply(
+        "foo.bar.example.com",
+        Type::A,
+        vec![
+            dname("bar.example.com", "bar.example.net", 300),
+            a_rec("foo.bar.example.com", [6, 6, 6, 6]),
+            a_rec("foo.bar.example.net", [192, 0, 2, 1]),
+        ],
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "foo.bar.example.com", Type::A).unwrap();
+    assert_eq!(got.final_name, n("foo.bar.example.net"));
+    assert!(!got.records.iter().any(|r| r.rdata == a([6, 6, 6, 6])));
+}
+
+#[test]
+fn a_substitution_over_255_octets_is_yxdomain_proved_by_the_dname() {
+    // RFC 6672 2.2: the DNAME is the proof. A target of 250 octets and a first label over 5 octets overflow.
+    let long = format!(
+        "{}.{}.{}.{}.test",
+        "a".repeat(60),
+        "b".repeat(60),
+        "c".repeat(60),
+        "d".repeat(58)
+    );
+    assert!(n(&long).wire_len() <= 255);
+    let mut net = Net::captured();
+    net.put(&reply(
+        "overflowing.bar.example.com",
+        Type::A,
+        vec![dname("bar.example.com", &long, 300)],
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "overflowing.bar.example.com", Type::A).unwrap();
+    assert_eq!(got.kind, AnswerKind::YxDomain);
+    assert_eq!(got.security, NO_ANCHOR);
+    assert_eq!(got.records.len(), 1);
+    assert_eq!(got.records[0].rtype(), Type(39));
+}
+
+#[test]
+fn a_dname_that_points_back_into_its_own_tree_is_a_loop() {
+    // RFC 6672 2.2, the "cyc" rows of Table 1.
+    let mut net = Net::captured();
+    net.put(&reply(
+        "cyc.example.com",
+        Type::A,
+        vec![dname("example.com", "example.com", 300)],
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let r = ask(&mut net, &mut v, "cyc.example.com", Type::A);
+    assert_eq!(bogus(r), BogusReason::CnameLoop);
+}
+
+#[test]
+fn a_chain_of_dnames_counts_against_the_link_limit() {
+    // d0.test -> d1.test -> ... each a DNAME for the next: nine links is one too many.
+    let mut net = Net::captured();
+    let mut answers = Vec::new();
+    let mut name = "x.d0.test".to_string();
+    for i in 0..9 {
+        answers.push(dname(
+            &format!("d{i}.test"),
+            &format!("d{}.test", i + 1),
+            300,
+        ));
+        name = format!("x.d{}.test", i + 1);
+    }
+    answers.push(a_rec(&name, [192, 0, 2, 1]));
+    net.put(&reply("x.d0.test", Type::A, answers));
+    let mut v = validator(TrustAnchors::new());
+    let r = ask(&mut net, &mut v, "x.d0.test", Type::A);
+    assert_eq!(bogus(r), BogusReason::Limit(LimitKind::CnameLinks));
+}
+
+#[test]
+fn a_dname_chain_followed_through_cnames_keeps_every_link() {
+    let mut net = Net::captured();
+    net.put(&reply(
+        "foo.bar.example.com",
+        Type::A,
+        vec![
+            dname("bar.example.com", "bar.example.net", 300),
+            cname("foo.bar.example.net", "alias.example.org", 300),
+            a_rec("alias.example.org", [192, 0, 2, 1]),
+        ],
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "foo.bar.example.com", Type::A).unwrap();
+    assert_eq!(got.final_name, n("alias.example.org"));
+    assert_eq!(got.records.len(), 4);
+}
+
+#[test]
+fn a_dname_that_is_not_one_name_is_bogus() {
+    let mut net = Net::captured();
+    let mut bad = dname("bar.example.com", "bar.example.net", 300);
+    bad.rdata = Rdata::Unknown {
+        rtype: Type(39),
+        data: vec![0xC0, 0x0C],
+    };
+    net.put(&reply("foo.bar.example.com", Type::A, vec![bad]));
+    let mut v = validator(TrustAnchors::new());
+    let r = ask(&mut net, &mut v, "foo.bar.example.com", Type::A);
+    assert!(matches!(bogus(r), BogusReason::DnameMismatch { .. }));
+}
+
+#[test]
+#[ignore = "needs tests/common/signer.rs"]
+fn a_signed_dname_with_an_unsigned_cname_validates_end_to_end() {
+    // TODO: build a secure zone with a DNAME at its apex, sign it, and check the CNAME is accepted unsigned, and that a
+    // rewritten CNAME or a DNAME with a bad signature is Bogus.
+    todo!("needs tests/common/signer.rs");
+}
+
+#[test]
+fn dname_substitution_follows_the_table_of_rfc_6672_2_2() {
+    let sub =
+        |q: &str, o: &str, t: &str| dname_substitute(&n(q), &n(o), &n(t)).map(|x| x.to_string());
+    assert_eq!(
+        sub("a.example.com", "example.com", "example.net").as_deref(),
+        Some("a.example.net.")
+    );
+    assert_eq!(
+        sub("a.b.example.com", "example.com", "example.net").as_deref(),
+        Some("a.b.example.net.")
+    );
+    assert_eq!(
+        sub("a.x.example.com", "x.example.com", "example.net").as_deref(),
+        Some("a.example.net.")
+    );
+    assert_eq!(
+        sub("a.example.com", "example.com", "y.example.net").as_deref(),
+        Some("a.y.example.net.")
+    );
+    assert_eq!(
+        sub("cyc.example.com", "example.com", "c.example.com").as_deref(),
+        Some("cyc.c.example.com.")
+    );
+    assert_eq!(
+        sub("shortloop.x.x", "x", ".").as_deref(),
+        Some("shortloop.x.")
+    );
+    assert_eq!(sub("shortloop.x", "x", ".").as_deref(), Some("shortloop."));
+}
+
+#[test]
+fn only_whole_labels_are_below_a_dname_owner() {
+    // RFC 6672 2.2: "ab.example.com" does not match the owner "b.example.com".
+    assert!(!crate::names::below(
+        &n("ab.example.com"),
+        &n("b.example.com")
+    ));
+    assert!(crate::names::below(
+        &n("a.b.example.com"),
+        &n("b.example.com")
+    ));
+}
+
+/// ANY at debian.org built from three captured, signed RRsets.
+fn any_debian() -> Message {
+    let mut answers = Vec::new();
+    for f in ["debian_a", "debian_dnskey", "debian_nsec3param"] {
+        answers.extend(crate::common::capture::answers(f));
+    }
+    reply("debian.org", Type::ANY, answers)
+}
+
+#[test]
+fn every_rrset_in_an_any_answer_is_validated() {
+    let mut net = Net::captured();
+    net.put(&any_debian());
+    let mut v = validator(ksk_anchor("debian.org", "debian_dnskey"));
+    let got = ask(&mut net, &mut v, "debian.org", Type::ANY).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    let kinds: Vec<_> = got.records.iter().map(Record::rtype).collect();
+    assert!(kinds.contains(&Type::A) && kinds.contains(&types::DNSKEY));
+    assert!(kinds.contains(&Type(51)), "NSEC3PARAM");
+}
+
+#[test]
+fn one_bad_rrset_in_an_any_answer_makes_it_bogus() {
+    // RFC 6840 4.2: all received RRsets must validate; here only the A RRset is changed.
+    let mut m = any_debian();
+    for r in &mut m.answers {
+        if let Rdata::A(ip) = &mut r.rdata {
+            *ip = Ipv4Addr::new(6, 6, 6, 6);
+        }
+    }
+    let mut net = Net::captured();
+    net.put(&m);
+    let mut v = validator(ksk_anchor("debian.org", "debian_dnskey"));
+    let r = ask(&mut net, &mut v, "debian.org", Type::ANY);
+    assert!(matches!(
+        bogus(r),
+        BogusReason::SignatureInvalid { rtype: Type::A, .. }
+    ));
+}
+
+#[test]
+fn an_any_answer_is_the_weakest_of_its_rrsets() {
+    // An unsigned RRset beside signed ones in a secure zone is not Secure and not accepted either.
+    let mut m = any_debian();
+    m.answers.retain(|r| {
+        r.rtype() != types::RRSIG || {
+            Rrsig::from_rdata(&r.rdata).is_ok_and(|s| s.type_covered != Type::A)
+        }
+    });
+    let mut net = Net::captured();
+    net.put(&m);
+    let mut v = validator(ksk_anchor("debian.org", "debian_dnskey"));
+    let r = ask(&mut net, &mut v, "debian.org", Type::ANY);
+    assert!(r.is_err(), "{r:?}");
+}
+
+#[test]
+fn an_any_below_a_dname_is_redirected_and_an_any_at_the_owner_is_not() {
+    let mut net = Net::captured();
+    net.put(&reply(
+        "foo.bar.example.com",
+        Type::ANY,
+        vec![
+            dname("bar.example.com", "bar.example.net", 300),
+            cname("foo.bar.example.com", "foo.bar.example.net", 300),
+        ],
+    ));
+    net.put(&reply(
+        "foo.bar.example.net",
+        Type::ANY,
+        vec![
+            a_rec("foo.bar.example.net", [192, 0, 2, 1]),
+            Record {
+                name: n("foo.bar.example.net"),
+                class: Class::IN,
+                ttl: Ttl::from_wire(300),
+                rdata: Rdata::Txt(vec![b"x".to_vec()]),
+            },
+        ],
+    ));
+    net.put(&reply(
+        "bar.example.com",
+        Type::ANY,
+        vec![
+            dname("bar.example.com", "bar.example.net", 300),
+            a_rec("bar.example.com", [192, 0, 2, 9]),
+        ],
+    ));
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "foo.bar.example.com", Type::ANY).unwrap();
+    assert_eq!(got.final_name, n("foo.bar.example.net"));
+    assert_eq!(got.records.len(), 4);
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "bar.example.com", Type::ANY).unwrap();
+    assert_eq!(got.final_name, n("bar.example.com"));
+    assert_eq!(got.records.len(), 2);
 }
 
 #[test]

@@ -289,8 +289,11 @@ pub enum BogusReason {
     Malformed(CanonicalError),
     /// A CNAME chain that comes back on itself.
     CnameLoop,
-    /// A DNAME in the answer. Not validated by this version, and failed closed rather than passed as Insecure.
-    DnameUnsupported,
+    /// A synthesised CNAME that is not what its DNAME implies, or a DNAME that cannot be read (RFC 6672 5.3.1, 5.3.4.3).
+    DnameMismatch {
+        /// The name the CNAME is for.
+        owner: Name,
+    },
     /// A limit of the design was reached.
     Limit(LimitKind),
     /// This failure was seen shortly before and is remembered (RFC 9520 3.4); the reason is the original one.
@@ -329,7 +332,9 @@ impl fmt::Display for BogusReason {
             Self::DenialProof { name, detail } => write!(f, "denial for {name}: {detail}"),
             Self::Malformed(e) => write!(f, "malformed answer: {e}"),
             Self::CnameLoop => f.write_str("a CNAME loop"),
-            Self::DnameUnsupported => f.write_str("a DNAME, which is not validated"),
+            Self::DnameMismatch { owner } => {
+                write!(f, "the CNAME for {owner} is not what its DNAME implies")
+            }
             Self::Limit(k) => write!(f, "limit reached: {k}"),
             Self::Remembered(r) => write!(f, "remembered failure: {r}"),
         }

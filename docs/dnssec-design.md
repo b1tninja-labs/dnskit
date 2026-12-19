@@ -4,7 +4,7 @@ Status: proposal, 2026-12-13; stages 1 to 4 built 2026-12-19 to 2026-12-20. Stag
 (records, canonical form, RRset verification), stage 3 (the chain of trust, the `Validator`, DS-based insecurity proofs,
 positive answers with wildcard expansion and CNAME chains, the caches and failure memory) and stage 4 (the NSEC and
 NSEC3 proofs of nonexistence, Opt-Out included, wired into the validator through the crate-internal `DenialProofs`
-trait) are in `crates/dnskit-dnssec`. DNAME is not validated and fails closed. Stages 5 to 7 are not built. Sizes and
+trait) are in `crates/dnskit-dnssec`. DNAME and ANY are validated. Stages 5 to 7 are not built. Sizes and
 limits are estimates, and the owner decisions at the end are open.
 
 ## Scope and placement
@@ -59,7 +59,10 @@ expiry compare with serial arithmetic (RFC 4034 section 3.1.5). No clock-skew al
 - NSEC3 (RFC 5155 section 8, verified errata 3441 and 3544). An opt-out proof is never Secure.
 - Wildcards need proof that no closer name exists (RFC 4035 section 5.3.4; RFC 5155 sections 8.7, 8.8).
 - CNAME and DNAME: each link is validated in its own zone and the result is the weakest. A synthesised CNAME is checked
-  against its DNAME (RFC 6672 section 5.3); `dnskit` has no DNAME handling today.
+  against its DNAME (RFC 6672 sections 3.1 and 5.3): owner the queried name, target the substituted name, TTL zero or at
+  most the DNAME's. The owner of a DNAME is not redirected (section 2.3). A substitution over 255 octets is the answer
+  `YxDomain`, proved by the DNAME (section 2.2). `dnskit`'s stub drops a YXDOMAIN response as unusable, so that answer
+  arises only from a NOERROR response that carries the DNAME.
 - Compact denial (RFC 9824) validates as NODATA.
 
 ## Algorithms

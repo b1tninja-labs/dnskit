@@ -31,8 +31,13 @@ All notable changes to this project are recorded here. The format follows
   unsigned answers, checks wildcard expansions and CNAME chains (each link in its own zone, the weakest result), caches
   validated zones and delegations bounded and capped by TTL, budgets queries and verifications across the whole
   validation, and remembers failures for 5 seconds doubling to 5 minutes (RFC 9520). Negative answers, unsigned
-  answers under an insecure delegation and wildcard answers are proved with `dnskit-dnssec::denial` (below); a DNAME in an
-  answer is Bogus (not validated, failed closed).
+  answers under an insecure delegation and wildcard answers are proved with `dnskit-dnssec::denial` (below). A DNAME is
+  validated like any RRset in its zone; the CNAME synthesised from it is never signed and is accepted only if it is
+  exactly what the DNAME implies (owner the queried name, target the name with the DNAME's target substituted, TTL
+  zero or at most the DNAME's), else `BogusReason::DnameMismatch`. The owner of a DNAME is not redirected (RFC 6672 2.3);
+  a substitution over 255 octets is `AnswerKind::YxDomain`, proved by the DNAME (RFC 6672 2.2); DNAME links count in the
+  8-link limit and the result is the weakest link (RFC 6672 5.3.3). An ANY answer validates every RRset at the name
+  and follows a DNAME above it (RFC 6840 4.2).
 - `dnskit-dnssec::denial`: the proof logic of authenticated denial of existence over NSEC and NSEC3 records the caller
   has verified. `prove_denial` decides, from the records and not from the response code, a name error, no data (with the
   CNAME bit of RFC 6840 4.3), an empty non-terminal, a wildcard no data answer and compact denial (RFC 9824);
