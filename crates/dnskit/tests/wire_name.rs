@@ -145,6 +145,59 @@ fn case_folds_ascii_only_and_preserves() {
     assert_eq!(&bytes[13..16], b"WwW");
 }
 
+fn p(s: &str) -> Name {
+    Name::from_presentation(s).unwrap()
+}
+
+#[test]
+fn canonical_order_is_the_rfc4034_section_6_1_list() {
+    let sorted = [
+        "example",
+        "a.example",
+        "yljkjljk.a.example",
+        "Z.a.example",
+        "zABC.a.EXAMPLE",
+        "z.example",
+        "\\001.z.example",
+        "*.z.example",
+        "\\200.z.example",
+    ];
+    let names: Vec<Name> = sorted.iter().map(|s| p(s)).collect();
+    for (i, a) in names.iter().enumerate() {
+        for (j, b) in names.iter().enumerate() {
+            assert_eq!(a.canonical_cmp(b), i.cmp(&j), "{a} against {b}");
+        }
+    }
+    // Sorting any permutation gives the list back.
+    let mut reversed: Vec<Name> = names.iter().rev().cloned().collect();
+    reversed.sort_by(Name::canonical_cmp);
+    assert!(reversed.iter().zip(&names).all(|(a, b)| a.exact_eq(b)));
+}
+
+#[test]
+fn canonical_order_folds_case_and_puts_the_root_first() {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    assert_eq!(
+        p("WWW.Example.TEST").canonical_cmp(&p("www.example.test")),
+        Equal
+    );
+    assert_eq!(Name::root().canonical_cmp(&Name::root()), Equal);
+    assert_eq!(Name::root().canonical_cmp(&p("a")), Less);
+    assert_eq!(p("a").canonical_cmp(&Name::root()), Greater);
+    // Only ASCII letters fold: '@' (0x40) and '`' (0x60) bracket them, and Z (0x5A) is z, above '`'.
+    assert_eq!(p("Z").canonical_cmp(&p("`")), Greater);
+    assert_eq!(p("Z").canonical_cmp(&p("@")), Greater);
+    assert_eq!(p("\\200").canonical_cmp(&p("\\255")), Less);
+}
+
+#[test]
+fn canonical_order_differs_from_the_ord_of_name() {
+    // Ord compares the wire form from its first octet; the canonical order starts at the root.
+    let (a, b) = (n("z.a"), n("b"));
+    assert_eq!(a.canonical_cmp(&b), std::cmp::Ordering::Less);
+    assert_eq!(a.cmp(&b), std::cmp::Ordering::Greater);
+}
+
 #[test]
 fn compress_read_follows_backward_pointer() {
     // RFC 1035 4.1.4: pointer to a prior occurrence. Name "a.test" at 12, "b" + ptr(12) at 20.

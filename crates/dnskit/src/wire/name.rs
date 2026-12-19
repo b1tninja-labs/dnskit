@@ -17,7 +17,7 @@ const MAX_HOPS: usize = 127;
 /// Label bytes are arbitrary (RFC 2181 11). Equality, ordering and hashing fold ASCII `A` to `Z` onto `a` to `z` and
 /// nothing else (RFC 4343); the original case is preserved and available through [`Name::as_wire`] and
 /// [`Name::exact_eq`]. The ordering is a plain folded lexicographic order over the wire form, usable as a map key, and
-/// is not the DNSSEC canonical order.
+/// is not the DNSSEC canonical order: see [`Name::canonical_cmp`].
 #[derive(Clone)]
 pub struct Name {
     wire: Vec<u8>,
@@ -146,6 +146,28 @@ impl Name {
             rest = tail;
             Some(label)
         })
+    }
+
+    /// Compare in canonical DNS name order (RFC 4034 6.1), the order DNSSEC signs and NSEC chains in.
+    ///
+    /// Labels are compared from the root outwards, each as an unsigned octet string with ASCII `A` to `Z` read as `a`
+    /// to `z`, and a label that is a prefix of another sorts first. `example` sorts before `a.example`, which sorts
+    /// before `z.example`, which sorts before `\001.z.example`. This is not the [`Ord`] of [`Name`], which compares the
+    /// wire form from its first octet; the two agree on equality, case folding included.
+    #[must_use]
+    pub fn canonical_cmp(&self, other: &Self) -> Ordering {
+        let mine: Vec<&[u8]> = self.labels().collect();
+        let theirs: Vec<&[u8]> = other.labels().collect();
+        let fold = |label: &&[u8]| {
+            label
+                .iter()
+                .map(u8::to_ascii_lowercase)
+                .collect::<Vec<u8>>()
+        };
+        mine.iter()
+            .rev()
+            .map(fold)
+            .cmp(theirs.iter().rev().map(fold))
     }
 
     /// Byte-exact comparison, case included.

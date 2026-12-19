@@ -8,6 +8,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `wire::Name::canonical_cmp` compares in canonical DNS name order (RFC 4034 6.1), which the `Ord` of `Name` is not.
 - `client::Query::checking_disabled` sets CD in a query (RFC 4035 3.2.2, RFC 6840 5.9), for a caller that validates
   DNSSEC itself.
 - `server::Config::any_hinfo_ttl` sets the TTL of the HINFO record synthesised for ANY (RFC 8482 4.2). The default,
