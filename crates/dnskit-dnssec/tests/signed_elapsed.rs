@@ -7,7 +7,7 @@ use common::name;
 use common::net::{secs, validator};
 use common::signer::{Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey};
 use dnskit::wire::Type;
-use dnskit_dnssec::{ValidationError, types};
+use dnskit_dnssec::{Security, ValidationError, types};
 
 fn chain() -> World {
     let child = ZoneBuilder::new("ex.net", Alg::EcdsaP256, 41)
@@ -19,6 +19,27 @@ fn chain() -> World {
         .delegate(&child)
         .build();
     World::new().with(net).with(child)
+}
+
+#[test]
+fn the_result_does_not_outlive_its_signatures_by_the_time_the_validation_took() {
+    let w = chain();
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("net")));
+    let mut val = v
+        .validate(name("www.ex.net"), Type::A, secs(0), u64::from(SIGN_NOW))
+        .unwrap();
+    // Twelve seconds for each of the four responses: the A record, the DS, the DNSKEY of net. and that of ex.net.
+    let (got, end) = net.run_paced(&mut v, &mut val, secs(0), secs(12));
+    let got = got.unwrap();
+    assert_eq!(got.security, Security::Secure);
+    assert_eq!(end, secs(48));
+    // The DS signature ends 100 s after SIGN_NOW and the caller has the answer at 48 s: at most 52 s remain.
+    assert!(
+        got.ttl_cap > 0 && got.ttl_cap <= 52,
+        "ttl_cap {} outlives the DS signature",
+        got.ttl_cap
+    );
 }
 
 #[test]

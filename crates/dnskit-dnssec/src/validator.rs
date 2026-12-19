@@ -172,7 +172,8 @@ pub struct Validated {
     pub response: Response,
     /// The most seconds the result may be kept: the least of the TTLs and signature lifetimes it rests on. For a
     /// negative answer that includes the lesser of the SOA's MINIMUM field and the SOA's TTL, Secure or not (RFC 2308
-    /// 3 and 5, RFC 9077 3).
+    /// 3 and 5, RFC 9077 3). It counts from the moment the validation ended: the time the validation itself took has
+    /// been taken off, so an answer that took 30 s to validate is not kept for what its signature had at the start.
     pub ttl_cap: u32,
     /// How many queries it took, the answer's included.
     pub queries: usize,
@@ -725,6 +726,19 @@ impl Validation {
         }
     }
 
+    /// `ttl` less the time this validation has taken. Every cap behind a result (a TTL as received, the seconds a
+    /// signature has left) was measured while the validation ran, none before it began, so the time since it began
+    /// is at least what has passed since any of them was measured: the caller, who has the answer now, must not keep
+    /// it for what a cap said when it was measured. A cap with no limit (`u32::MAX`) is zero, as before.
+    fn aged(&self, ttl: u32) -> u32 {
+        if ttl == u32::MAX {
+            return 0;
+        }
+        let taken = self.now.saturating_sub(self.started);
+        let secs = taken.as_secs() + u64::from(taken.subsec_nanos() > 0);
+        ttl.saturating_sub(u32::try_from(secs).unwrap_or(u32::MAX))
+    }
+
     fn validated(
         &self,
         final_name: Name,
@@ -742,7 +756,7 @@ impl Validation {
             security,
             records,
             response: response.clone(),
-            ttl_cap: if ttl == u32::MAX { 0 } else { ttl },
+            ttl_cap: self.aged(ttl),
             queries: self.fetched.len() + self.failed.len(),
         }
     }

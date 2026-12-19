@@ -206,6 +206,10 @@ All notable changes to this project are recorded here. The format follows
   Bogus below it (`InvalidProof::UnaffordableBelowApex`, new). RFC 9276 3.2 permits SERVFAIL for these counts.
 - `dnskit-dnssec`: a Unix time within a few seconds of `u64::MAX` no longer overflows (a panic in a debug build) when
   time passes inside a validation; the clock saturates.
+- `dnskit-dnssec`: `Validated::ttl_cap` counts from the end of the validation. The seconds a signature or a TTL had
+  when it was checked were handed on as they were, so a result could be kept for as long again as the validation had
+  taken (a DS signature with 52 s left at the end was reported as 64). The time the validation took is now taken off.
+  A result that cannot be kept is `0`, as before.
 
 ## [0.1.1] - 2026-12-06
 

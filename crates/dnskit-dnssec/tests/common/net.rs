@@ -76,6 +76,42 @@ impl Net {
         self.asked.iter().filter(|k| k.1 == qtype.0).count()
     }
 
+    /// [`Net::run`] with each answer taking `delay` to arrive: the reply is received `delay` after the query was sent,
+    /// so what a validation measured early in its run is older by the time it ends.
+    pub fn run_paced(
+        &mut self,
+        v: &mut Validator,
+        validation: &mut Validation,
+        start: Duration,
+        delay: Duration,
+    ) -> (Result<Validated, ValidationError>, Duration) {
+        let mut now = start;
+        for _ in 0..400 {
+            self.next_id = self.next_id.wrapping_add(7919);
+            match validation.step(v, now, self.next_id) {
+                ValStep::Done(result) => return (result, now),
+                ValStep::Send {
+                    message, timeout, ..
+                } => {
+                    let query = Message::decode(&message).unwrap();
+                    let q = &query.questions[0];
+                    let k = key(&q.name, q.qtype);
+                    self.asked.push(k.clone());
+                    if let Some(bytes) = self.answers.get(&k) {
+                        now += delay;
+                        let mut reply = bytes.clone();
+                        reply[..2].copy_from_slice(&query.header.id.to_be_bytes());
+                        assert_eq!(validation.receive(v, now, &reply), None, "{k:?}");
+                    } else {
+                        self.unanswered.push(k);
+                        now += timeout;
+                    }
+                }
+            }
+        }
+        panic!("the validation did not end");
+    }
+
     /// Run `validation` until it is done, answering from the script. A query nothing answers is left to time out.
     /// Returns the result and the virtual time at the end.
     pub fn run(
