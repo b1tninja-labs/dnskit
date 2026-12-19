@@ -21,6 +21,7 @@
 //! from RFC 9905 section 2 that a caller should report; 1, 3, 6 and 12 never verify.
 
 mod algorithm;
+mod anchors;
 mod canonical;
 mod chain;
 mod crypto;
@@ -33,6 +34,7 @@ mod time;
 mod verify;
 
 pub use algorithm::{Algorithm, AlgorithmStatus, DigestType};
+pub use anchors::{ROOT_ANCHORS_RETRIEVED, root_anchors};
 pub use canonical::{
     CanonicalError, CanonicalRrset, canonical_name_cmp, canonical_rdata, canonical_rrset,
     signed_data, signing_owner,

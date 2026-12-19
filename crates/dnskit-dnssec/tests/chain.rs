@@ -8,7 +8,8 @@ use common::name;
 use dnskit::wire::Type;
 use dnskit_dnssec::{
     BogusReason, Budget, Ds, InsecureReason, KeyTrust, KeyTrustFailure, LimitKind, Policy,
-    SignatureProblem, TrustAnchors, VerifyError, ZoneStatus, types, validate_dnskey_set,
+    SignatureProblem, TrustAnchors, VerifyError, ZoneStatus, root_anchors, types,
+    validate_dnskey_set,
 };
 
 fn budget() -> Budget {
@@ -35,6 +36,24 @@ fn secure(s: &ZoneStatus) -> &dnskit_dnssec::SecureZone {
         ZoneStatus::Secure(z) => z,
         other => panic!("expected Secure, got {other:?}"),
     }
+}
+
+#[test]
+fn the_root_keys_are_authenticated_by_the_built_in_anchors() {
+    let status = check(
+        ".",
+        "root_dnskey",
+        &anchors_of(&root_anchors(), "."),
+        CAPTURE_TIME,
+    );
+    let zone = secure(&status);
+    assert_eq!(
+        zone.keys.len(),
+        3,
+        "the ZSK and both KSKs are authenticated"
+    );
+    // The DNSKEY set's RRSIG expires 2026-12-31; the cap is the time left, under the 172800 TTL.
+    assert!(zone.ttl_cap > 0 && zone.ttl_cap <= 172_800);
 }
 
 #[test]
