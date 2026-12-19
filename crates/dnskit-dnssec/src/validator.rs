@@ -162,8 +162,10 @@ pub struct Validated {
     pub kind: AnswerKind,
     /// Whether it is authenticated: the weakest link of the chain.
     pub security: Security,
-    /// The answer's records in order, each CNAME link and then the RRset asked for, without RRSIGs. Empty for a
-    /// negative answer.
+    /// The answer's records in order, each CNAME link (and DNAME) and then the RRset asked for, without RRSIGs. A
+    /// negative answer has none of the type asked for, but after a CNAME or DNAME link it holds the links that led to
+    /// the name: a TLSA name that is a CNAME to a name with no TLSA record is `NoData` with the CNAME in `records`. Test
+    /// [`Self::kind`], never whether this is empty.
     pub records: Vec<Record>,
     /// The response the chain ended in, as the resolver sent it. **Nothing in it is authenticated.** It is the raw
     /// message of the resolver: its authority and additional sections, its AD bit, its response code and the addresses

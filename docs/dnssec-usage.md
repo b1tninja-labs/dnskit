@@ -86,29 +86,73 @@ A `Validation` is one question; there is no clock and no socket, so the caller s
 |---|---|---|
 | `Ok`, `Security::Secure` | An unbroken chain from an anchor covers every record, or covers the proof that there are none. | Use it. This is DANE's "authentic data". |
 | `Ok`, `Security::Insecure(reason)` | The answer is valid and cannot be authenticated, and no attacker is implied: no anchor above the name, a proved insecure delegation (`InsecureDelegation`), an Opt-Out span (`OptOut`), no DS with a supported algorithm (`NoSupportedDs`), NSEC3 iterations over the local limit (`Nsec3Iterations`). | Use it as an unauthenticated answer. Not for DANE. |
-| `Err(Bogus(reason))` | Something that must be true of a secure chain is false: a DS no key matches, a bad or expired signature, an unsigned answer in a signed zone, a denial that does not prove what it says, a resolver that stripped the DNSSEC data, a limit passed, DNAME. No records are returned. | A temporary failure (SERVFAIL). Never treat it as "no such name" and never fall back to the unvalidated answer. The same question is refused for a while without asking again (`Remembered`). |
+| `Err(Bogus(reason))` | Something that must be true of a secure chain is false: a DS no key matches, a bad or expired signature, an unsigned answer in a signed zone, a denial that does not prove what it says, a resolver that stripped the DNSSEC data, a limit passed, a DNAME whose CNAME is not the one it implies. No records are returned. | A temporary failure (SERVFAIL). Never treat it as "no such name" and never fall back to the unvalidated answer. The same question is refused for a while without asking again (`Remembered`). |
 | `Err(Indeterminate(reason))` | A lookup the validation needed failed at the resolver (timeout, SERVFAIL). Nothing is known about the data. | Retry, or try another resolver. |
 
 `Validated` has the question, `final_name` after CNAME links, `kind` (`Positive`, `NoData`, `NxDomain`), the records
 (each CNAME link and the RRset asked for, without RRSIGs), the response the chain ended in, `ttl_cap` (the most seconds to
-keep the result: the least of the TTLs and the signature lifetimes it rests on) and `queries`. A negative answer has no
-records and `kind` says which. Security is the weakest link: a CNAME into an unsigned zone makes the whole answer Insecure.
+keep the result, counted from when the validation ended: the least of the TTLs and the signature lifetimes it rests on,
+less the time the validation took) and `queries`. For an answer that is a negative one after a CNAME or DNAME link,
+`records` holds the links that led to it and none of the type asked for (a TLSA name that is a CNAME to a name with no
+TLSA record is `NoData`, Secure, with `records` of the CNAME): test `kind`, never `records.is_empty()`. `security` is
+the weakest of all the links, not the first: a CNAME into an unsigned zone makes the whole answer Insecure.
 
 `BogusReason`, `InsecureReason` and `IndeterminateReason` are `non_exhaustive` and implement `Display`; match on the
 ones you act on and print the rest. Reading the reasons of a failure is how the live tests were checked.
 
 ## DANE
 
-For TLSA lookups (RFC 7672 for SMTP), per `docs/dnssec-design.md`: Secure is `authentic_data` true; Insecure is false
-(the domain has no DANE, fall back as the protocol says); Bogus and Indeterminate are temporary errors, never "no such
-domain" and never a downgrade. DANE needs the negative answers validated too (a TLSA NODATA that is Secure means "no DANE
-here" is authentic) and the security of the first CNAME link of the name (RFC 7672 section 2.2.2), which `Security`
-already is as the weakest link. `smtpkit` is not wired to this yet (design stage 6), and the design says not to rely on
-the validator for DANE before its stage 5 is done.
+For TLSA lookups (RFC 7672 for SMTP), per `docs/dnssec-design.md`. `smtpkit` is not wired to this yet (design stage 6),
+and the design says not to rely on the validator for DANE before its stage 5 is done.
+
+Preconditions of the caller:
+
+- Trust anchors that are not empty. A `TrustAnchors` with nothing in it makes every answer Insecure, which for DANE is
+  "no DANE here": use `root_anchors()` or the anchors of the zone you mean to trust, and check them at start-up.
+- A correct Unix clock: it decides every signature's validity. A clock that is wrong makes good signatures Bogus or
+  expired ones good. Pass the monotonic time and the Unix time of the same instant.
+- Bogus, Indeterminate and any other `Err` are lookup errors, temporary failures, never "no such name" and never a
+  downgrade to the unvalidated answer (RFC 7672 sections 2.1.1 and 2.2).
+- Keep an answer for `ttl_cap` seconds, not for the records' TTLs, and give an Insecure answer a short, clamped TTL of
+  your own as well: its cap says how long the proof of its insecurity lasts, which is not how long the data may be used.
+- Never read `Validated::response`: it is the resolver's raw message and nothing in it is authenticated.
+- ANY is not proof of completeness: a Secure answer to ANY says every RRset it lists validates, not that no other
+  RRset exists.
+- `AnswerKind::YxDomain` can be Secure (a DNAME that would make the name too long, proved by the DNAME). Treat it as an
+  error for a lookup of an address or TLSA record: there is no such name to connect to.
+- Test `kind`, not whether `records` is empty (see Results).
+
+What to do with a result for the TLSA records of a name (RFC 7672 section 2.2):
+
+| Result | Action |
+|---|---|
+| Secure, `Positive` | Usable records: TLS is mandatory and the server must authenticate by them. Only unusable records: TLS is mandatory, authentication is not (2.2). |
+| Secure, `NoData` or `NxDomain` | Authenticated denial of the TLSA records: DANE does not apply; pre-DANE opportunistic TLS (2.2, 2.1.1). |
+| Insecure, whatever the `kind` | DANE does not apply; opportunistic TLS, cleartext allowed (2.2, 2.1.1). |
+| Bogus, Indeterminate, any `Err`, `YxDomain` | Lookup error: the server is unreachable for now; fall back to the next server or delay delivery (2.2, 2.1.1). |
+
+What to do with a result for an address lookup (A or AAAA) of a server name, which comes before the TLSA lookup
+(RFC 7672 sections 2.2.2 and 2.1.3):
+
+| Result | Action |
+|---|---|
+| Secure, `Positive`, `final_name` equal to the name asked | No CNAME. Look up the TLSA records at the name. |
+| Secure, `Positive`, `final_name` another name | A CNAME or DNAME chain whose every link is Secure. Two candidate TLSA base names: `final_name` first, then the name asked (2.2.2). |
+| Insecure, `Positive`, no alias | Do not look for TLSA records (2.2.2). |
+| Insecure, `Positive`, through an alias | The weakest link is Insecure, and that may be the target's zone and not the alias's. Ask `validate(name, CNAME)` separately: if that is Insecure too, DANE does not apply; if it is Secure, treat it as the no-CNAME case with the name asked as the TLSA base (2.2.2, 2.1.3). |
+| `NoData` or `NxDomain` | No address of this type: try the other type; with neither the server is unreachable (2.2.2). |
+| Bogus, Indeterminate, any `Err` | Lookup error: next server or delay (2.2.2, 2.1.3). |
+
+The first-CNAME rule (RFC 7672 section 2.1.3): `security` is the weakest of all the links, so it does not say whether the
+name's own zone, where the alias is published, is signed. A separate `validate(name, CNAME)` gives that. It returns the
+CNAME RRset at the name; when the name is under a DNAME it returns the DNAME and the CNAME made from it (RFC 6672
+section 3.2) with the security of those two, and does not go on into the target's zone. At a name with no alias it is a
+negative answer, Secure or Insecure.
 
 ## Limits and what is not supported
 
-- No DNAME: an answer with one is Bogus (`DnameUnsupported`) rather than followed unvalidated.
+- A DNAME is validated like any RRset in its zone and the CNAME made from it is checked against it (RFC 6672); the
+  security of an answer through one is the weakest link. The owner of a DNAME is not redirected.
 - No RFC 5011 rollover and no anchor storage; anchors are the caller's. A DNSKEY with the REVOKE flag is never used
   (RFC 5011 section 2.1): no DS or anchor matches it and it verifies no signature, so a zone that depends on one is
   Bogus.
