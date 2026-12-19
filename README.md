@@ -90,6 +90,7 @@ built-in root DS records come from IANA's file, dated), the chain of trust from 
 `Validator`, which drives `StubResolver::resolve_raw` to say Secure, Insecure or Bogus for an answer (positive answers,
 wildcard expansion, CNAME chains, unsigned answers under an insecure delegation, and negative answers proved by NSEC or
 NSEC3, Opt-Out included). DNAME is not validated yet (`docs/dnssec-design.md`).
+How to use it, and what each result means: `docs/dnssec-usage.md`; try it with `cargo run -p dnskit-dnssec --example validate`.
 
 ## Develop
 

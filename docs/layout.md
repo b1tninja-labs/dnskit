@@ -18,6 +18,7 @@ The members:
   and the NSEC and NSEC3 denial proofs (stages 2 to 4 of `docs/dnssec-design.md`), sans-I/O. Not published. It
   depends on `dnskit` and on the first-party `cryptokit`, which is not on crates.io yet and so is pinned to a git
   revision in its `Cargo.toml`; no `cryptokit` type is in its public API. Its `canonical_name_cmp` is `dnskit`'s own `Name::canonical_cmp`.
+  Using it, and what each result means: `docs/dnssec-usage.md`.
 
   Its modules, in the order a validation uses them:
 

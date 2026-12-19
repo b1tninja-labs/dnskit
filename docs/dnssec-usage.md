@@ -1,0 +1,126 @@
+# Using the DNSSEC validator
+
+How to run `dnskit_dnssec::Validator` on real I/O, read what it says and know what it does not do. The reasons for
+the shape are in `docs/dnssec-design.md`; this is the user's side. The crate is `crates/dnskit-dnssec`, sans-I/O and
+not published.
+
+## Try it
+
+    cargo run -p dnskit-dnssec --example validate -- cloudflare.com A --doh https://1.1.1.1/dns-query
+    cargo run -p dnskit-dnssec --example validate -- isc.org NS --server 9.9.9.9 --udp
+
+`--server IP[:PORT]` asks a recursive resolver over TCP (with `--udp`, over UDP and then TCP when truncated), `--doh URL`
+uses DNS over HTTPS, for networks that block port 53. It prints each query, the key pin of the DoH server, the verdict and
+the records. The exit status is 0 for an answer (Secure or Insecure) and 2 for Bogus or Indeterminate.
+
+The DoH transport of the example (`tests/live_support/mod.rs`) trusts the first key it sees unless `--pin BASE64` is
+given, and checks the handshake signature either way. That is fit for a test tool and not for a program: pin the key, as
+`dnskit-tls` does. The same module backs `tests/live_interop.rs`, which validates nine real names and is ignored because
+it needs the network and the answers move:
+
+    cargo test -p dnskit-dnssec --test live_interop -- --ignored --nocapture
+
+## Building a validator
+
+    let policy = Policy { tcp: TcpUse::Always, ..Policy::default() };      // dnskit::client::stub
+    let stub = StubResolver::new(policy, 1)?;                              // one server, number 0
+    let mut config = ValidatorConfig::default();
+    let mut validator = Validator::new(stub, root_anchors(), config)?;
+
+`Validator::new` refuses a stub policy that never uses TCP (`ValidatorError::NoTcp`: a signed answer is often too big
+for UDP and a truncated one cannot be checked) and one without EDNS (`NoEdns`: DO travels in the OPT record). The
+validator sets DO and CD on its own queries, so a resolver's verdict never hides data and its AD bit is never trusted.
+The resolver must be recursive, and it can be an untrusted one: it can withhold an answer, and it cannot forge one.
+
+**Anchors.** `root_anchors()` is IANA's pair of root key signing key DS records, dated by `ROOT_ANCHORS_RETRIEVED`
+and checked again at each release. They are replaceable, not updated: there is no RFC 5011 rollover, so a program that
+runs for years takes its anchors from a source it maintains. Build your own with `TrustAnchors::new()`, `push_ds(zone,
+ds)` and `push_dnskey(zone, key)`: an anchor may be at a zone below the root (a private zone, a test zone), and the
+validator takes the nearest anchor at or above a name. With no anchor above a name the answer is Insecure
+(`InsecureReason::NoTrustAnchor`), not an error.
+
+**Policy** (`config.policy`, a `Policy`):
+
+- `allow_sha1_signatures`, off: signature algorithms 5 and 7 are then treated as unsupported (RFC 9905 section 2), so a
+  zone signed only with them is Insecure (`NoSupportedDs`). Turning it on is a departure that a program should report.
+- `clock_skew`, zero seconds: forgiven at each end of a signature's validity.
+- `limits`: key sizes (RSA 512 to 4096 bits, exponent of at most 32 bits) and the sizes of RRsets, RRSIG sets and key
+  sets. `config.max_queries` (64), `max_cname_links` (8), `max_cache_ttl` (a day), the cache capacity and the failure
+  memory (`failure_first`, `failure_max`, `failure_capacity`) are the other knobs.
+
+## The step and receive loop
+
+A `Validation` is one question; there is no clock and no socket, so the caller supplies both.
+
+    let mut validation = validator.validate(name, qtype, start.elapsed(), unix_now)?;
+    let result = loop {
+        match validation.step(&mut validator, start.elapsed(), unpredictable_id()) {
+            ValStep::Send { server, transport, message, timeout } => {
+                // write `message` to server `server` over `transport` (UDP, or TCP with the length prefix of
+                // dnskit::stream::frame), wait at most `timeout`, and give each message that arrives to
+                // validation.receive(&mut validator, start.elapsed(), bytes) until it returns None.
+            }
+            ValStep::Done(result) => break result,
+        }
+    };
+
+- `start.elapsed()` is the monotonic time, the same `Duration` for the stub; `unix_now` is the Unix time at the moment of
+  `validate`, taken to advance with it, and it is what the signatures' validity is judged against. A wrong clock makes
+  good answers Bogus, so check it first when a known-good name fails.
+- The ID given to `step` must be unpredictable (RFC 5452 section 9.2); `receive` ignores anything that is not the answer
+  to the send in flight and says why (`Some(IgnoreReason)`), and `None` means it was taken.
+- Calling `step` again after a wait that got no answer is how a timeout is reported; the stub's policy then retries,
+  changes server or transport, or fails with `Indeterminate`.
+- One validation sends several queries: about six for a cold third-level name (the answer, then DNSKEY and DS up the
+  chain), fewer when the caches know the zones. DoH replies carry ID 0 (RFC 8484 section 4.1): put the query's ID in the reply
+  before `receive`, as the example does.
+- Keep the `Validator` for the life of the program: its caches of authenticated zones and delegations (bounded, capped
+  by TTL) and its memory of failures are what keep a second lookup cheap and a Bogus zone from being asked again at
+  once. `Validator::forget` clears them.
+
+## Results
+
+`ValStep::Done(Result<Validated, ValidationError>)`:
+
+| Result | Meaning | What to do |
+|---|---|---|
+| `Ok`, `Security::Secure` | An unbroken chain from an anchor covers every record, or covers the proof that there are none. | Use it. This is DANE's "authentic data". |
+| `Ok`, `Security::Insecure(reason)` | The answer is valid and cannot be authenticated, and no attacker is implied: no anchor above the name, a proved insecure delegation (`InsecureDelegation`), an Opt-Out span (`OptOut`), no DS with a supported algorithm (`NoSupportedDs`), NSEC3 iterations over the local limit (`Nsec3Iterations`). | Use it as an unauthenticated answer. Not for DANE. |
+| `Err(Bogus(reason))` | Something that must be true of a secure chain is false: a DS no key matches, a bad or expired signature, an unsigned answer in a signed zone, a denial that does not prove what it says, a resolver that stripped the DNSSEC data, a limit passed, DNAME. No records are returned. | A temporary failure (SERVFAIL). Never treat it as "no such name" and never fall back to the unvalidated answer. The same question is refused for a while without asking again (`Remembered`). |
+| `Err(Indeterminate(reason))` | A lookup the validation needed failed at the resolver (timeout, SERVFAIL). Nothing is known about the data. | Retry, or try another resolver. |
+
+`Validated` has the question, `final_name` after CNAME links, `kind` (`Positive`, `NoData`, `NxDomain`), the records
+(each CNAME link and the RRset asked for, without RRSIGs), the response the chain ended in, `ttl_cap` (the most seconds to
+keep the result: the least of the TTLs and the signature lifetimes it rests on) and `queries`. A negative answer has no
+records and `kind` says which. Security is the weakest link: a CNAME into an unsigned zone makes the whole answer Insecure.
+
+`BogusReason`, `InsecureReason` and `IndeterminateReason` are `non_exhaustive` and implement `Display`; match on the
+ones you act on and print the rest. Reading the reasons of a failure is how the live tests were checked.
+
+## DANE
+
+For TLSA lookups (RFC 7672 for SMTP), per `docs/dnssec-design.md`: Secure is `authentic_data` true; Insecure is false
+(the domain has no DANE, fall back as the protocol says); Bogus and Indeterminate are temporary errors, never "no such
+domain" and never a downgrade. DANE needs the negative answers validated too (a TLSA NODATA that is Secure means "no DANE
+here" is authentic) and the security of the first CNAME link of the name (RFC 7672 section 2.2.2), which `Security`
+already is as the weakest link. `smtpkit` is not wired to this yet (design stage 6), and the design says not to rely on
+the validator for DANE before its stage 5 is done.
+
+## Limits and what is not supported
+
+- No DNAME: an answer with one is Bogus (`DnameUnsupported`) rather than followed unvalidated.
+- No RFC 5011 rollover and no anchor storage; anchors are the caller's.
+- Signature algorithms: 8, 10, 13, 14, 15 and 16 verify as `cryptokit` allows; 5 and 7 only with `allow_sha1_signatures`;
+  1, 3, 6 and 12 never; the others are unsupported, which makes a zone signed only with them Insecure, as RFC 6840
+  section 5.2 says. DS digests 2 and 4, and 1 only where there is no SHA-256 DS. The authority is `Policy::algorithm_status`.
+- NSEC3 iterations above the local limit make the name Insecure (after the signature checked), not Bogus.
+- Per validation: 64 queries, 32 signature verifications, 2 keys per tag, 8 RRSIGs per RRset, 16 DNSKEYs, 256 records per
+  RRset, 8 CNAME links. Reaching one is Bogus with its `Limit` reason.
+- Only class IN. NXNAME is refused as a query type. A question the stub answers by itself (a local name) is an error from
+  `validate`.
+- One recursive resolver at a time is asked per send, and a resolver that is down is `Indeterminate`; the validator does
+  not choose among resolvers beyond what the stub's policy does.
+- It validates; it does not sign, recurse, store or fetch anchors, or speak DoT or DoH itself (see `dnskit-tls`, and the
+  example's `Doh` for a byte transport).
+- Not published, and the design records that it is not to be relied on for DANE before the hostile-zone and live
+  interoperability stage is finished. The live test is a check against today's public zones, not a proof.
