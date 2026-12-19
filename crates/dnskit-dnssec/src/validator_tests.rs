@@ -11,7 +11,7 @@ use dnskit::wire::{Class, Header, Message, Name, Question, Rcode, Rdata, Record,
 use crate::common::capture::{CAPTURE_TIME, keys_of, message};
 use crate::common::net::{Net, secs, validator};
 use crate::proofs::{
-    DenialFailure, DenialProofs, DsAbsence, NegativeKind, NegativeProof, VerifiedDenial,
+    DenialFailure, DenialProofs, DsAbsence, NegativeKind, NegativeProof, NoProofs, VerifiedDenial,
     WildcardProof,
 };
 use crate::{
@@ -452,9 +452,52 @@ fn an_opt_out_denial_is_insecure() {
 #[test]
 fn without_proofs_a_negative_answer_is_bogus() {
     let mut net = Net::captured();
-    let mut v = validator(ksk_anchor("isc.org", "isc_dnskey"));
+    let mut v = validator(ksk_anchor("isc.org", "isc_dnskey")).with_proofs(Box::new(NoProofs));
     let r = ask(&mut net, &mut v, "isc.org", Type::HINFO);
     assert!(matches!(bogus(r), BogusReason::DenialProof { .. }));
+}
+
+#[test]
+fn real_proofs_secure_the_captured_nsec_and_nsec3_denials() {
+    // The denial proofs of stage 4 behind the validator, on responses captured from the real zones.
+    let cases = [
+        (
+            "isc.org",
+            "isc_dnskey",
+            "isc.org",
+            Type::HINFO,
+            AnswerKind::NoData,
+        ),
+        (
+            "isc.org",
+            "isc_dnskey",
+            "x7q9zz-nonexistent.isc.org",
+            Type::A,
+            AnswerKind::NxDomain,
+        ),
+        (
+            "debian.org",
+            "debian_dnskey",
+            "debian.org",
+            Type::HINFO,
+            AnswerKind::NoData,
+        ),
+        (
+            "debian.org",
+            "debian_dnskey",
+            "x7q9zz-nonexistent.debian.org",
+            Type::A,
+            AnswerKind::NxDomain,
+        ),
+    ];
+    for (zone, keys, qname, qtype, kind) in cases {
+        let mut net = Net::captured();
+        let mut v = validator(ksk_anchor(zone, keys));
+        let got = ask(&mut net, &mut v, qname, qtype)
+            .unwrap_or_else(|e| panic!("{qname} {qtype:?}: {e:?}"));
+        assert_eq!(got.security, Security::Secure, "{qname}");
+        assert_eq!(got.kind, kind, "{qname}");
+    }
 }
 
 #[test]
@@ -677,4 +720,50 @@ fn the_failure_memory_is_configurable() {
         .unwrap();
     let (r, _) = net.run(&mut v, &mut validation, secs(59));
     assert!(matches!(bogus(r), BogusReason::Remembered(_)));
+}
+
+#[test]
+fn real_proofs_secure_a_wildcard_answer_and_make_opt_out_insecure() {
+    let mut net = Net::captured();
+    let mut v = validator(ksk_anchor("dnsviz.net", "dnsviz_dnskey"));
+    let got = ask(&mut net, &mut v, "x7q9zz-nonexistent.dnsviz.net", Type::A).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    // com's NSEC3 records are Opt-Out: a name that does not exist under an Opt-Out span is not Secure (RFC 5155 9.2).
+    let mut net = Net::captured();
+    let mut v = validator(ksk_anchor("com", "com_dnskey"));
+    let got = ask(&mut net, &mut v, "x7q9zz-nonexistent.com", Type::A).unwrap();
+    assert!(
+        matches!(got.security, Security::Insecure(_)),
+        "{:?}",
+        got.security
+    );
+    assert_eq!(got.kind, AnswerKind::NxDomain);
+}
+
+#[test]
+fn real_proofs_refuse_a_denial_with_a_record_missing() {
+    // Take away the NSEC3 record that covers the next closer name: what is left proves nothing.
+    let mut net = Net::captured();
+    let mut v = validator(ksk_anchor("debian.org", "debian_dnskey"));
+    let name = "x7q9zz-nonexistent.debian.org";
+    // Untouched, the same denial is Secure, so the refusal below is the missing record's doing.
+    let whole = ask(&mut net, &mut v, name, Type::A).unwrap();
+    assert_eq!(whole.security, Security::Secure);
+    v.forget();
+    let mut m = Message::decode(&net.answer_for(name, Type::A)).unwrap();
+    let before = m
+        .authority
+        .iter()
+        .filter(|r| r.rtype() == types::NSEC3)
+        .count();
+    let at = m
+        .authority
+        .iter()
+        .position(|r| r.rtype() == types::NSEC3)
+        .unwrap();
+    m.authority.remove(at);
+    net.put(&m);
+    let r = ask(&mut net, &mut v, name, Type::A);
+    assert!(before >= 2, "the capture carries several NSEC3 records");
+    assert!(matches!(bogus(r), BogusReason::DenialProof { .. }));
 }

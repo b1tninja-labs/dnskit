@@ -63,6 +63,23 @@ Read through the `rfc_*` tools and the `iana_*` tools on 2026-12-19; no number, 
 | IANA `dns-sec-alg-numbers` | file updated 2026-12-03 | | algorithms 1, 3, 6 and 12 MUST NOT be used to validate; 5 and 7 are RECOMMENDED for validation there, while RFC 9905 2 says to treat them as unsupported: the policy switch |
 | IANA `ds-rr-types` | file updated 2026-01-13 | | digest types 1 (SHA-1), 2 (SHA-256), 4 (SHA-384) |
 
+## Denial of existence (`crates/dnskit-dnssec`, `denial`)
+
+Read through the `rfc_*` tools on 2026-12-19; no number, section or wording here is from memory. "Applied" means the
+verified erratum changes the code or a test.
+
+| Document | Status | Errata (at reading) | Used for |
+|---|---|---|---|
+| RFC 4034 | as above | none on 4.1.1 | the last NSEC's next name is the apex (4.1.1), the type bit map (4.1.2), canonical order (6.1) |
+| RFC 4035 | as above | none on 3.1.3, 5.2, 5.3.4, 5.4 | which NSEC records a response carries (3.1.3), referrals and the parent-side DS proof (5.2), the wildcard expansion (5.3.4), the denial rules and the ignored NSEC and RRSIG bits (5.4); appendix A (zone) and B (responses) as test vectors |
+| RFC 6840 | as above | none on 4.1 to 4.4 | ancestor-delegation and DNAME records deny nothing below them (4.1), ANY (4.2), the CNAME bit (4.3), the delegation proof needs NS (4.4) |
+| RFC 5155 | as above | 3441 (applied: the no data answer for an empty non-terminal under an Opt-Out span carries the closest provable encloser proof, read in full for 7.2.3; the text it gives for 8.5 is cut off by the tool and stays unread), 3544 (applied: base32hex), 4622 (server side only), 4993 reported (a stray A record in appendix A, not relied on) | the hash (5), Opt-Out (6, 9.2), the validator rules (8.1 to 8.9), appendix A (zone) and B (responses) as test vectors |
+| RFC 9276 | Best Current Practice, current; updates RFC 5155 | 7104 (typo) | validators may treat iterations above 0 as insecure and must verify the signature first (3.2); one threshold for insecure and SERVFAIL (4) |
+| RFC 9824 | Proposed Standard, current; updates RFC 4034, 4035 | none | compact denial: a matching NSEC or NSEC3 whose bit map may hold NXNAME (2, 3, 4, 7.1), the answer is no data and the response code is not authenticated (8) |
+| RFC 7129 | Informational, current | 9261 (applied: the next hashed owner name in 5.6 is `117GERCP...`, used corrected) | the NSEC3 examples of 5.5 and 5.6 and the hashes of appendix C |
+| RFC 4592 | Proposed Standard, current | none on 3.3.1 | closest encloser and source of synthesis |
+| RFC 4648 | Proposed Standard, current | not read for errata | base32hex alphabet (7) and its vectors (10) |
+
 ## Documents checked for status and **not built** (see `PLAN.md`)
 
 | Document | Title | Status | Why listed |

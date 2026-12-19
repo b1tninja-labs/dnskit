@@ -655,20 +655,25 @@ fn deep_owners_load_with_every_ancestor_present() {
 
 #[test]
 fn deep_owners_sharing_a_long_chain_load_in_linear_time() {
-    // 40000 owners 100 labels deep under one chain: walking every ancestor of every owner is millions of name
-    // builds (tens of seconds in a debug build); stopping at the first existing ancestor is one step per owner. The size check must not compress a set that
-    // fits without it, which is quadratic in the labels. Real time is about a third of the bound; either mistake is over it.
-    let chain = vec!["l"; 100].join(".");
-    let mut b = base();
-    for i in 0..40_000 {
-        b = b.add(n(&format!("h{i}.{chain}.lab.test")), 60, a(1));
-    }
-    let start = std::time::Instant::now();
-    b.build().unwrap();
-    assert!(
-        start.elapsed() < std::time::Duration::from_secs(3),
-        "{:?}",
+    // 40000 owners 100 labels deep under one chain, against 40000 flat owners, each built and timed in this test so
+    // that a loaded machine slows both alike. Walking every ancestor of every owner is millions of name builds, and
+    // compressing a size check that fits without it is quadratic in the labels: either makes the deep zone dozens of
+    // times slower than the flat one, where it is three or four times slower.
+    let timed = |tail: &str| {
+        let mut b = base();
+        for i in 0..40_000 {
+            b = b.add(n(&format!("h{i}{tail}.lab.test")), 60, a(1));
+        }
+        let start = std::time::Instant::now();
+        b.build().unwrap();
         start.elapsed()
+    };
+    let chain = vec!["l"; 100].join(".");
+    let flat = timed("");
+    let deep = timed(&format!(".{chain}"));
+    assert!(
+        deep < flat * 9 + std::time::Duration::from_millis(500),
+        "deep {deep:?} against flat {flat:?}"
     );
 }
 

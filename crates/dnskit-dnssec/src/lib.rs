@@ -1,7 +1,7 @@
 //! DNSSEC for `dnskit`, sans-I/O: typed DNSSEC records, key tags and DS digests, the canonical form of an RRset,
 //! RRset signature verification, the chain of trust, and a validator state machine. There is no socket and no clock: the
-//! caller moves the bytes, and passes the monotonic time and the Unix time. This is stages 2 and 3 of
-//! `docs/dnssec-design.md`; denial of existence is stage 4 and is not wired in.
+//! caller moves the bytes, and passes the monotonic time and the Unix time. This is stages 2 to 4 of
+//! `docs/dnssec-design.md`: the denial proofs of stage 4 are wired into the validator.
 //!
 //! No `cryptokit` type appears in the public API.
 //!
@@ -19,14 +19,14 @@
 //!   `Resolution`, over [`dnskit::client::stub::StubResolver::resolve_raw`]. The answer is [`Validated`] with
 //!   [`Security::Secure`] or [`Security::Insecure`], or a [`ValidationError`]: Bogus, which carries no records, or
 //!   Indeterminate, a lookup that failed.
+//! - [`prove_denial`], [`prove_no_ds`] and [`prove_wildcard_answer`] read NSEC and NSEC3 records the caller has verified
+//!   and say what they prove: a name error, no data, a wildcard, an insecure delegation or an Opt-Out span. The
+//!   [`Validator`] uses them for every negative, unsigned and wildcard answer.
 //!
 //! # What it does not do
 //!
-//! Proofs of nonexistence are not here: the NSEC and NSEC3 chains, closest encloser and Opt-Out are stage 4, behind a
-//! crate-internal trait with no implementation wired in, so a negative answer, an unsigned answer (its insecure
-//! delegation is proved by the absence of a DS) and a wildcard answer are Bogus until it is. DNAME is not validated: an answer with
-//! one is Bogus. There is no RFC 5011 rollover and no NSEC3 hashing. Signature algorithms 5 and 7 (SHA-1) verify only
-//! when [`Policy::allow_sha1_signatures`] is set, a departure from RFC 9905 section 2 that a caller should report; 1, 3,
+//! DNAME is not validated: an answer with one is Bogus. There is no RFC 5011 rollover. Signature algorithms 5 and 7
+//! (SHA-1) verify only when [`Policy::allow_sha1_signatures`] is set, a departure from RFC 9905 section 2 that a caller should report; 1, 3,
 //! 6 and 12 never verify.
 
 mod algorithm;
@@ -71,5 +71,11 @@ extern crate self as dnskit_dnssec;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;
+pub mod denial;
 #[cfg(test)]
 mod validator_tests;
+
+pub use denial::{
+    Denial, DenialConfig, DenialRecord, InvalidProof, ProofKind, prove_denial, prove_no_ds,
+    prove_wildcard_answer, select_denial_records,
+};

@@ -21,7 +21,7 @@ All notable changes to this project are recorded here. The format follows
   interval with serial number arithmetic and a caller-supplied Unix time; the canonical form of RFC 4034 section 6 with
   RFC 6840 section 5.1; and `verify_rrset` for algorithms 8, 10, 13, 14, 15 and 16, with 5 and 7 behind
   `Policy::allow_sha1_signatures` (RFC 9905 section 2) and `Limits` against hostile RRsets. Offline: it needs no
-  resolver and no clock. The chain of trust, denial of existence and the validator are later stages.
+  resolver and no clock.
 - `dnskit-dnssec` (not published): the chain of trust and the validator. `TrustAnchors` (DS or DNSKEY form) and
   `root_anchors()`, the IANA root key signing keys 20326 and 38696 taken from `root-anchors.xml` on 2026-12-19 and
   replaceable; `validate_dnskey_set`, which authenticates a DNSKEY RRset by a DS set or an anchor, with every DS, every
@@ -30,9 +30,19 @@ All notable changes to this project are recorded here. The format follows
   step/receive shape of `Resolution` that climbs from a signature to an anchor and walks down from an anchor for
   unsigned answers, checks wildcard expansions and CNAME chains (each link in its own zone, the weakest result), caches
   validated zones and delegations bounded and capped by TTL, budgets queries and verifications across the whole
-  validation, and remembers failures for 5 seconds doubling to 5 minutes (RFC 9520). Denial proofs are the
-  crate-internal `DenialProofs` trait with no implementation yet, so an answer that needs an NSEC or NSEC3 proof is
-  Bogus; a DNAME in an answer is Bogus (not validated, failed closed).
+  validation, and remembers failures for 5 seconds doubling to 5 minutes (RFC 9520). Negative answers, unsigned
+  answers under an insecure delegation and wildcard answers are proved with `dnskit-dnssec::denial` (below); a DNAME in an
+  answer is Bogus (not validated, failed closed).
+- `dnskit-dnssec::denial`: the proof logic of authenticated denial of existence over NSEC and NSEC3 records the caller
+  has verified. `prove_denial` decides, from the records and not from the response code, a name error, no data (with the
+  CNAME bit of RFC 6840 4.3), an empty non-terminal, a wildcard no data answer and compact denial (RFC 9824);
+  `prove_no_ds` classifies a missing DS as an insecure delegation or no delegation (RFC 4035 5.2, RFC 6840 4.4);
+  `prove_wildcard_answer` proves that a wildcard expansion had no closer name (RFC 4035 5.3.4, RFC 5155 8.8); and
+  `select_denial_records` picks the records to verify. NSEC3: `nsec3_hash` and `base32hex_encode` (RFC 5155 5 with
+  verified erratum 3544), the closest encloser proof (RFC 5155 8.3), and Opt-Out, which is never Secure
+  (`Denial::OptOut`, RFC 5155 9.2, erratum 3441). The result is a typed `Denial` and `InvalidProof`. Work is bounded by
+  `DenialConfig`: at most 16 records, 50 NSEC3 iterations (`Denial::IterationsTooHigh` is answered before anything is
+  hashed, RFC 9276 3.2) and a SHA-1 budget per proof.
 - `server::Config::any_hinfo_ttl` sets the TTL of the HINFO record synthesised for ANY (RFC 8482 4.2). The default,
   `None`, keeps the zone's negative TTL.
 - `client::stub::Policy::ttl_cap` (default one week) caps the TTLs of an `Answer`: its records and `negative_ttl`.

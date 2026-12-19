@@ -88,8 +88,8 @@ TLS dependencies stay out of the library. See its `README.md`.
 types, key tags and DS digests, the canonical form, RRset signature verification with limits, trust anchors (the
 built-in root DS records come from IANA's file, dated), the chain of trust from a DS or an anchor to a signed answer, and
 `Validator`, which drives `StubResolver::resolve_raw` to say Secure, Insecure or Bogus for an answer (positive answers,
-wildcard expansion, CNAME chains and unsigned answers under an insecure delegation). Proofs of nonexistence from NSEC
-and NSEC3 are not wired in yet, so an answer that needs one is Bogus (`docs/dnssec-design.md`).
+wildcard expansion, CNAME chains, unsigned answers under an insecure delegation, and negative answers proved by NSEC or
+NSEC3, Opt-Out included). DNAME is not validated yet (`docs/dnssec-design.md`).
 
 ## Develop
 

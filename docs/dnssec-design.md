@@ -1,12 +1,11 @@
 # DNSSEC validation: design proposal
 
-Status: proposal, 2026-12-13; stages 1 to 3 built 2026-12-19. Stage 1 is the `dnskit` hooks. Stage 2 (records,
-canonical form, RRset verification) and stage 3 (the chain of trust, the `Validator`, DS-based insecurity proofs,
-positive answers with wildcard expansion and CNAME chains, the caches and failure memory) are in
-`crates/dnskit-dnssec`. Denial of
-existence (stage 4) is behind the crate-internal `DenialProofs` trait and not yet wired in, so an answer that needs an
-NSEC or NSEC3 proof is Bogus; DNAME is not validated and fails closed. Stages 5 to 7 are not built. Sizes and limits are
-estimates, and the owner decisions at the end are open.
+Status: proposal, 2026-12-13; stages 1 to 4 built 2026-12-19 to 2026-12-20. Stage 1 is the `dnskit` hooks. Stage 2
+(records, canonical form, RRset verification), stage 3 (the chain of trust, the `Validator`, DS-based insecurity proofs,
+positive answers with wildcard expansion and CNAME chains, the caches and failure memory) and stage 4 (the NSEC and
+NSEC3 proofs of nonexistence, Opt-Out included, wired into the validator through the crate-internal `DenialProofs`
+trait) are in `crates/dnskit-dnssec`. DNAME is not validated and fails closed. Stages 5 to 7 are not built. Sizes and
+limits are estimates, and the owner decisions at the end are open.
 
 ## Scope and placement
 

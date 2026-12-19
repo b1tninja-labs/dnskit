@@ -17,6 +17,10 @@
 use dnskit::wire::{Name, Rcode, Type};
 
 use crate::chain::InsecureReason;
+use crate::denial::{
+    Denial, DenialConfig, DenialRecord, Nsec3Record, NsecRecord, ProofKind, prove_denial,
+    prove_no_ds, prove_wildcard_answer,
+};
 use crate::records::{Nsec, Nsec3};
 
 /// One NSEC record whose RRset verified.
@@ -168,5 +172,119 @@ impl DenialProofs for NoProofs {
         _: &VerifiedDenial,
     ) -> Result<WildcardProof, DenialFailure> {
         Err(DenialFailure::Bogus("denial proofs are not available"))
+    }
+}
+
+/// The proofs of stage 4: [`crate::denial`] behind the trait.
+///
+/// The records reach it already authenticated, and an NSEC or NSEC3 RRset signed as a wildcard expansion was dropped
+/// by the validator, so each record's Labels field is its owner's label count with a leading `*` not counted.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct DenialProofsImpl {
+    config: DenialConfig,
+}
+
+/// The labels of an owner as an RRSIG over it that is not a wildcard expansion would count them (RFC 4034 3.1.3).
+fn signed_labels(owner: &Name) -> u8 {
+    let mut labels = owner.labels();
+    let count = owner.labels().count();
+    let star = labels.next().is_some_and(|l| l == b"*");
+    u8::try_from(count - usize::from(star)).unwrap_or(u8::MAX)
+}
+
+fn records(proof: &VerifiedDenial) -> Vec<DenialRecord> {
+    let nsec = proof.nsec.iter().map(|n| {
+        DenialRecord::Nsec(NsecRecord {
+            owner: n.owner.clone(),
+            rdata: n.nsec.clone(),
+            rrsig_labels: signed_labels(&n.owner),
+        })
+    });
+    let nsec3 = proof.nsec3.iter().map(|n| {
+        DenialRecord::Nsec3(Nsec3Record {
+            owner: n.owner.clone(),
+            rdata: n.nsec3.clone(),
+            rrsig_labels: signed_labels(&n.owner),
+        })
+    });
+    nsec.chain(nsec3).collect()
+}
+
+/// A result that is not a proof of what was asked: Insecure for an iteration count over the limit, otherwise Bogus.
+fn refusal(denial: Denial) -> DenialFailure {
+    match denial {
+        Denial::IterationsTooHigh { .. } => {
+            DenialFailure::Insecure(InsecureReason::Nsec3Iterations)
+        }
+        Denial::Invalid(why) => DenialFailure::Bogus(why.description()),
+        _ => DenialFailure::Bogus("the proof is not of the kind asked for"),
+    }
+}
+
+impl DenialProofs for DenialProofsImpl {
+    fn prove_ds_absent(
+        &self,
+        name: &Name,
+        proof: &VerifiedDenial,
+    ) -> Result<DsAbsence, DenialFailure> {
+        let denial = prove_no_ds(&proof.zone, name, &records(proof), &self.config);
+        match denial {
+            Denial::Proven(ProofKind::InsecureDelegation) => Ok(DsAbsence::InsecureDelegation),
+            Denial::Proven(
+                ProofKind::NoDelegation
+                | ProofKind::NxDomain
+                | ProofKind::NoDataEmptyNonTerminal
+                | ProofKind::WildcardNoData,
+            ) => Ok(DsAbsence::NoCut),
+            Denial::OptOut(_) => Ok(DsAbsence::OptOut),
+            other => Err(refusal(other)),
+        }
+    }
+
+    fn prove_negative(
+        &self,
+        qname: &Name,
+        qtype: Type,
+        proof: &VerifiedDenial,
+    ) -> Result<NegativeProof, DenialFailure> {
+        let denial = prove_denial(&proof.zone, qname, qtype, &records(proof), &self.config);
+        let (kind, opt_out) = match denial {
+            Denial::Proven(kind) => (kind, false),
+            Denial::OptOut(kind) => (kind, true),
+            other => return Err(refusal(other)),
+        };
+        let kind = match kind {
+            ProofKind::NxDomain => NegativeKind::NxDomain,
+            ProofKind::NoData
+            | ProofKind::NoDataEmptyNonTerminal
+            | ProofKind::WildcardNoData
+            | ProofKind::CompactNxName => NegativeKind::NoData,
+            _ => {
+                return Err(DenialFailure::Bogus(
+                    "the proof is not of the kind asked for",
+                ));
+            }
+        };
+        Ok(NegativeProof { kind, opt_out })
+    }
+
+    fn prove_wildcard_expansion(
+        &self,
+        owner: &Name,
+        rrsig_labels: u8,
+        proof: &VerifiedDenial,
+    ) -> Result<WildcardProof, DenialFailure> {
+        let denial = prove_wildcard_answer(
+            &proof.zone,
+            owner,
+            rrsig_labels,
+            &records(proof),
+            &self.config,
+        );
+        match denial {
+            Denial::Proven(ProofKind::WildcardAnswer) => Ok(WildcardProof { opt_out: false }),
+            Denial::OptOut(_) => Ok(WildcardProof { opt_out: true }),
+            other => Err(refusal(other)),
+        }
     }
 }

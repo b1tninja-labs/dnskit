@@ -45,8 +45,8 @@ use crate::keys::usable_ds;
 use crate::names;
 use crate::policy::Policy;
 use crate::proofs::{
-    DenialFailure, DenialProofs, DsAbsence, NegativeKind, NoProofs, VerifiedDenial, VerifiedNsec,
-    VerifiedNsec3,
+    DenialFailure, DenialProofs, DenialProofsImpl, DsAbsence, NegativeKind, VerifiedDenial,
+    VerifiedNsec, VerifiedNsec3,
 };
 use crate::records::{Ds, Nsec, Nsec3, Rrsig, types};
 
@@ -277,7 +277,7 @@ impl Validator {
             stub,
             anchors,
             config,
-            proofs: Box::new(NoProofs),
+            proofs: Box::new(DenialProofsImpl::default()),
         })
     }
 

@@ -60,6 +60,11 @@ impl Net {
         self.put_bytes(message.encode(&EncodeOptions::default()).unwrap().bytes);
     }
 
+    /// The answer kept for `name` and `qtype`.
+    pub fn answer_for(&self, name: &str, qtype: Type) -> Vec<u8> {
+        self.answers[&(format!("{name}.").to_ascii_lowercase(), qtype.0)].clone()
+    }
+
     /// Stop answering `name` and `qtype`.
     pub fn remove(&mut self, name: &str, qtype: Type) {
         self.answers

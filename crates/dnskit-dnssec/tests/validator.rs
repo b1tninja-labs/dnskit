@@ -423,18 +423,20 @@ fn a_lookup_nothing_answers_is_indeterminate_not_bogus() {
 }
 
 #[test]
-fn an_answer_that_needs_a_proof_is_bogus_until_the_proofs_are_wired_in() {
-    // The wildcard CNAME of dnsviz.net needs the proof that no closer name exists.
+fn a_wildcard_answer_is_secure_with_its_proof_and_bogus_without_it() {
+    // The wildcard CNAME of dnsviz.net needs the proof that no closer name exists: the NSEC in the Authority section.
+    let qname = "x7q9zz-nonexistent.dnsviz.net";
     let mut net = Net::captured();
     let mut v = validator(ksk_anchor("dnsviz.net", "dnsviz_dnskey"));
-    let r = ask(
-        &mut net,
-        &mut v,
-        "x7q9zz-nonexistent.dnsviz.net",
-        Type::A,
-        secs(0),
-        CAPTURE_TIME,
-    );
+    let got = ask(&mut net, &mut v, qname, Type::A, secs(0), CAPTURE_TIME).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    // Without the NSEC the same reply proves nothing about closer names.
+    let mut m = dnskit::wire::Message::decode(&net.answer_for(qname, Type::A)).unwrap();
+    m.authority
+        .retain(|r| r.rtype() != types::NSEC && r.rtype() != types::RRSIG);
+    net.put(&m);
+    v.forget();
+    let r = ask(&mut net, &mut v, qname, Type::A, secs(0), CAPTURE_TIME);
     assert_eq!(bogus(r), BogusReason::WildcardWithoutProof);
 }
 
