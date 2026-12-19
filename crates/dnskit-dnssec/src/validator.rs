@@ -330,6 +330,11 @@ impl Validator {
     /// Start on a question in class IN. `now` is the stub's monotonic time and `unix` is Unix time at that moment,
     /// which advances with `now` for the validity of signatures.
     ///
+    /// `now` must never go back and must advance with real time: the caches and the memory of failures expire by it. An
+    /// entry stored at a later `now` than the present one is treated as expired, but a caller that passes the same `now`
+    /// every time (zero, say) gets entries that are never old by it. What rests on signatures also goes when `unix`
+    /// passes the signature, so a jump of the wall clock cannot keep a key past its signature.
+    ///
     /// A question that failed validation recently is not asked again: the result is the remembered failure
     /// (RFC 9520 3.4).
     ///
@@ -1212,7 +1217,8 @@ impl Validation {
         if let Some(s) = self.zone_memo.get(zone) {
             return Ok(s.clone());
         }
-        if let Some((cached, left)) = v.zones.get(zone, self.now) {
+        let unix = self.unix();
+        if let Some((cached, left)) = v.zones.get(zone, self.now, unix) {
             let mut status = cached.clone();
             if let ZoneStatus::Secure(z) = &mut status {
                 // What is left of its life, not what it began with: a zone below this one takes its own cap from it.
@@ -1229,6 +1235,7 @@ impl Validation {
                 status.clone(),
                 ttl,
                 self.now,
+                unix,
                 v.config.max_cache_ttl,
             );
         }
@@ -1314,7 +1321,8 @@ impl Validation {
         if let Some(o) = self.ds_memo.get(name) {
             return Ok(o.clone());
         }
-        if let Some((o, _)) = v.delegations.get(name, self.now) {
+        let unix = self.unix();
+        if let Some((o, _)) = v.delegations.get(name, self.now, unix) {
             let o = o.clone();
             self.ds_memo.insert(name.clone(), o.clone());
             return Ok(o);
@@ -1326,6 +1334,7 @@ impl Validation {
             outcome.clone(),
             outcome.ttl(),
             self.now,
+            unix,
             v.config.max_cache_ttl,
         );
         Ok(outcome)

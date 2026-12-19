@@ -115,6 +115,11 @@ All notable changes to this project are recorded here. The format follows
   the DS absence proof alike.
 - `dnskit-dnssec`: a DS RRset signed by the zone it describes is no longer accepted when the DS is asked for directly
   (`validate_set`) or checked with `verify_rrset`; its signer must be the parent (RFC 4035 5.2).
+- `dnskit-dnssec`: cached zones and delegations are tied to Unix time as well as to the monotonic clock. A cached DNSKEY
+  set is no longer used after the Unix time passes the signature that authenticated it (it was, when the Unix time
+  jumped ahead of the monotonic clock), and an entry or remembered failure stored at a later monotonic time than the
+  present one counts as expired. `now` must still advance with real time: a caller passing zero every time gets no
+  expiry from it.
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.
