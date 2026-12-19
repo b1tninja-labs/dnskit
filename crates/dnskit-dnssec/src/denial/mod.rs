@@ -33,7 +33,7 @@ use core::fmt;
 use dnskit::wire::{Name, Rdata, Record, Type};
 
 use crate::error::ParseError;
-use crate::records::{Nsec, TypeBitmap, types};
+use crate::records::{Nsec, Nsec3, TypeBitmap, types};
 
 pub use nsec::nsec_covers;
 pub use nsec3::{SHA1, SHA1_LEN, base32hex_decode, base32hex_encode, nsec3_covers, nsec3_hash};
@@ -85,12 +85,25 @@ pub struct NsecRecord {
     pub rrsig_labels: u8,
 }
 
+/// An NSEC3 record the caller has authenticated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Nsec3Record {
+    /// The owner name: the base32hex hash as one label, then the zone name.
+    pub owner: Name,
+    /// The parsed RDATA.
+    pub rdata: Nsec3,
+    /// The Labels field of the RRSIG that verified the RRset this record is in.
+    pub rrsig_labels: u8,
+}
+
 /// An authenticated NSEC or NSEC3 record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DenialRecord {
     /// An NSEC record.
     Nsec(NsecRecord),
+    /// An NSEC3 record.
+    Nsec3(Nsec3Record),
 }
 
 /// What a proof established. Each of these, when [`Denial::Proven`], is Secure.
@@ -199,6 +212,17 @@ pub enum InvalidProof {
     NotAWildcardExpansion,
     /// More SHA-1 invocations than [`DenialConfig::hash_budget`] allows.
     HashBudget,
+    /// The NSEC3 records disagree on the hash algorithm, iterations or salt (RFC 5155 section 8.2 lets a validator
+    /// treat that as bogus).
+    MixedNsec3Parameters,
+    /// Every NSEC3 record names a hash algorithm other than SHA-1, which a validator ignores (RFC 5155 section 8.1).
+    UnknownHashAlgorithm,
+    /// No name from the question up to the zone apex has an NSEC3 record of its own: there is no closest encloser (RFC
+    /// 5155 section 8.3).
+    NoClosestEncloser,
+    /// A name has an NSEC3 record, but the name one label longer is not covered, so it is not the closest encloser
+    /// (RFC 5155 section 8.3).
+    NextCloserNotCovered,
 }
 
 impl fmt::Display for InvalidProof {
@@ -224,6 +248,10 @@ impl fmt::Display for InvalidProof {
                 "the RRSIG Labels field does not show a wildcard expansion"
             }
             Self::HashBudget => "the NSEC3 hash budget ran out",
+            Self::MixedNsec3Parameters => "NSEC3 records with different parameters",
+            Self::UnknownHashAlgorithm => "NSEC3 records with an unknown hash algorithm",
+            Self::NoClosestEncloser => "no closest encloser is proved",
+            Self::NextCloserNotCovered => "the name below the closest encloser is not covered",
         })
     }
 }
@@ -233,6 +261,7 @@ impl std::error::Error for InvalidProof {}
 /// What a proof is for, shared by the two families.
 pub(crate) struct Context<'a> {
     pub(crate) zone: &'a Name,
+    pub(crate) cfg: &'a DenialConfig,
 }
 
 /// Whether the type says nothing about a name's data: the bits a validator ignores (RFC 4035 section 5.4) and NXNAME.
@@ -276,10 +305,11 @@ pub fn prove_denial(
     if !names::is_at_or_below(qname, zone) {
         return Denial::Invalid(InvalidProof::NameOutsideZone);
     }
-    let ctx = Context { zone };
+    let ctx = Context { zone, cfg };
     match family(records, cfg) {
         Err(e) => Denial::Invalid(e),
         Ok(Family::Nsec(recs)) => nsec::denial(&ctx, &recs, qname, qtype),
+        Ok(Family::Nsec3(recs)) => nsec3::denial(&ctx, &recs, qname, qtype),
     }
 }
 
@@ -317,16 +347,18 @@ pub fn prove_wildcard_answer(
     if !names::is_at_or_below(owner, zone) {
         return Denial::Invalid(InvalidProof::NameOutsideZone);
     }
-    let ctx = Context { zone };
+    let ctx = Context { zone, cfg };
     match family(records, cfg) {
         Err(e) => Denial::Invalid(e),
         Ok(Family::Nsec(recs)) => wildcard::nsec_answer(&ctx, &recs, owner, rrsig_labels),
+        Ok(Family::Nsec3(recs)) => wildcard::nsec3_answer(&ctx, &recs, owner, rrsig_labels),
     }
 }
 
 /// The records of one family, checked in number.
 enum Family<'a> {
     Nsec(Vec<&'a NsecRecord>),
+    Nsec3(Vec<&'a Nsec3Record>),
 }
 
 fn family<'a>(records: &'a [DenialRecord], cfg: &DenialConfig) -> Result<Family<'a>, InvalidProof> {
@@ -337,12 +369,18 @@ fn family<'a>(records: &'a [DenialRecord], cfg: &DenialConfig) -> Result<Family<
         return Err(InvalidProof::TooManyRecords);
     }
     let mut nsec = Vec::new();
+    let mut nsec3 = Vec::new();
     for r in records {
         match r {
             DenialRecord::Nsec(n) => nsec.push(n),
+            DenialRecord::Nsec3(n) => nsec3.push(n),
         }
     }
-    Ok(Family::Nsec(nsec))
+    match (nsec.is_empty(), nsec3.is_empty()) {
+        (false, false) => Err(InvalidProof::MixedFamilies),
+        (false, true) => Ok(Family::Nsec(nsec)),
+        _ => Ok(Family::Nsec3(nsec3)),
+    }
 }
 
 /// An NSEC or NSEC3 record found in a response, structurally fit to verify.
@@ -362,6 +400,8 @@ pub struct Selected {
 pub enum SelectedRdata {
     /// An NSEC record.
     Nsec(Nsec),
+    /// An NSEC3 record.
+    Nsec3(Nsec3),
 }
 
 impl Selected {
@@ -371,6 +411,11 @@ impl Selected {
     pub fn into_record(self, rrsig_labels: u8) -> DenialRecord {
         match self.rdata {
             SelectedRdata::Nsec(rdata) => DenialRecord::Nsec(NsecRecord {
+                owner: self.owner,
+                rdata,
+                rrsig_labels,
+            }),
+            SelectedRdata::Nsec3(rdata) => DenialRecord::Nsec3(Nsec3Record {
                 owner: self.owner,
                 rdata,
                 rrsig_labels,
@@ -404,6 +449,8 @@ pub fn select_denial_records(
         }
         let parsed: Result<SelectedRdata, ParseError> = if *rtype == types::NSEC {
             Nsec::from_bytes(data).map(SelectedRdata::Nsec)
+        } else if *rtype == types::NSEC3 && nsec3::is_nsec3_owner(&r.name, zone) {
+            Nsec3::from_bytes(data).map(SelectedRdata::Nsec3)
         } else {
             continue;
         };
@@ -421,6 +468,13 @@ pub fn select_denial_records(
     if out.len() > cfg.max_records {
         return Err(InvalidProof::TooManyRecords);
     }
+    let nsec3 = out
+        .iter()
+        .filter(|s| matches!(s.rdata, SelectedRdata::Nsec3(_)))
+        .count();
+    if nsec3 != 0 && nsec3 != out.len() {
+        return Err(InvalidProof::MixedFamilies);
+    }
     Ok(out)
 }
 
@@ -435,4 +489,36 @@ fn explain_dropped(d: Denial, dropped_labels: bool) -> Denial {
         ) if dropped_labels => Denial::Invalid(InvalidProof::RrsigLabels),
         other => other,
     }
+}
+
+/// What the bit map of the record at the asked-for name says about `qtype` (RFC 4035 section 5.4, RFC 6840 sections 4.1,
+/// 4.3 and 4.4, RFC 5155 sections 8.5 and 8.6). `at_apex` is whether the name is the zone's own apex.
+fn name_verdict(map: &TypeBitmap, qtype: Type, at_apex: bool) -> Denial {
+    if qtype == types::DS {
+        // A DS lives on the parent side; the apex's own record is the child's (RFC 4035 section 5.2).
+        if map.contains(Type::SOA) {
+            return Denial::Invalid(InvalidProof::DsFromChild);
+        }
+    } else if map.contains(Type::NS) && !map.contains(Type::SOA) && !at_apex {
+        return Denial::Invalid(InvalidProof::AncestorDelegation);
+    }
+    if map.contains(Type::CNAME) {
+        return Denial::Invalid(InvalidProof::CnamePresent);
+    }
+    if !type_absent(map, qtype) {
+        return Denial::Invalid(InvalidProof::TypePresent);
+    }
+    Denial::Proven(if qtype == types::DS {
+        if map.contains(Type::NS) {
+            ProofKind::InsecureDelegation
+        } else {
+            ProofKind::NoDelegation
+        }
+    } else if map.contains(NXNAME) {
+        ProofKind::CompactNxName
+    } else if map.types().into_iter().all(is_bookkeeping) {
+        ProofKind::NoDataEmptyNonTerminal
+    } else {
+        ProofKind::NoData
+    })
 }

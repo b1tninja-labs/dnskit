@@ -5,11 +5,10 @@ use core::cmp::Ordering;
 use dnskit::wire::{Name, Type};
 
 use super::{
-    Context, DNAME, Denial, InvalidProof, NXNAME, NsecRecord, ProofKind, explain_dropped,
-    is_bookkeeping, names, type_absent,
+    Context, DNAME, Denial, InvalidProof, NsecRecord, ProofKind, explain_dropped, name_verdict,
+    names, type_absent,
 };
 use crate::canonical::canonical_name_cmp;
-use crate::records::types;
 
 /// Whether an NSEC with `owner` and next name `next` covers `name`: whether `name` falls strictly between them in
 /// canonical order (RFC 4034 section 6.1), where the last NSEC of a zone, whose next name is the apex, covers
@@ -92,34 +91,7 @@ impl<'a> Chain<'a> {
 
     /// The record at the name itself: a no data answer, or the delegation check for DS.
     fn no_data(&self, m: &NsecRecord, qtype: Type) -> Denial {
-        let t = &m.rdata.types;
-        if qtype == types::DS {
-            if t.contains(Type::SOA) {
-                return Denial::Invalid(InvalidProof::DsFromChild);
-            }
-        } else if is_ancestor_delegation(self.zone, m) {
-            return Denial::Invalid(InvalidProof::AncestorDelegation);
-        }
-        if t.contains(Type::CNAME) {
-            return Denial::Invalid(InvalidProof::CnamePresent);
-        }
-        if !type_absent(t, qtype) {
-            return Denial::Invalid(InvalidProof::TypePresent);
-        }
-        if qtype == types::DS {
-            return Denial::Proven(if t.contains(Type::NS) {
-                ProofKind::InsecureDelegation
-            } else {
-                ProofKind::NoDelegation
-            });
-        }
-        Denial::Proven(if t.contains(NXNAME) {
-            ProofKind::CompactNxName
-        } else if t.types().into_iter().all(is_bookkeeping) {
-            ProofKind::NoDataEmptyNonTerminal
-        } else {
-            ProofKind::NoData
-        })
+        name_verdict(&m.rdata.types, qtype, m.owner == *self.zone)
     }
 
     fn prove(&self, qname: &Name, qtype: Type) -> Denial {

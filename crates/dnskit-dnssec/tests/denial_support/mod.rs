@@ -2,8 +2,8 @@
 #![allow(dead_code)]
 
 use dnskit::wire::Name;
-use dnskit_dnssec::denial::{DenialRecord, NsecRecord};
-use dnskit_dnssec::{Nsec, TypeBitmap};
+use dnskit_dnssec::denial::{DenialRecord, Nsec3Record, NsecRecord, base32hex_decode};
+use dnskit_dnssec::{Nsec, Nsec3, TypeBitmap};
 
 pub const A: u16 = 1;
 pub const NS: u16 = 2;
@@ -85,7 +85,8 @@ pub fn nsec(owner: &str, next: &str, types: &[u16]) -> DenialRecord {
 pub fn owner_of(r: &DenialRecord) -> Name {
     match r {
         DenialRecord::Nsec(r) => r.owner.clone(),
-        other => panic!("not an NSEC: {other:?}"),
+        DenialRecord::Nsec3(r) => r.owner.clone(),
+        other => panic!("unknown record: {other:?}"),
     }
 }
 
@@ -121,4 +122,155 @@ pub fn rfc4035_zone() -> Vec<DenialRecord> {
         nsec("x.y.w.example.", "xx.example.", &[MX, RRSIG, NSEC]),
         nsec("xx.example.", "example.", &[A, HINFO, AAAA, RRSIG, NSEC]),
     ]
+}
+
+/// An NSEC3 record in `zone` whose owner label is `label` and whose RRSIG has the Labels field `labels`.
+#[allow(clippy::too_many_arguments)]
+pub fn nsec3_l(
+    label: &str,
+    zone: &str,
+    (hash_algorithm, flags, iterations): (u8, u8, u16),
+    salt: &[u8],
+    next: &str,
+    types: &[u16],
+    labels: u8,
+) -> DenialRecord {
+    let owner = n(&format!("{label}.{zone}"));
+    DenialRecord::Nsec3(Nsec3Record {
+        owner,
+        rdata: Nsec3 {
+            hash_algorithm,
+            flags,
+            iterations,
+            salt: salt.to_vec(),
+            next_hashed: base32hex_decode(next.as_bytes()).expect("next hash"),
+            types: bitmap(types),
+        },
+        rrsig_labels: labels,
+    })
+}
+
+/// An NSEC3 record with the Labels field its owner implies: the zone's label count plus one.
+pub fn nsec3(
+    label: &str,
+    zone: &str,
+    params: (u8, u8, u16),
+    salt: &[u8],
+    next: &str,
+    types: &[u16],
+) -> DenialRecord {
+    let labels = labels_of(&n(zone)) + 1;
+    nsec3_l(label, zone, params, salt, next, types, labels)
+}
+
+pub const SALT_5155: [u8; 4] = [0xaa, 0xbb, 0xcc, 0xdd];
+
+/// The NSEC3 chain of the zone of RFC 5155 appendix A, with the given Opt-Out flag on every record.
+pub fn rfc5155_zone(flags: u8) -> Vec<DenialRecord> {
+    let r = |owner: &str, next: &str, types: &[u16]| {
+        nsec3(owner, "example.", (1, flags, 12), &SALT_5155, next, types)
+    };
+    vec![
+        r(
+            "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom",
+            "2t7b4g4vsa5smi47k61mv5bv1a22bojr",
+            &[MX, DNSKEY, NS, SOA, NSEC3PARAM, RRSIG],
+        ),
+        r(
+            "2t7b4g4vsa5smi47k61mv5bv1a22bojr",
+            "2vptu5timamqttgl4luu9kg21e0aor3s",
+            &[A, RRSIG],
+        ),
+        r(
+            "2vptu5timamqttgl4luu9kg21e0aor3s",
+            "35mthgpgcu1qg68fab165klnsnk3dpvl",
+            &[MX, RRSIG],
+        ),
+        r(
+            "35mthgpgcu1qg68fab165klnsnk3dpvl",
+            "b4um86eghhds6nea196smvmlo4ors995",
+            &[NS, DS, RRSIG],
+        ),
+        r(
+            "b4um86eghhds6nea196smvmlo4ors995",
+            "gjeqe526plbf1g8mklp59enfd789njgi",
+            &[MX, RRSIG],
+        ),
+        r(
+            "gjeqe526plbf1g8mklp59enfd789njgi",
+            "ji6neoaepv8b5o6k4ev33abha8ht9fgc",
+            &[HINFO, A, AAAA, RRSIG],
+        ),
+        r(
+            "ji6neoaepv8b5o6k4ev33abha8ht9fgc",
+            "k8udemvp1j2f7eg6jebps17vp3n8i58h",
+            &[],
+        ),
+        r(
+            "k8udemvp1j2f7eg6jebps17vp3n8i58h",
+            "kohar7mbb8dc2ce8a9qvl8hon4k53uhi",
+            &[],
+        ),
+        r(
+            "kohar7mbb8dc2ce8a9qvl8hon4k53uhi",
+            "q04jkcevqvmu85r014c7dkba38o0ji5r",
+            &[A, RRSIG],
+        ),
+        r(
+            "q04jkcevqvmu85r014c7dkba38o0ji5r",
+            "r53bq7cc2uvmubfu5ocmm6pers9tk9en",
+            &[A, RRSIG],
+        ),
+        r(
+            "r53bq7cc2uvmubfu5ocmm6pers9tk9en",
+            "t644ebqk9bibcna874givr6joj62mlhv",
+            &[MX, RRSIG],
+        ),
+        r(
+            "t644ebqk9bibcna874givr6joj62mlhv",
+            "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom",
+            &[HINFO, A, AAAA, RRSIG],
+        ),
+    ]
+}
+
+/// The records of an NSEC3 `zone` whose owner label is one of `labels` (a prefix of the 32 characters is enough).
+pub fn pick3(zone: &[DenialRecord], labels: &[&str]) -> Vec<DenialRecord> {
+    labels
+        .iter()
+        .map(|l| {
+            zone.iter()
+                .find(|r| {
+                    owner_of(r)
+                        .labels()
+                        .next()
+                        .is_some_and(|x| x.starts_with(l.as_bytes()))
+                })
+                .unwrap_or_else(|| panic!("no record {l}"))
+                .clone()
+        })
+        .collect()
+}
+
+/// `records` with `edit` applied to the NSEC3 data of the record whose owner label starts with `label`.
+pub fn edit3(
+    records: &[DenialRecord],
+    label: &str,
+    edit: impl FnOnce(&mut Nsec3Record),
+) -> Vec<DenialRecord> {
+    let mut out = records.to_vec();
+    let mut edit = Some(edit);
+    for r in &mut out {
+        if let DenialRecord::Nsec3(x) = r {
+            if x.owner
+                .labels()
+                .next()
+                .is_some_and(|l| l.starts_with(label.as_bytes()))
+            {
+                (edit.take().expect("one record"))(x);
+            }
+        }
+    }
+    assert!(edit.is_none(), "no record {label}");
+    out
 }

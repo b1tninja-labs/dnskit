@@ -3,7 +3,7 @@
 
 use dnskit::wire::Name;
 
-use super::{Context, Denial, InvalidProof, NsecRecord, names, nsec};
+use super::{Context, Denial, InvalidProof, Nsec3Record, NsecRecord, names, nsec, nsec3};
 
 /// The name one label longer than the wildcard's closest encloser. The RRSIG Labels field counts the labels of the
 /// closest encloser; the answer's owner has more (RFC 4034 section 3.1.3), and the closest encloser has at least the
@@ -25,6 +25,19 @@ pub(super) fn nsec_answer(
 ) -> Denial {
     match next_closer(ctx, owner, rrsig_labels) {
         Ok(nc) => nsec::answer(ctx, recs, &nc),
+        Err(e) => Denial::Invalid(e),
+    }
+}
+
+/// A wildcard answer from NSEC3 records.
+pub(super) fn nsec3_answer(
+    ctx: &Context<'_>,
+    recs: &[&Nsec3Record],
+    owner: &Name,
+    rrsig_labels: u8,
+) -> Denial {
+    match next_closer(ctx, owner, rrsig_labels) {
+        Ok(nc) => nsec3::answer(ctx, recs, &nc),
         Err(e) => Denial::Invalid(e),
     }
 }

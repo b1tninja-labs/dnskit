@@ -51,6 +51,12 @@ pub(super) fn rightmost(name: &Name, k: usize) -> Name {
     Name::from_labels(labels[skip..].iter().copied()).unwrap_or_else(|_| Name::root())
 }
 
+/// The name with its leftmost label removed; `None` for the root.
+pub(super) fn parent(name: &Name) -> Option<Name> {
+    let n = label_count(name);
+    (n > 0).then(|| rightmost(name, n - 1))
+}
+
 /// `*.` followed by `closest_encloser`, or `None` when that is not a valid name.
 pub(super) fn wildcard_below(closest_encloser: &Name) -> Option<Name> {
     let labels = label_vec(closest_encloser);
