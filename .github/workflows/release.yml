@@ -5,8 +5,10 @@ name: release
 # It runs only when a version tag is pushed, and only after the same checks as `ci` pass. `verify` also fetches the
 # IANA DNS parameters registry and fails unless `tests/iana_registry.rs` passes against it: a download that fails, or
 # a number the crate uses that the registry no longer gives the same meaning, stops the release.
-# The crates.io trusted-publisher setup and the `release` environment are the owner's one-time step. While
-# `publish = false` is set in crates/dnskit/Cargo.toml, `cargo publish` refuses, which is the intended safety.
+# The crates.io trusted-publisher setup and the `release` environment are the owner's one-time step.
+# `publish = false` was removed from dnskit and dnskit-cli on 2026-12-05 (commit 6c1a15d); dnskit-tls and dnskit-dnssec
+# keep it, so this workflow never publishes them. It publishes dnskit first, then dnskit-cli, which needs that dnskit
+# version on the index.
 # Adapted from the rdpkit release workflow, reduced to a single crate.
 on:
   push:

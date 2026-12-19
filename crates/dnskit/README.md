@@ -6,7 +6,7 @@ and no source of randomness.
 
 ## Status
 
-**0.1.1.** What exists and is tested (see `ROADMAP.md` for the row-by-row matrix):
+**0.2.0.** What exists and is tested (see `ROADMAP.md` for the row-by-row matrix):
 
 - `dnskit::wire`: header, names with compression on read and write (a pointer must target a strictly earlier offset),
   questions, resource records, typed RDATA for A, AAAA, NS, CNAME, PTR, MX, SOA, TXT and opaque RDATA for every

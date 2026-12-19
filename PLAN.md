@@ -11,8 +11,8 @@ the `rfc_*` tools, `docs/plan.md` the portfolio position.
 
 This began as a planning document. **Status (2026-12-13):** the codec, responder, client, stub resolver, zone text loader,
 CLI and DNS over TLS crate exist and `ROADMAP.md` records which rows are `[ok]` and which are still `[open]`;
-`publish = false` was removed from `dnskit` and `dnskit-cli` and 0.1.0 is published (see `docs/pxekit-adoption.md`, and
-`CHANGELOG.md` for 0.1.1 and the unreleased changes).
+`publish = false` was removed from `dnskit` and `dnskit-cli` and 0.1.0 was published (see `docs/pxekit-adoption.md`, and
+`CHANGELOG.md` for the 0.2.0 release).
 
 ## Why a lab needs DNS at all
 
@@ -158,7 +158,7 @@ crates beside it.
 
 ## Name
 
-`dnskit` and `dnskit-cli` 0.1.0 are published on crates.io under these names; `dnskit-tls` is not published
+`dnskit` and `dnskit-cli` 0.1.0 were published on crates.io under these names (the 0.2.0 release is in `CHANGELOG.md`); `dnskit-tls` is not published
 (`publish = false`). `dnskit` is not registered in `D:\code\PORTFOLIO.md`; see `docs/plan.md`.
 
 ## Ladder

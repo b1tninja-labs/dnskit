@@ -21,7 +21,7 @@ path = "src/bin/dnskit-doh.rs"
 doc = false
 
 [dependencies]
-dnskit = { version = "0.1.1", path = "../dnskit" }
+dnskit = { version = "0.2.0", path = "../dnskit" }
 # The sans-I/O HTTP/1.1 client that DNS over HTTPS is framed by. Not on crates.io, so pinned to a revision.
 httpkit = { git = "https://github.com/b1tninja-labs/httpkit.git", rev = "bc66e4e326c54676c046b4549a36671fbf3640ef" }
 tlskit = "0.1.0"

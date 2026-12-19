@@ -138,7 +138,7 @@ verified erratum 2130 choosing unsigned.
   asks. Confirm the name and that `publish = false` stays until the name check.
   *As built:* one library crate, with `dnskit-cli` and `dnskit-tls` as separate crates beside it; the codec is not split
   out. `publish = false` was removed from `dnskit` and `dnskit-cli` by owner decision on 2026-12-05 (commit `6c1a15d`)
-  and 0.1.0 is published.
+  and 0.1.0 was published (the 0.2.0 release is in `CHANGELOG.md`).
 - **D2, no binary in v1.** `pxeserve` owns the sockets. Recommended: no `dnsserve`. Say if a standalone debug server for
   a developer workstation is wanted.
   *As built:* there is no DNS server binary (`examples/serve.rs` is an example). There are two other binaries:

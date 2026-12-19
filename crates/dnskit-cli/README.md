@@ -117,7 +117,10 @@ error: zone file `bad.zone`: line 5: UnsupportedDirective("$INCLUDE")
 
 ## Changelog
 
-- **0.1.1:** built against `dnskit` 0.1.1; builds on Rust 1.85. **0.1.0:** `decode`, `encode-query`, `answer` (zone text
-  from `dnskit::zone::text`), `--help` and `--version`.
+- **0.2.0:** built against `dnskit` 0.2.0; builds on Rust 1.85. `decode` and `answer` print a name as `Name`'s `Display`
+  does (`;`, `(`, `)` and `"` in a label are quoted with a backslash) and write a TLSA with no association data in the
+  generic form of RFC 3597. Fixes since 0.1.0 (including the 0.1.1 changes, which were never published) are in
+  `CHANGELOG.md`.
+- **0.1.0:** `decode`, `encode-query`, `answer` (zone text from `dnskit::zone::text`), `--help` and `--version`.
 
 Minimum supported Rust version: 1.85. Licence: Apache-2.0.

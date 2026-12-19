@@ -165,11 +165,11 @@ caller logs this list at startup"; `pxeserve` does not today).
   `6c1a15d` on the owner's decision of 2026-12-05 and the publishing manager's log records 0.1.0 of `dnskit` and
   `dnskit-cli` as published and verified that day; that log was read, crates.io itself was **not** queried here. The
   published 0.1.0 predates later fixes (an MSRV build failure on Rust 1.85, a zone-text `$TTL` default bug); depend on
-  `0.1.1` (`CHANGELOG.md`, 2026-12-06) or later, not on 0.1.0. (b) pxekit's convention for its siblings is a path dependency
+  `0.2.0` (`CHANGELOG.md`; the 0.1.1 fixes were never published and ship in 0.2.0) or later, not on 0.1.0. (b) pxekit's convention for its siblings is a path dependency
   (`docs/layout.md`, "Sibling crates"; a checkout of `pxekit` alone does not build). Until the version you need is on crates.io
-  (not checked here for 0.1.1), use
+  (not checked here for 0.2.0), use
   `dnskit = { path = "../../../dnskit/crates/dnskit" }` from `crates/pxeserve/Cargo.toml`, and switch to the version
-  line when it resolves. Pin exactly (for example `=0.1.1`) while the API may change: dnskit `README.md` says it "may
+  line when it resolves. Pin exactly (for example `=0.2.0`) while the API may change: dnskit `README.md` says it "may
   still change before 1.0".
 - Only `pxeserve` depends on it. `pxekit`'s `boot.hostile.noio` lint scans every crate under `crates/` except
   `pxeserve` (`ROADMAP.md` row text), so no lint change is needed; dnskit scans itself.
