@@ -16,5 +16,12 @@ dnskit = { version = "0.1.1", path = "../dnskit" }
 # algorithms need: SHA-1 (RSASHA1 and DS digest 1), SHA-2, RSA, ECDSA P-256 and P-384, Ed25519 and Ed448.
 cryptokit = { git = "https://github.com/b1tninja-labs/cryptokit.git", rev = "7af179e4dd7460fdaf505148581708e5308fa56d", default-features = false, features = ["sha1", "sha2", "rsa", "ecc", "ed25519", "ed448"] }
 
+# For the `validate` example and the live interoperability tests only: DNS over HTTPS by hand, since the validator needs raw
+# bytes and `dnskit-tls` hands out only the stub resolver's answers. The same versions `dnskit-tls` uses.
+[dev-dependencies]
+httpkit = { git = "https://github.com/b1tninja-labs/httpkit.git", rev = "bc66e4e326c54676c046b4549a36671fbf3640ef" }
+tlskit = "0.1.0"
+tlskit-io = "0.1.0"
+tlskit-pki = "0.1.0"
 [lints]
 workspace = true
