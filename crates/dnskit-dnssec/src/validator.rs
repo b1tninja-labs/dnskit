@@ -432,7 +432,8 @@ pub struct Validation {
     fetched: BTreeMap<(Name, u16), Arc<Response>>,
     failed: BTreeMap<(Name, u16), Failure>,
     active: Option<Active>,
-    zone_memo: BTreeMap<Name, ZoneStatus>,
+    /// The status of each zone looked at, and the seconds it may be kept.
+    zone_memo: BTreeMap<Name, (ZoneStatus, u32)>,
     ds_memo: BTreeMap<Name, DsOutcome>,
     done: Option<Result<Validated, ValidationError>>,
 }
@@ -1227,9 +1228,15 @@ impl Validation {
         }
     }
 
+    /// The seconds the status of `zone`, once looked at by [`Self::zone_status`], may be kept: what the proof behind an
+    /// Insecure one allows (RFC 4035 5.3.3), as a DS or an NSEC proof has its own TTL and signature lifetime.
+    fn zone_left(&self, zone: &Name) -> u32 {
+        self.zone_memo.get(zone).map_or(u32::MAX, |e| e.1)
+    }
+
     /// The status of `zone`'s keys.
     fn zone_status(&mut self, v: &mut Validator, zone: &Name) -> Step<ZoneStatus> {
-        if let Some(s) = self.zone_memo.get(zone) {
+        if let Some((s, _)) = self.zone_memo.get(zone) {
             return Ok(s.clone());
         }
         let unix = self.unix();
@@ -1239,11 +1246,11 @@ impl Validation {
                 // What is left of its life, not what it began with: a zone below this one takes its own cap from it.
                 z.ttl_cap = z.ttl_cap.min(left);
             }
-            self.zone_memo.insert(zone.clone(), status.clone());
+            self.zone_memo.insert(zone.clone(), (status.clone(), left));
             return Ok(status);
         }
         let (status, ttl) = self.compute_zone(v, zone)?;
-        self.zone_memo.insert(zone.clone(), status.clone());
+        self.zone_memo.insert(zone.clone(), (status.clone(), ttl));
         if matches!(status, ZoneStatus::Secure(_) | ZoneStatus::Insecure(_)) {
             v.zones.insert(
                 zone.clone(),
@@ -1269,7 +1276,7 @@ impl Validation {
                 u32::MAX,
             ));
         }
-        let mut results = Vec::new();
+        let mut results: Vec<(ZoneStatus, u32)> = Vec::new();
         if anchored {
             let resp = self.fetch(zone, types::DNSKEY)?;
             let status = validate_dnskey_set(
@@ -1283,14 +1290,26 @@ impl Validation {
             if status.is_secure() {
                 return Ok(Self::with_ttl(status));
             }
-            results.push(status);
+            // An anchor is the operator's, with no TTL of its own.
+            results.push((status, u32::MAX));
         }
         if !anchored || above {
             results.push(self.climb(v, zone)?);
         }
-        Ok(Self::with_ttl(combine_any_success(results).unwrap_or(
-            ZoneStatus::Insecure(InsecureReason::NoTrustAnchor),
-        )))
+        let best = combine_any_success(results.iter().map(|r| r.0.clone()).collect());
+        Ok(match best {
+            Some(status) => {
+                let ttl = results
+                    .iter()
+                    .find(|r| r.0 == status)
+                    .map_or(u32::MAX, |r| r.1);
+                (status, ttl)
+            }
+            None => (
+                ZoneStatus::Insecure(InsecureReason::NoTrustAnchor),
+                u32::MAX,
+            ),
+        })
     }
 
     /// A status with the time to keep it: the zone's own cap when it is Secure, the cache's ceiling otherwise.
@@ -1302,12 +1321,13 @@ impl Validation {
         (status, ttl)
     }
 
-    /// The zone's keys authenticated through the DS at its parent.
-    fn climb(&mut self, v: &mut Validator, zone: &Name) -> Step<ZoneStatus> {
+    /// The zone's keys authenticated through the DS at its parent, and how long to keep that: an Insecure result lasts
+    /// as long as the DS RRset or the proof of its absence does (RFC 4035 5.3.3).
+    fn climb(&mut self, v: &mut Validator, zone: &Name) -> Step<(ZoneStatus, u32)> {
         match self.ds_outcome(v, zone)? {
             DsOutcome::Has { ds, ttl } => {
                 if usable_ds(&ds, &v.config.policy).is_empty() {
-                    return Ok(ZoneStatus::Insecure(InsecureReason::NoSupportedDs));
+                    return Ok((ZoneStatus::Insecure(InsecureReason::NoSupportedDs), ttl));
                 }
                 let resp = self.fetch(zone, types::DNSKEY)?;
                 let mut status = validate_dnskey_set(
@@ -1321,13 +1341,16 @@ impl Validation {
                 if let ZoneStatus::Secure(z) = &mut status {
                     z.ttl_cap = z.ttl_cap.min(ttl);
                 }
-                Ok(status)
+                Ok(Self::with_ttl(status))
             }
-            DsOutcome::Insecure { reason, .. } => Ok(ZoneStatus::Insecure(reason)),
-            DsOutcome::NoCut { .. } => Ok(ZoneStatus::Bogus(BogusReason::DenialProof {
-                name: zone.clone(),
-                detail: "the signer of the data is not a delegation",
-            })),
+            DsOutcome::Insecure { reason, ttl } => Ok((ZoneStatus::Insecure(reason), ttl)),
+            DsOutcome::NoCut { .. } => Ok((
+                ZoneStatus::Bogus(BogusReason::DenialProof {
+                    name: zone.clone(),
+                    detail: "the signer of the data is not a delegation",
+                }),
+                0,
+            )),
         }
     }
 
@@ -1410,7 +1433,7 @@ impl Validation {
             }
             ZoneStatus::Insecure(reason) => Ok(DsOutcome::Insecure {
                 reason,
-                ttl: u32::MAX,
+                ttl: self.zone_left(&parent),
             }),
             ZoneStatus::Bogus(b) => Err(b.into()),
             ZoneStatus::Indeterminate(i) => Err(Stop::Fail(ValidationError::Indeterminate(i))),
@@ -1464,7 +1487,7 @@ impl Validation {
             }
             ZoneStatus::Insecure(reason) => Ok(DsOutcome::Insecure {
                 reason,
-                ttl: u32::MAX,
+                ttl: self.zone_left(&parent),
             }),
             ZoneStatus::Bogus(b) => Err(b.into()),
             ZoneStatus::Indeterminate(i) => Err(Stop::Fail(ValidationError::Indeterminate(i))),

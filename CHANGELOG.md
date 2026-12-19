@@ -122,6 +122,8 @@ All notable changes to this project are recorded here. The format follows
   expiry from it.
 - `dnskit-dnssec`: a zone rebuilt from a cached DS no longer takes the DS's original lifetime but what it has left, so
   it cannot outlive the DS signature (RFC 4035 5.3.3).
+- `dnskit-dnssec`: an Insecure zone status is cached for the TTL and signature lifetime of the DS RRset or the proof of
+  its absence that made it so, not for a day (RFC 4035 5.3.3).
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.

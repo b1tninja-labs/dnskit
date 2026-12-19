@@ -11,7 +11,8 @@ use common::signer::{
 };
 use dnskit::wire::Type;
 use dnskit_dnssec::{
-    BogusReason, KeyTrustFailure, Security, SignatureProblem, ValidationError, Validator,
+    BogusReason, InsecureReason, KeyTrustFailure, Security, SignatureProblem, ValidationError,
+    Validator,
 };
 
 fn at(
@@ -163,4 +164,48 @@ fn a_zone_rebuilt_from_an_aged_ds_does_not_outlive_the_ds_signature() {
         matches!(bogus(r), BogusReason::DsInvalid { .. }),
         "the expired DS is not used from the cache"
     );
+}
+
+fn sig_zone() -> Zone {
+    ZoneBuilder::new("sig.net", Alg::EcdsaP256, 71)
+        .a("www.sig.net", [192, 0, 2, 1])
+        .build()
+}
+
+#[test]
+fn an_insecure_zone_is_kept_no_longer_than_the_proof_that_made_it_so() {
+    // `sig.net.` is signed but `net.` (every TTL 60) has no DS for it: Insecure. A minute later the parent has
+    // published the DS, and the validator must not go on believing the old proof for a day.
+    let sig = sig_zone();
+    let without = ZoneBuilder::new("net", Alg::EcdsaP384, 70)
+        .ttl(60)
+        .delegate_insecure("sig.net")
+        .build();
+    let with = ZoneBuilder::new("net", Alg::EcdsaP384, 70)
+        .ttl(60)
+        .delegate(&sig)
+        .build();
+    let anchors = anchor_dnskey(&with);
+    let first = World::new().with(without).with(sig_zone());
+    let second = World::new().with(with).with(sig_zone());
+    let mut v = validator(anchors);
+    let mut net = first.net(&[]);
+    let got = at(&mut net, &mut v, "www.sig.net", Type::A, 0, SIGN_NOW).unwrap();
+    assert_eq!(
+        got.security,
+        Security::Insecure(InsecureReason::InsecureDelegation {
+            at: name("sig.net")
+        })
+    );
+    let mut net = second.net(&[]);
+    let got = at(
+        &mut net,
+        &mut v,
+        "www.sig.net",
+        Type::A,
+        100,
+        SIGN_NOW + 100,
+    )
+    .unwrap();
+    assert_eq!(got.security, Security::Secure);
 }
