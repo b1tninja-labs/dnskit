@@ -682,7 +682,8 @@ impl Validation {
 
     /// Unix time now.
     fn unix(&self) -> u64 {
-        self.unix_start + self.now.saturating_sub(self.started).as_secs()
+        self.unix_start
+            .saturating_add(self.now.saturating_sub(self.started).as_secs())
     }
 
     /// The response to `rtype` at `name`, or [`Stop::Need`] it.

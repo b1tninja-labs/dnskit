@@ -204,6 +204,8 @@ All notable changes to this project are recorded here. The format follows
   negative answer for a name of a Secure child zone (or as the proof of a wildcard expansion), made the answer Insecure
   (`Nsec3Iterations`) and hid the child's Secure data. Such a count is now Insecure only for the zone's own apex, and
   Bogus below it (`InvalidProof::UnaffordableBelowApex`, new). RFC 9276 3.2 permits SERVFAIL for these counts.
+- `dnskit-dnssec`: a Unix time within a few seconds of `u64::MAX` no longer overflows (a panic in a debug build) when
+  time passes inside a validation; the clock saturates.
 
 ## [0.1.1] - 2026-12-06
 
