@@ -36,7 +36,11 @@ fn the_cname_question_under_a_dname_is_answered_by_the_dname_and_its_security() 
     assert_eq!(got.kind, AnswerKind::Positive);
     assert_eq!(got.security, Security::Secure);
     assert_eq!(got.final_name, name("x.d.ex.net"));
-    let kinds: Vec<Type> = got.records.iter().map(dnskit::wire::Record::rtype).collect();
+    let kinds: Vec<Type> = got
+        .records
+        .iter()
+        .map(dnskit::wire::Record::rtype)
+        .collect();
     assert_eq!(kinds, vec![DNAME, Type::CNAME]);
 }
 
