@@ -196,6 +196,9 @@ All notable changes to this project are recorded here. The format follows
   (RFC 5011 2.1). `Dnskey::is_revoked` and `Dnskey::REVOKE` are new. A revoked key is not counted toward the key tag
   limit, and a zone whose only authenticating key is revoked is Bogus. Revocations are not tracked: this is not RFC 5011
   anchor management.
+- `dnskit-dnssec`: `Validated::ttl_cap` of a Secure negative answer is also limited by the SOA's MINIMUM field, so it is
+  the lesser of the MINIMUM, the SOA's TTL and the signature lifetimes, as for an Insecure one (RFC 2308 3 and 5,
+  RFC 9077 3). Only the SOA's own TTL bounded it before.
 
 ## [0.1.1] - 2026-12-06
 

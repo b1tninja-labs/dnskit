@@ -170,7 +170,9 @@ pub struct Validated {
     /// parsed from it may all be forged or may not be what `records` says. Read the answer from [`Self::records`],
     /// [`Self::kind`] and [`Self::security`], never from this field; it is kept for diagnostics.
     pub response: Response,
-    /// The most seconds the result may be kept: the least of the TTLs and signature lifetimes it rests on.
+    /// The most seconds the result may be kept: the least of the TTLs and signature lifetimes it rests on. For a
+    /// negative answer that includes the lesser of the SOA's MINIMUM field and the SOA's TTL, Secure or not (RFC 2308
+    /// 3 and 5, RFC 9077 3).
     pub ttl_cap: u32,
     /// How many queries it took, the answer's included.
     pub queries: usize,
@@ -1201,7 +1203,9 @@ impl Validation {
         match self.zone_status(v, &zone)? {
             ZoneStatus::Secure(sz) => {
                 let denial = self.denial(v, authority, &sz, resp.rcode)?;
-                let ttl = ttl.min(denial.ttl_cap);
+                // The lesser of the SOA's MINIMUM and its TTL bounds the negative answer as it does an Insecure one
+                // (RFC 2308 3, 5; RFC 9077 3), and so do the proof's own signature lifetimes.
+                let ttl = ttl.min(denial.ttl_cap).min(negative_ttl(authority));
                 let (kind, extra) = match v.proofs.prove_negative(current, self.qtype, &denial) {
                     Ok(p) => (
                         match p.kind {

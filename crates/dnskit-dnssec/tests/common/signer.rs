@@ -445,6 +445,7 @@ pub struct ZoneBuilder {
     original_ttl: Option<u32>,
     decoys: bool,
     revoked: (bool, bool),
+    soa_minimum: Option<u32>,
     records: Vec<Record>,
 }
 
@@ -466,6 +467,7 @@ impl ZoneBuilder {
             original_ttl: None,
             decoys: false,
             revoked: (false, false),
+            soa_minimum: None,
             records: Vec::new(),
         }
     }
@@ -486,6 +488,14 @@ impl ZoneBuilder {
     #[must_use]
     pub const fn ttl(mut self, ttl: u32) -> Self {
         self.ttl = ttl;
+        self
+    }
+
+    /// The MINIMUM field of the SOA the zone makes for itself, which is its TTL unless set here (RFC 2308 3: the
+    /// negative caching TTL is the lesser of it and the SOA's TTL).
+    #[must_use]
+    pub const fn soa_minimum(mut self, minimum: u32) -> Self {
+        self.soa_minimum = Some(minimum);
         self
     }
 
@@ -587,7 +597,7 @@ impl ZoneBuilder {
     }
 }
 
-fn soa_record(apex: &Name, ttl: u32) -> Record {
+fn soa_record(apex: &Name, ttl: u32, minimum: u32) -> Record {
     rec(
         apex,
         ttl,
@@ -598,7 +608,7 @@ fn soa_record(apex: &Name, ttl: u32) -> Record {
             refresh: 7200,
             retry: 900,
             expire: 1_209_600,
-            minimum: ttl,
+            minimum,
         }),
     )
 }
@@ -628,6 +638,7 @@ impl Zone {
             original_ttl,
             decoys,
             revoked,
+            soa_minimum,
             records,
         } = b;
         let mut sets = BTreeMap::new();
@@ -635,7 +646,10 @@ impl Zone {
             insert(&mut sets, r);
         }
         if !sets.contains_key(&(key(&apex), Type::SOA.0)) {
-            insert(&mut sets, soa_record(&apex, ttl));
+            insert(
+                &mut sets,
+                soa_record(&apex, ttl, soa_minimum.unwrap_or(ttl)),
+            );
         }
         if !sets.contains_key(&(key(&apex), Type::NS.0)) {
             insert(&mut sets, rec(&apex, ttl, Rdata::Ns(child(b"ns", &apex))));
