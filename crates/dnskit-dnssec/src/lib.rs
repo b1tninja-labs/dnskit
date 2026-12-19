@@ -7,9 +7,11 @@
 //!
 //! [`Rrsig`], [`Dnskey`], [`Ds`], [`Nsec`], [`Nsec3`] and [`Nsec3Param`] parse from [`dnskit::wire::Rdata`] and refuse
 //! malformed RDATA with a [`ParseError`]. [`Dnskey::key_tag`], [`ds_digest`] and [`Ds::matches`] follow RFC 4034 with
-//! its verified errata; [`Policy`] says which algorithms are on.
+//! its verified errata; [`Policy`] says which algorithms are on. [`canonical_name_cmp`], [`canonical_rrset`] and
+//! [`signed_data`] are the canonical form of RFC 4034 6 with RFC 6840 5.1.
 
 mod algorithm;
+mod canonical;
 mod error;
 mod keys;
 mod policy;
@@ -17,6 +19,10 @@ mod records;
 mod time;
 
 pub use algorithm::{Algorithm, AlgorithmStatus, DigestType};
+pub use canonical::{
+    CanonicalError, CanonicalRrset, canonical_name_cmp, canonical_rdata, canonical_rrset,
+    signed_data, signing_owner,
+};
 pub use error::ParseError;
 pub use keys::{ds_digest, usable_ds};
 pub use policy::Policy;
