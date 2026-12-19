@@ -20,17 +20,10 @@ use crate::records::Rrsig;
 ///
 /// Labels are compared from the rightmost (the most significant), each as an unsigned octet string with `A` to `Z`
 /// folded to lowercase, and a label that is a prefix of another sorts first; a name that runs out of labels sorts
-/// first. This is the only place the crate orders names. `dnskit::wire::Name::canonical_cmp` is being added to
-/// `dnskit` and is to replace the body of this function, a one-line change.
+/// first. This is the only place the crate orders names; it is `dnskit`'s own [`Name::canonical_cmp`].
 #[must_use]
 pub fn canonical_name_cmp(a: &Name, b: &Name) -> Ordering {
-    // Vectors compare element by element and a prefix sorts first, which is the order of RFC 4034 6.1 at both levels.
-    fn key(n: &Name) -> Vec<Vec<u8>> {
-        let mut labels: Vec<Vec<u8>> = n.labels().map(<[u8]>::to_ascii_lowercase).collect();
-        labels.reverse();
-        labels
-    }
-    key(a).cmp(&key(b))
+    a.canonical_cmp(b)
 }
 
 /// Why a record or an RRset has no canonical form.
