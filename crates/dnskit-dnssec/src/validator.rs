@@ -850,6 +850,22 @@ impl Validation {
         loop {
             match self.redirect(v, &mut walk, &current)? {
                 Some(Redirect::To(next)) => {
+                    // A question for the CNAME of a name under a DNAME is answered by the CNAME the server made from
+                    // the DNAME: it is the first alias, and its security is the DNAME's, not the target's. Going on
+                    // to the target would answer with whatever lies there, which is what DANE asks the CNAME
+                    // question to be spared (RFC 7672 2.1.3 and 2.2.2: a DNAME alias is handled as a CNAME).
+                    if qtype == Type::CNAME {
+                        if let Some((resp, _)) = self.find_dname(&current) {
+                            return Ok(self.validated(
+                                current,
+                                AnswerKind::Positive,
+                                walk.security,
+                                walk.records,
+                                &resp,
+                                walk.ttl,
+                            ));
+                        }
+                    }
                     current = next;
                     continue;
                 }

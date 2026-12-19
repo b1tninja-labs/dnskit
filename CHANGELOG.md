@@ -210,6 +210,10 @@ All notable changes to this project are recorded here. The format follows
   when it was checked were handed on as they were, so a result could be kept for as long again as the validation had
   taken (a DS signature with 52 s left at the end was reported as 64). The time the validation took is now taken off.
   A result that cannot be kept is `0`, as before.
+- `dnskit-dnssec`: a CNAME question at a name under a DNAME is answered by the DNAME and the CNAME made from it, with
+  their security, and no longer goes on into the target's zone. It was a negative answer, Insecure when the target
+  lies in an unsigned zone, so DANE could not learn the security of the first alias (RFC 7672 2.1.3 and 2.2.2; RFC 6672
+  3.2). Questions of other types are unchanged: the security is the weakest link.
 
 ## [0.1.1] - 2026-12-06
 
