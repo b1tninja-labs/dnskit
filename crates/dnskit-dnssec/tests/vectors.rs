@@ -7,13 +7,18 @@ mod common;
 
 use std::net::Ipv4Addr;
 
+use common::net::{Net, secs, validator_with};
 use common::{
     RFC4035_KSK, RFC4035_ZSK, RFC5702_SHA256_KEY, RFC5702_SHA512_KEY, RFC6605_P256_KEY,
     RFC6605_P384_KEY, RFC8080_ED25519_1, dnskey, dnskey_record, name, record, rrsig, rrsig_record,
     unix, unknown,
 };
-use dnskit::wire::{Rdata, Record, Soa, Type};
-use dnskit_dnssec::{Algorithm, Policy, SignatureProblem, types, verify_rrset};
+use dnskit::client::stub::{Policy as StubPolicy, StubResolver};
+use dnskit::wire::{Class, Edns, Header, Message, Question, Rcode, Rdata, Record, Soa, Type};
+use dnskit_dnssec::{
+    Algorithm, AnswerKind, Policy, Security, SignatureProblem, TrustAnchors, Validator,
+    ValidatorConfig, ValidatorError, types, verify_rrset,
+};
 
 fn sha1_on() -> Policy {
     let mut p = Policy::default();
@@ -467,4 +472,99 @@ fn rfc_8080_6_ed25519_with_erratum_4935() {
     )
     .expect("verifies");
     assert_eq!((v.algorithm, v.key_tag), (Algorithm::Ed25519, 3613));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// RFC 4035 appendix A through the Validator
+
+fn reply(qname: &str, qtype: Type, answers: Vec<Record>) -> Message {
+    let edns = Edns {
+        udp_payload: 1232,
+        extended_rcode: 0,
+        version: 0,
+        flags: 0x8000,
+        options: Vec::new(),
+    };
+    Message {
+        header: Header {
+            qr: true,
+            aa: true,
+            rd: true,
+            ra: true,
+            rcode: Rcode::NOERROR,
+            ..Header::default()
+        },
+        questions: vec![Question {
+            name: name(qname),
+            qtype,
+            qclass: Class::IN,
+        }],
+        answers,
+        authority: Vec::new(),
+        additional: vec![edns.to_record()],
+    }
+}
+
+/// The zone of RFC 4035 appendix A as a network: `ns1.example. A` and the DNSKEY RRset, each with the RRSIGs of the RFC.
+fn appendix_a_net() -> Net {
+    let mut net = Net::new();
+    let a = record("ns1.example", 3600, Rdata::A(Ipv4Addr::new(192, 0, 2, 1)));
+    let sig = rrsig_record("ns1.example", 3600, &app_a(Type::A, 2, 38519, NS1_A_SIG));
+    net.put(&reply("ns1.example", Type::A, vec![a, sig]));
+    let mut keys = zone_keys();
+    keys.push(rrsig_record(
+        "example",
+        3600,
+        &app_a(types::DNSKEY, 1, 9465, DNSKEY_SIG_KSK),
+    ));
+    net.put(&reply("example", types::DNSKEY, keys));
+    net
+}
+
+fn appendix_a_anchor() -> TrustAnchors {
+    let mut anchors = TrustAnchors::new();
+    anchors.push_dnskey(name("example"), dnskey(257, 5, RFC4035_KSK));
+    anchors
+}
+
+#[test]
+fn rfc_4035_appendix_a_validates_end_to_end_with_sha1_signatures_on() {
+    // The anchor is the appendix's key signing key, the clock is inside its April 2004 validity, and the policy allows
+    // RSASHA1 (algorithm 5, RFC 9905 2): the A record of ns1.example. is Secure, through the DNSKEY RRset and its RRSIG.
+    let mut config = ValidatorConfig::default();
+    config.policy.allow_sha1_signatures = true;
+    let mut v = validator_with(appendix_a_anchor(), config);
+    let mut net = appendix_a_net();
+    let mut val = v
+        .validate(name("ns1.example"), Type::A, secs(0), april_2004())
+        .expect("a question the validator can ask");
+    let got = net.run(&mut v, &mut val, secs(0)).0.expect("validates");
+    assert_eq!(got.kind, AnswerKind::Positive);
+    assert_eq!(got.security, Security::Secure);
+    assert_eq!(got.records.len(), 1);
+    // The signatures expire on 2004-05-09: a month later the same answer is Bogus, not Insecure.
+    let mut v = validator_with(appendix_a_anchor(), {
+        let mut c = ValidatorConfig::default();
+        c.policy.allow_sha1_signatures = true;
+        c
+    });
+    let mut net = appendix_a_net();
+    let late = u64::from(t(EXPIRATION_2004)) + 86_400;
+    let mut val = v
+        .validate(name("ns1.example"), Type::A, secs(0), late)
+        .expect("a question the validator can ask");
+    assert!(net.run(&mut v, &mut val, secs(0)).0.is_err());
+}
+
+#[test]
+fn rfc_4035_appendix_a_anchor_is_refused_while_sha1_signatures_are_off() {
+    // By default algorithm 5 is unsupported (RFC 9905 2), and a trust anchor nothing here can use would make its zone
+    // Insecure, so the validator refuses to be built with it.
+    let stub = StubResolver::new(StubPolicy::default(), 1).unwrap();
+    let built = Validator::new(stub, appendix_a_anchor(), ValidatorConfig::default());
+    assert!(
+        matches!(built, Err(ValidatorError::UnusableAnchor)),
+        "{:?}",
+        built.map(|_| ())
+    );
 }

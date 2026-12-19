@@ -128,7 +128,8 @@ Do not publish it, or rely on it for DANE, before stage 5.
 ## Test vectors
 
 RFC 4034 section 6.1 (ordering) and 5.4 (DS); RFC 4509 section 2.3; RFC 4035 appendices A to C (algorithm 5, clock
-set inside April and May 2004); RFC 5155 appendices A and B (their keys appear to be 512-bit, which `cryptokit`
+set inside April and May 2004; appendix A also runs end to end through `Validator` with `allow_sha1_signatures` on, and
+its anchor is refused with it off, since no RSA key can be generated for a signed zone with the pinned `cryptokit`); RFC 5155 appendices A and B (their keys appear to be 512-bit, which `cryptokit`
 refuses, so test denial logic apart from signatures); RFC 5702 section 6 (the SHA-512 example only; the SHA-256 one is
 a negative test); RFC 6605 section 6; RFC 8080 section 6 with verified erratum 4935. Hostile and wildcard cases need
 zones signed in the tests.
