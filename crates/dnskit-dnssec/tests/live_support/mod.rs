@@ -84,6 +84,10 @@ pub struct Doh {
     pub connections: u32,
     /// What the last failed exchange reported.
     pub last_error: Option<String>,
+    /// Every query and the reply it was given, when [`Doh::record`] is set: the wire data of a finding.
+    pub tape: Vec<(Vec<u8>, Vec<u8>)>,
+    /// Keep the messages of every exchange in [`Doh::tape`].
+    pub record: bool,
 }
 
 impl Doh {
@@ -133,6 +137,8 @@ impl Doh {
             conn: None,
             connections: 0,
             last_error: None,
+            tape: Vec::new(),
+            record: false,
         })
     }
 
@@ -238,6 +244,9 @@ impl Doh {
                         return Err("a reply too short to be a DNS message".into());
                     }
                     body[..2].copy_from_slice(&message[..2]);
+                    if self.record {
+                        self.tape.push((message.to_vec(), body.clone()));
+                    }
                     return if take(&body) {
                         Ok(())
                     } else {
