@@ -250,10 +250,10 @@ fn a_verification_budget_of_one_cannot_pay_for_two_signatures() {
 }
 
 #[test]
-#[ignore = "BUG: the design's limit of 8 DS records in a set is not enforced; nine are accepted"]
-fn a_ds_set_of_nine_is_a_limit() {
-    // The design limits a DS set to 8. The DS RRset of example.com repeated until there are nine records still
-    // verifies (canonical form drops the repeats), so only the count is hostile.
+fn a_ds_record_repeated_nine_times_is_one_record() {
+    // The design limits a DS set to 8 distinct records (nine distinct ones are refused: tests/signed_chain.rs). The DS
+    // RRset of example.com repeated until there are nine copies still verifies and canonical form drops the repeats
+    // (RFC 4034 6.3), so the repeats are one record and the answer stays Secure.
     let net = edited("example.com", types::DS, |m| {
         repeat_first(&mut m.answers, types::DS, 9);
     });
@@ -261,8 +261,8 @@ fn a_ds_set_of_nine_is_a_limit() {
     let run = ask(&net, &mut v, "example.com", types::DNSKEY, 1);
     assert!(run.elapsed < FAST);
     assert!(
-        !matches!(ended(&run), Ok(v) if v.security == Security::Secure),
-        "nine DS records were accepted: {:?}",
+        matches!(ended(&run), Ok(v) if v.security == Security::Secure),
+        "repeats of one DS were refused: {:?}",
         ended(&run).as_ref().map(|v| &v.security)
     );
 }
@@ -415,7 +415,6 @@ fn an_rrsig_signer_that_is_not_enclosing_under_the_root_anchor_is_bogus() {
 }
 
 #[test]
-#[ignore = "BUG: an RRSIG signer above the trust anchor is Insecure(NoTrustAnchor), not Bogus: a downgrade"]
 fn a_signer_above_the_anchor_is_bogus_not_insecure() {
     // The anchor is at cloudflare.com. An attacker who changes the signer of the A RRset to `com` turns a Secure
     // answer under that anchor into Insecure(NoTrustAnchor): the answer is unauthenticated and nothing says it was
@@ -433,7 +432,6 @@ fn a_signer_above_the_anchor_is_bogus_not_insecure() {
 }
 
 #[test]
-#[ignore = "BUG: the owner of the SOA of a negative answer moved above the anchor is Insecure(NoTrustAnchor): a downgrade"]
 fn a_soa_owner_above_the_anchor_is_bogus_not_insecure() {
     // The same downgrade for a negative answer: the zone is read from the SOA, whose owner the attacker chooses.
     let net = edited("isc.org", Type::HINFO, |m| {
@@ -453,7 +451,6 @@ fn a_soa_owner_above_the_anchor_is_bogus_not_insecure() {
 }
 
 #[test]
-#[ignore = "BUG: a duplicated record in a validly signed DNSKEY set is cached and trips the key-tag limit of every later question"]
 fn a_duplicated_dnskey_poisons_the_zone_cache() {
     // RFC 4034 6.3 and RFC 2181 5: an RRset has no duplicates and canonical form drops them, so a DNSKEY set with a
     // record repeated still verifies. The validator stores the set as received, repeats included; the repeated key

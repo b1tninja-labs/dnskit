@@ -701,12 +701,15 @@ fn iteration(
             ));
         }
     }
-    // A bigger hash budget never turns an answer into another one: either the first ran out, or both agree.
+    // A bigger hash budget never turns an answer into another one: either the first ran out, or both agree. The
+    // exception is an iteration count over the limit that the small budget cannot afford to check: that is
+    // `IterationsTooHigh` (Insecure) and a budget that can check it decides the records on their merits.
     if cfg.hash_budget < 1_000_000 {
         let mut roomy = cfg.clone();
         roomy.hash_budget = cfg.hash_budget.saturating_mul(4).saturating_add(100_000);
         let d = timed(&|| prove_denial(&case.zone, &qname, qtype, &records, &roomy));
-        if a != d && a != Denial::Invalid(InvalidProof::HashBudget) {
+        let unaffordable = matches!(a, Denial::IterationsTooHigh { .. });
+        if a != d && a != Denial::Invalid(InvalidProof::HashBudget) && !unaffordable {
             problems.push(format!("a bigger hash budget changed {a:?} to {d:?}"));
         }
         if let Some(why) = contradiction(&case.zone, &qname, qtype, &records, &roomy, d) {
@@ -1047,7 +1050,6 @@ fn maximum_size_names_in_an_nsec_chain_are_bounded_work() {
 }
 
 #[test]
-#[ignore = "BUG: the verdict of two NSEC3 records that cover a name and disagree on Opt-Out depends on their order"]
 fn the_order_of_covering_records_does_not_decide_opt_out() {
     // Both records cover the next closer name; one has the Opt-Out flag. The first covering record is the one used, so the
     // same records are Secure or Insecure by the order they came in. The conservative reading is the weaker verdict
