@@ -9,6 +9,7 @@ use super::{
     names, type_absent,
 };
 use crate::canonical::canonical_name_cmp;
+use crate::records::types;
 
 /// Whether an NSEC with `owner` and next name `next` covers `name`: whether `name` falls strictly between them in
 /// canonical order (RFC 4034 section 6.1), where the last NSEC of a zone, whose next name is the apex, covers
@@ -105,7 +106,11 @@ impl<'a> Chain<'a> {
         // The next name is below the name, so the name exists only as an empty non-terminal (RFC 4035 section
         // 3.1.3.2).
         if names::is_proper_subdomain(&c.rdata.next, qname) {
-            return Denial::Proven(ProofKind::NoDataEmptyNonTerminal);
+            return Denial::Proven(if qtype == types::DS {
+                ProofKind::NoDelegation
+            } else {
+                ProofKind::NoDataEmptyNonTerminal
+            });
         }
         // The closest encloser is the longer of the ancestors the name shares with the two ends of the gap.
         let shared = names::common_suffix_len(qname, &c.owner)
