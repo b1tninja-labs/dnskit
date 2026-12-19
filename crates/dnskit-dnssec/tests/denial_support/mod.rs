@@ -1,9 +1,10 @@
 //! Builders for the denial tests: names, bit maps and NSEC records.
 #![allow(dead_code)]
 
-use dnskit::wire::Name;
+use dnskit::wire::{Message, Name, Rdata, Record, Type};
+use dnskit_dnssec::denial::{DenialConfig, select_denial_records};
 use dnskit_dnssec::denial::{DenialRecord, Nsec3Record, NsecRecord, base32hex_decode};
-use dnskit_dnssec::{Nsec, Nsec3, TypeBitmap};
+use dnskit_dnssec::{Nsec, Nsec3, Policy, Rrsig, TypeBitmap, types, verify_rrset};
 
 pub const A: u16 = 1;
 pub const NS: u16 = 2;
@@ -273,4 +274,70 @@ pub fn edit3(
     }
     assert!(edit.is_none(), "no record {label}");
     out
+}
+
+// ---- captured responses -------------------------------------------------------------------------------------
+
+/// The instant the responses in `tests/fixtures/denial_*.hex` were captured, 2026-12-19T14:50:00Z: signatures expire,
+/// so every check of one is made at this time and never at the clock's.
+pub const CAPTURE_TIME: u64 = 1_797_691_800;
+
+/// A captured DNS message from its hex text.
+pub fn message(hex: &str) -> Message {
+    let digits: Vec<u8> = hex
+        .bytes()
+        .filter(|c| !c.is_ascii_whitespace())
+        .map(|c| match c {
+            b'0'..=b'9' => c - b'0',
+            b'a'..=b'f' => c - b'a' + 10,
+            b'A'..=b'F' => c - b'A' + 10,
+            _ => panic!("not hex"),
+        })
+        .collect();
+    let bytes: Vec<u8> = digits.chunks(2).map(|p| (p[0] << 4) | p[1]).collect();
+    Message::decode(&bytes).expect("a message")
+}
+
+/// The DNSKEY records of the answer section of a captured message.
+pub fn dnskeys(hex: &str) -> Vec<Record> {
+    message(hex)
+        .answers
+        .into_iter()
+        .filter(|r| r.rdata.rtype() == types::DNSKEY)
+        .collect()
+}
+
+/// The NSEC and NSEC3 records of a response's authority section, each with its RRset's signature verified at
+/// `CAPTURE_TIME` by `keys`, as stage 3 does it: select, verify, then take the Labels field of the RRSIG that verified.
+pub fn verified_denial(authority: &[Record], zone: &Name, keys: &[Record]) -> Vec<DenialRecord> {
+    let cfg = DenialConfig::default();
+    let rrsigs: Vec<Record> = authority
+        .iter()
+        .filter(|r| r.rdata.rtype() == types::RRSIG)
+        .cloned()
+        .collect();
+    select_denial_records(authority, zone, &cfg)
+        .expect("records")
+        .into_iter()
+        .map(|sel| {
+            let rrset: Vec<Record> = authority
+                .iter()
+                .filter(|r| r.name == sel.owner && is_denial_type(&r.rdata))
+                .cloned()
+                .collect();
+            let v = verify_rrset(&rrset, &rrsigs, keys, CAPTURE_TIME, &Policy::default())
+                .unwrap_or_else(|e| panic!("{} does not verify: {e:?}", sel.owner));
+            assert_eq!(v.signer, *zone);
+            let Rdata::Unknown { data, .. } = &rrsigs[v.rrsig_index].rdata else {
+                panic!("an RRSIG")
+            };
+            let labels = Rrsig::from_bytes(data).expect("RRSIG").labels;
+            sel.into_record(labels)
+        })
+        .collect()
+}
+
+fn is_denial_type(rdata: &Rdata) -> bool {
+    let t: Type = rdata.rtype();
+    t == types::NSEC || t == types::NSEC3
 }
