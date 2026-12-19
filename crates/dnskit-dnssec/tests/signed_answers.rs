@@ -152,7 +152,6 @@ fn an_any_answer_is_bogus_when_one_rrset_does_not_verify() {
 }
 
 #[test]
-#[ignore = "needs DNAME validation"]
 fn a_signed_dname_and_its_synthesised_cname_validate() {
     // RFC 6672 5.3.1: the DNAME is signed and the CNAME made from it is not; checking the DNAME and that the CNAME was
     // made from it is enough. The target is then asked for and validated in its own right.
