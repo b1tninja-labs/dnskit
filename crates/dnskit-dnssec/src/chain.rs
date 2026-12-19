@@ -552,11 +552,17 @@ pub fn validate_dnskey_set(
             InsecureReason::NoSupportedDs
         });
     }
-    let set: Vec<Record> = records
+    // A repeated record is one record: an RRset has no duplicates and canonical form drops them (RFC 4034 6.3,
+    // RFC 2181 5). Counting and caching the repeats would trip the key limits of every later answer of the zone.
+    let mut set: Vec<Record> = Vec::new();
+    for r in records
         .iter()
         .filter(|r| r.rtype() == types::DNSKEY && r.class == Class::IN && r.name == *zone)
-        .cloned()
-        .collect();
+    {
+        if !set.iter().any(|s| s.rdata == r.rdata) {
+            set.push(r.clone());
+        }
+    }
     if set.is_empty() {
         return ZoneStatus::Bogus(BogusReason::DnskeyMissing { zone: zone.clone() });
     }

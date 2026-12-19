@@ -363,3 +363,43 @@ fn a_dnskey_answer_without_its_signature_or_without_keys_is_bogus() {
         }
     );
 }
+
+#[test]
+fn a_repeated_dnskey_in_a_signed_set_is_one_key_and_poisons_nothing() {
+    // RFC 4034 6.3: canonical form drops duplicates, so a signed DNSKEY set with a record repeated still verifies. The
+    // repeats must not count against the key limits, and must not be cached to trip them on every later answer.
+    for repeats in [2, 20] {
+        let w = world(child());
+        let (mut net, mut v) = setup(&w);
+        let clean = message(&net, "ex.net", types::DNSKEY);
+        let mut m = clean.clone();
+        let at = m
+            .answers
+            .iter()
+            .position(|r| r.rtype() == types::DNSKEY)
+            .unwrap();
+        for _ in 0..repeats {
+            let again = m.answers[at].clone();
+            m.answers.insert(at, again);
+        }
+        net.put(&m);
+        let got = ask(&mut net, &mut v, "www.ex.net", Type::A, SIGN_NOW)
+            .unwrap_or_else(|e| panic!("{repeats} repeats: {e}"));
+        assert_eq!(got.security, Security::Secure, "{repeats}");
+        // The resolver is clean from now on; so must the validator be, from its cache.
+        net.put(&clean);
+        let mut again = v
+            .validate(
+                name("www.ex.net"),
+                Type::AAAA,
+                std::time::Duration::from_secs(1),
+                u64::from(SIGN_NOW) + 1,
+            )
+            .unwrap();
+        let got = net
+            .run(&mut v, &mut again, std::time::Duration::from_secs(1))
+            .0
+            .unwrap();
+        assert_eq!(got.security, Security::Secure, "{repeats}");
+    }
+}
