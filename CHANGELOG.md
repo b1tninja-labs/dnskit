@@ -191,6 +191,11 @@ All notable changes to this project are recorded here. The format follows
   `BogusReason::DsFromChildSide` as the DS lookups of the chain already were. It was rejected only through the SOA bit
   of the apex NSEC or NSEC3 record, so a signed child-side proof without that bit was a Secure no data answer. The
   parent's NSEC record is the only proof that a DS does not exist (RFC 4035 5.2).
+- `dnskit-dnssec`: a DNSKEY with the REVOKE flag (RFC 5011 3, 7) is no longer used. It was matched by a DS or a DNSKEY
+  anchor and verified RRSIGs, though a revoked key must not be used for anything but validating its own revocation
+  (RFC 5011 2.1). `Dnskey::is_revoked` and `Dnskey::REVOKE` are new. A revoked key is not counted toward the key tag
+  limit, and a zone whose only authenticating key is revoked is Bogus. Revocations are not tracked: this is not RFC 5011
+  anchor management.
 
 ## [0.1.1] - 2026-12-06
 

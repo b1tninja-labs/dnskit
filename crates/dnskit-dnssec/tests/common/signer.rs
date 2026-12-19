@@ -444,8 +444,12 @@ pub struct ZoneBuilder {
     keys: (u32, u32),
     original_ttl: Option<u32>,
     decoys: bool,
+    revoked: (bool, bool),
     records: Vec<Record>,
 }
+
+/// The REVOKE flag of a DNSKEY (RFC 5011 7: bit 8, 0x0080).
+pub const REVOKE: u16 = 0x0080;
 
 impl ZoneBuilder {
     /// A signed zone.
@@ -461,6 +465,7 @@ impl ZoneBuilder {
             keys: valid,
             original_ttl: None,
             decoys: false,
+            revoked: (false, false),
             records: Vec::new(),
         }
     }
@@ -509,6 +514,14 @@ impl ZoneBuilder {
     #[must_use]
     pub const fn decoy_keys(mut self) -> Self {
         self.decoys = true;
+        self
+    }
+
+    /// Set the REVOKE flag on the KSK, the ZSK or both before they sign and before the DS is made, so the DNSKEY
+    /// RRset, every signature and `Zone::ds` are those of the revoked keys (RFC 5011 2.1).
+    #[must_use]
+    pub const fn revoked(mut self, ksk: bool, zsk: bool) -> Self {
+        self.revoked = (ksk, zsk);
         self
     }
 
@@ -614,6 +627,7 @@ impl Zone {
             keys,
             original_ttl,
             decoys,
+            revoked,
             records,
         } = b;
         let mut sets = BTreeMap::new();
@@ -628,8 +642,16 @@ impl Zone {
         }
         let (ksk, zsk) = match alg {
             Some(alg) => (
-                Some(SigningKey::generate(alg, 257, seed.wrapping_mul(2))),
-                Some(SigningKey::generate(alg, 256, seed.wrapping_mul(2) + 1)),
+                Some(SigningKey::generate(
+                    alg,
+                    if revoked.0 { 0x0101 | REVOKE } else { 0x0101 },
+                    seed.wrapping_mul(2),
+                )),
+                Some(SigningKey::generate(
+                    alg,
+                    if revoked.1 { 0x0100 | REVOKE } else { 0x0100 },
+                    seed.wrapping_mul(2) + 1,
+                )),
             ),
             None => (None, None),
         };

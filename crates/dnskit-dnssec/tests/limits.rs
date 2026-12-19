@@ -262,3 +262,34 @@ fn at_most_32_signature_checks() {
     p.limits.max_verifications = 14;
     assert!(verify_rrset(&rrset, &sigs, &keys, now(), &p).is_err());
 }
+
+#[test]
+fn revoked_keys_with_the_tag_do_not_count_toward_the_tag_limit() {
+    // Keys with the REVOKE bit never verify (RFC 5011 2.1), so they cost no check and do not push a zone over
+    // `max_keys_per_tag`. Each decoy has the bit set and the tag of the good key: the flag adds 0x80 to the sum, and an
+    // odd octet of the public key gives it back.
+    let p = Policy::default();
+    let rrset = [a_record()];
+    let sigs = [sig_record(&good_sig())];
+    let good = dnskey(257, 13, RFC6605_P256_KEY);
+    let decoys: Vec<Dnskey> = (0..4u8)
+        .map(|d| {
+            let mut k = good.clone();
+            k.flags |= Dnskey::REVOKE;
+            k.public_key[1] -= 0x80;
+            k.public_key[3] -= d;
+            k.public_key[5] += d;
+            assert_eq!(k.key_tag(), good.key_tag());
+            assert!(k.is_revoked());
+            k
+        })
+        .collect();
+    let mut recs: Vec<Record> = decoys.iter().map(key_record).collect();
+    recs.push(key_record(&good));
+    let v = verify_rrset(&rrset, &sigs, &recs, now(), &p).expect("verifies");
+    assert_eq!(v.verifications, 1);
+    // Without the good key nothing matches at all.
+    recs.pop();
+    let err = verify_rrset(&rrset, &sigs, &recs, now(), &p).expect_err("only revoked keys");
+    assert_eq!(err.problems(), vec![&SignatureProblem::NoMatchingKey]);
+}

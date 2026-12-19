@@ -187,6 +187,8 @@ impl Dnskey {
     pub const ZONE_KEY: u16 = 0x0100;
     /// Flag bit 15: the secure entry point flag. A hint only (RFC 4034 2.1.1).
     pub const SEP: u16 = 0x0001;
+    /// Flag bit 8: the REVOKE flag (RFC 5011 3, 7).
+    pub const REVOKE: u16 = 0x0080;
 
     /// Parse the RDATA of a DNSKEY record.
     ///
@@ -228,6 +230,13 @@ impl Dnskey {
     #[must_use]
     pub const fn is_zone_key(&self) -> bool {
         self.flags & Self::ZONE_KEY != 0
+    }
+
+    /// Whether the REVOKE flag is set. A revoked key must not be used as a trust anchor or for any purpose except to
+    /// validate its own revocation (RFC 5011 2.1, 3); this crate does not track revocations and so never uses one.
+    #[must_use]
+    pub const fn is_revoked(&self) -> bool {
+        self.flags & Self::REVOKE != 0
     }
 
     /// Whether the secure entry point flag is set.

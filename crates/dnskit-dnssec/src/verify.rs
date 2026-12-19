@@ -376,7 +376,8 @@ impl Context<'_> {
     }
 
     /// The DNSKEYs that RFC 4035 5.3.1 lets verify `sig`, with their index: the signer's name, the algorithm and key
-    /// tag of the RRSIG, protocol 3 (RFC 4034 2.1.2) and the zone key flag (RFC 4034 2.1.1).
+    /// tag of the RRSIG, protocol 3 (RFC 4034 2.1.2) and the zone key flag (RFC 4034 2.1.1). A revoked key (RFC 5011
+    /// 2.1) is not one of them, so it is neither tried nor counted toward the key tag limit.
     fn matching_keys(&self, sig: &Rrsig) -> Vec<(usize, Dnskey)> {
         self.dnskeys
             .iter()
@@ -387,6 +388,7 @@ impl Context<'_> {
             .filter_map(|(i, k)| Dnskey::from_rdata(&k.rdata).ok().map(|k| (i, k)))
             .filter(|(_, k)| {
                 k.is_zone_key()
+                    && !k.is_revoked()
                     && k.protocol == 3
                     && k.algorithm == sig.algorithm
                     && k.key_tag() == sig.key_tag

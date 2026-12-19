@@ -56,10 +56,12 @@ pub fn ds_digest(owner: &Name, dnskey: &Dnskey, digest_type: u8) -> Option<Vec<u
 impl Ds {
     /// Whether this DS names `dnskey`, whose owner name is `owner`: the key tag, the algorithm and the digest all
     /// match (RFC 4034 5.1). A key that is not a zone key (RFC 4034 5.2) or whose protocol is not 3 (RFC 4034 2.1.2)
-    /// never matches, and neither does a digest type this crate does not compute.
+    /// never matches, and neither does a revoked key (RFC 5011 2.1: it must not be used as a trust anchor) or a digest
+    /// type this crate does not compute.
     #[must_use]
     pub fn matches(&self, owner: &Name, dnskey: &Dnskey) -> bool {
         dnskey.is_zone_key()
+            && !dnskey.is_revoked()
             && dnskey.protocol == 3
             && self.algorithm == dnskey.algorithm
             && self.key_tag == dnskey.key_tag()

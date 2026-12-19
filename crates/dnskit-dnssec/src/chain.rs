@@ -598,7 +598,7 @@ pub fn validate_dnskey_set(
         .iter()
         .filter(|r| {
             Dnskey::from_rdata(&r.rdata).is_ok_and(|k| {
-                (k.is_zone_key() && trust.keys.contains(&k))
+                (k.is_zone_key() && !k.is_revoked() && trust.keys.contains(&k))
                     || usable.iter().any(|d| d.matches(zone, &k))
             })
         })

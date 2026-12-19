@@ -302,3 +302,28 @@ fn a_sha1_ds_is_dropped_only_for_a_sha256_ds_that_could_be_used() {
     let both = [mk(13, 2), mk(8, 1)];
     assert_eq!(usable_ds(&both, &off), vec![&both[0]]);
 }
+
+#[test]
+fn a_revoked_key_has_another_tag_and_digest_and_no_ds_matches_it() {
+    // RFC 5011 2.1: the REVOKE bit is part of the RDATA, so it changes the fingerprint. A DS made from the revoked key
+    // does not authenticate it either, since a revoked key must not be used for anything (RFC 5011 2.1, 3).
+    let owner = name("example.net");
+    let key = dnskey(257, 13, RFC6605_P256_KEY);
+    let revoked = Dnskey {
+        flags: 0x0101 | Dnskey::REVOKE,
+        ..key.clone()
+    };
+    assert!(!key.is_revoked() && revoked.is_revoked());
+    assert_eq!(revoked.key_tag(), key.key_tag() + 0x80);
+    let digest = |k: &Dnskey| ds_digest(&owner, k, 2).unwrap();
+    assert_ne!(digest(&key), digest(&revoked));
+    let ds_of = |k: &Dnskey| Ds {
+        key_tag: k.key_tag(),
+        algorithm: 13,
+        digest_type: 2,
+        digest: digest(k),
+    };
+    assert!(ds_of(&key).matches(&owner, &key));
+    assert!(!ds_of(&key).matches(&owner, &revoked));
+    assert!(!ds_of(&revoked).matches(&owner, &revoked));
+}

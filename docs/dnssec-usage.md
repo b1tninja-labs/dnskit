@@ -109,7 +109,9 @@ the validator for DANE before its stage 5 is done.
 ## Limits and what is not supported
 
 - No DNAME: an answer with one is Bogus (`DnameUnsupported`) rather than followed unvalidated.
-- No RFC 5011 rollover and no anchor storage; anchors are the caller's.
+- No RFC 5011 rollover and no anchor storage; anchors are the caller's. A DNSKEY with the REVOKE flag is never used
+  (RFC 5011 section 2.1): no DS or anchor matches it and it verifies no signature, so a zone that depends on one is
+  Bogus.
 - `Validated::response` is the resolver's raw message, unauthenticated: its AD bit, authority and additional sections and
   parsed addresses are not to be read as authenticated. Use `records`, `kind` and `security`.
 - A trust anchor the policy cannot use (an unsupported algorithm or digest type) is refused by `Validator::new` as

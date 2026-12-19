@@ -80,6 +80,14 @@ The IANA registry is the authority (RFC 9904).
 DS digests 2 and 4; type 1 only when there is no SHA-256 DS (RFC 4509 section 3). A DS set with nothing supported is
 Insecure (RFC 6840 section 5.2). NSEC3 hashing needs SHA-1 whatever the signature policy.
 
+Revoked keys: a DNSKEY with the REVOKE flag (0x0080, RFC 5011 sections 3 and 7) must not be used as a trust anchor or
+for any purpose except to validate its own revocation (section 2.1). The validator does not track revocations (no
+hold-down timers, no persistent anchor store: RFC 5011 is the anchor manager's job and is out of scope), so the safe
+rule is the simple one: a revoked key is never used. It is not matched by a DS or a DNSKEY anchor, it never verifies an
+RRSIG, and it is not counted toward the key tag limit, since it cannot cost a verification. Its tag differs from the
+tag of the same key before revocation, because the flags are part of the RDATA (section 2.1 note), so an RRSIG or DS made
+before the revocation does not name it. A zone whose only authenticating key is revoked is Bogus, not Insecure.
+
 ## Limits
 
 Against colliding key tags and NSEC3 hash floods, per validation: 64 queries, 32 signature verifications, 2 keys per
