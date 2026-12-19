@@ -98,8 +98,12 @@ the limit the records are still checked, within the NSEC3 hash budget, and only 
 (`Nsec3Iterations`). An NSEC3 record that has nothing to do with the name proves nothing and is Bogus, or any signed
 record of a high-iteration zone could stand for the absence of a DS and turn a secure delegation Insecure (RFC 5155
 section 8, RFC 9276 section 4). When one hash at the count costs more than the budget, nothing can be checked: a denial
-of data is Insecure as RFC 9276 section 3.2 allows, and the absence of a DS is Bogus (SERVFAIL, which the same section
-allows), because that is the proof that decides whether a secure child stays secure.
+of data at the zone's own apex is Insecure as RFC 9276 section 3.2 allows. Below the apex it is Bogus, as is the absence
+of a DS and a wildcard expansion (SERVFAIL, which the same section allows): nothing can be hashed, so the record cannot
+be tied to the name, and the proof zone is chosen by whoever relays the response, so a signed NSEC3 record of an ancestor
+with a high count could stand for the denial of a name that a Secure child zone holds. At the apex no other zone can
+hold the name. What is not provable in that case is that the name is in this zone at all (RFC 5155 section 8 needs the
+hash of the name); the signature only shows that the count was not altered (RFC 9276 section 3.2).
 
 ## Results
 

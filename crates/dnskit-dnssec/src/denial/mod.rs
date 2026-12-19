@@ -50,8 +50,10 @@
 //!   not a refusal: RFC 9276 section 3.2 allows an insecure answer, and section 4 asks that this limit also be the
 //!   SERVFAIL limit. The proof is still checked within the hash budget, so that an unrelated record of the zone cannot
 //!   stand for it (RFC 5155 section 8); a proof that does not hold stays Bogus. If one hash at the count costs more
-//!   than the whole budget, nothing is checked and the answer is `IterationsTooHigh`, except for the absence of a DS,
-//!   which is Bogus ([`InvalidProof::HashBudget`]): it decides whether a secure child stays secure.
+//!   than the whole budget, nothing can be hashed, and the answer is `IterationsTooHigh` only for a name that is the
+//!   zone's own apex, where no other zone can hold it. Below the apex a delegation could hide a Secure child, and a
+//!   record that cannot be checked against the name must not stand for a denial of it, so the answer is Bogus
+//!   ([`InvalidProof::UnaffordableBelowApex`], and for the absence of a DS [`InvalidProof::HashBudget`]).
 //!
 //! # Not here
 //!
@@ -252,6 +254,10 @@ pub enum InvalidProof {
     NotAWildcardExpansion,
     /// More SHA-1 invocations than [`DenialConfig::hash_budget`] allows.
     HashBudget,
+    /// The NSEC3 iteration count is more than the hash budget pays for even once, so nothing can be hashed, and the
+    /// name is not the zone's apex: nothing rules out that a delegation between the apex and the name hands it to
+    /// another zone, so a record of this zone proves nothing about it (RFC 5155 section 8).
+    UnaffordableBelowApex,
     /// The NSEC3 records disagree on the hash algorithm, iterations or salt (RFC 5155 section 8.2 lets a validator
     /// treat that as bogus).
     MixedNsec3Parameters,
@@ -290,6 +296,9 @@ impl InvalidProof {
                 "the RRSIG Labels field does not show a wildcard expansion"
             }
             Self::HashBudget => "the NSEC3 hash budget ran out",
+            Self::UnaffordableBelowApex => {
+                "NSEC3 iterations too costly to check, for a name below the zone apex"
+            }
             Self::MixedNsec3Parameters => "NSEC3 records with different parameters",
             Self::UnknownHashAlgorithm => "NSEC3 records with an unknown hash algorithm",
             Self::NoClosestEncloser => "no closest encloser is proved",

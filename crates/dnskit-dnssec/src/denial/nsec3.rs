@@ -415,6 +415,12 @@ pub(super) fn denial(
         Err(Denial::IterationsTooHigh { .. }) if qtype == types::DS => {
             Denial::Invalid(InvalidProof::HashBudget)
         }
+        // Nothing can be hashed, so the records cannot be tied to the name. At the apex that is all right: no other
+        // zone holds it, and the signature has verified (RFC 9276 3.2). Below it a delegation could be hiding a Secure
+        // child, and any signed NSEC3 record of the zone would stand for the denial (RFC 5155 8).
+        Err(Denial::IterationsTooHigh { .. }) if qname != ctx.zone => {
+            Denial::Invalid(InvalidProof::UnaffordableBelowApex)
+        }
         Err(d) => d,
         Ok(mut ring) => {
             let proof = ring.prove(qname, qtype).unwrap_or_else(Denial::Invalid);
@@ -426,6 +432,10 @@ pub(super) fn denial(
 /// The proof that a wildcard expansion had no closer name, from NSEC3 records.
 pub(super) fn answer(ctx: &Context<'_>, recs: &[&Nsec3Record], next_closer: &Name) -> Denial {
     match Ring::new(ctx, recs) {
+        // A wildcard expansion is below the apex by construction: see `denial`.
+        Err(Denial::IterationsTooHigh { .. }) => {
+            Denial::Invalid(InvalidProof::UnaffordableBelowApex)
+        }
         Err(d) => d,
         Ok(mut ring) => {
             let proof = ring.answer(next_closer).unwrap_or_else(Denial::Invalid);

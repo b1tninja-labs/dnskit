@@ -708,7 +708,10 @@ fn iteration(
         let mut roomy = cfg.clone();
         roomy.hash_budget = cfg.hash_budget.saturating_mul(4).saturating_add(100_000);
         let d = timed(&|| prove_denial(&case.zone, &qname, qtype, &records, &roomy));
-        let unaffordable = matches!(a, Denial::IterationsTooHigh { .. });
+        let unaffordable = matches!(
+            a,
+            Denial::IterationsTooHigh { .. } | Denial::Invalid(InvalidProof::UnaffordableBelowApex)
+        );
         if a != d && a != Denial::Invalid(InvalidProof::HashBudget) && !unaffordable {
             problems.push(format!("a bigger hash budget changed {a:?} to {d:?}"));
         }
@@ -917,15 +920,19 @@ fn a_hash_flood_is_refused_before_any_hashing_at_the_default_limits() {
     let qname = deep("example.", 120);
     let started = Instant::now();
     let d = prove_denial(&zone, &qname, Type::A, &records, &DenialConfig::default());
+    // Below the apex nothing can be tied to the name without hashing: refused, not Insecure.
+    assert_eq!(d, Denial::Invalid(InvalidProof::UnaffordableBelowApex));
+    let w = prove_wildcard_answer(&zone, &qname, 2, &records, &DenialConfig::default());
+    assert_eq!(w, Denial::Invalid(InvalidProof::UnaffordableBelowApex));
+    // At the apex no other zone can hold the name, and the answer is Insecure at once.
+    let at_apex = prove_denial(&zone, &zone, Type::A, &records, &DenialConfig::default());
     assert_eq!(
-        d,
+        at_apex,
         Denial::IterationsTooHigh {
             iterations: 65535,
             limit: 50
         }
     );
-    let w = prove_wildcard_answer(&zone, &qname, 2, &records, &DenialConfig::default());
-    assert!(matches!(w, Denial::IterationsTooHigh { .. }), "{w:?}");
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "{:?}",

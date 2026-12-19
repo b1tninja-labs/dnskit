@@ -499,8 +499,16 @@ fn too_many_iterations_are_insecure_before_any_hashing() {
     let recs = pick3(&zone, &["0p9m", "b4um", "35mt"]);
     let mut strict = DenialConfig::default();
     strict.max_nsec3_iterations = 10;
-    // No hash budget at all: the answer is given without spending any.
+    // No hash budget at all: the answer for the apex is given without spending any. Below the apex nothing can be tied
+    // to the name without hashing, so it is refused (a delegation could hide a Secure child).
     strict.hash_budget = 0;
+    assert_eq!(
+        prove_denial(&n("example."), &n("example."), Type(A), &recs, &strict),
+        Denial::IterationsTooHigh {
+            iterations: 12,
+            limit: 10
+        }
+    );
     assert_eq!(
         prove_denial(
             &n("example."),
@@ -509,10 +517,7 @@ fn too_many_iterations_are_insecure_before_any_hashing() {
             &recs,
             &strict
         ),
-        Denial::IterationsTooHigh {
-            iterations: 12,
-            limit: 10
-        }
+        invalid(InvalidProof::UnaffordableBelowApex)
     );
     // The limit is inclusive.
     strict.max_nsec3_iterations = 12;
@@ -540,19 +545,20 @@ fn too_many_iterations_are_insecure_before_any_hashing() {
         })
         .collect();
     assert_eq!(
-        deny("example.", "a.c.x.w.example.", A, &huge),
+        deny("example.", "example.", A, &huge),
         Denial::IterationsTooHigh {
             iterations: u16::MAX,
             limit: 50
         }
     );
-    // The same for wildcard answers.
+    assert_eq!(
+        deny("example.", "a.c.x.w.example.", A, &huge),
+        invalid(InvalidProof::UnaffordableBelowApex)
+    );
+    // A wildcard answer is below the apex by construction.
     assert_eq!(
         prove_wildcard_answer(&n("example."), &n("a.z.w.example."), 2, &huge, &cfg()),
-        Denial::IterationsTooHigh {
-            iterations: u16::MAX,
-            limit: 50
-        }
+        invalid(InvalidProof::UnaffordableBelowApex)
     );
 }
 

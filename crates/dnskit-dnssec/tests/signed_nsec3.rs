@@ -272,17 +272,20 @@ fn a_real_insecure_delegation_under_high_iterations_is_still_insecure() {
 
 #[test]
 fn a_ds_proof_too_costly_to_check_is_bogus_and_another_denial_is_insecure() {
-    // 20000 iterations are over the hash budget of one proof: nothing can be related to the name. A denial of data is
-    // Insecure as before; a DS proof, which decides whether a secure child stays secure, fails closed (RFC 9276 3.2
-    // allows SERVFAIL).
+    // 20000 iterations are over the hash budget of one proof: nothing can be related to the name. A denial of data at
+    // the apex is Insecure, since no other zone can hold the name. Below it, and for a DS proof, which decides whether
+    // a secure child stays secure, it fails closed (RFC 9276 3.2 allows SERVFAIL): a delegation could be hiding a
+    // Secure child (see `signed_nsec3_unaffordable.rs`).
     let w = high_iteration_world(20_000);
     let mut net = w.net(&["nx.ex"]);
     let mut v = validator(anchor_dnskey(w.zone("ex")));
-    let got = ask(&mut net, &mut v, "nx.ex", Type::A, SIGN_NOW).unwrap();
+    let got = ask(&mut net, &mut v, "ex", Type::AAAA, SIGN_NOW).unwrap();
     assert_eq!(
         got.security,
         Security::Insecure(InsecureReason::Nsec3Iterations)
     );
+    let r = ask(&mut net, &mut v, "nx.ex", Type::A, SIGN_NOW);
+    assert!(matches!(bogus(r), BogusReason::DenialProof { .. }));
     let r = ask(&mut net, &mut v, "www.ins.ex", Type::A, SIGN_NOW);
     assert!(matches!(bogus(r), BogusReason::DenialProof { .. }));
 }

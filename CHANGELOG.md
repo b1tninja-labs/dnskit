@@ -199,6 +199,11 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit-dnssec`: `Validated::ttl_cap` of a Secure negative answer is also limited by the SOA's MINIMUM field, so it is
   the lesser of the MINIMUM, the SOA's TTL and the signature lifetimes, as for an Insecure one (RFC 2308 3 and 5,
   RFC 9077 3). Only the SOA's own TTL bounded it before.
+- `dnskit-dnssec`: NSEC3 records whose iteration count is more than the hash budget can pay for even once (16384 by
+  default) no longer stand for the denial of any name. A signed NSEC3 record of an ancestor zone, replayed as the
+  negative answer for a name of a Secure child zone (or as the proof of a wildcard expansion), made the answer Insecure
+  (`Nsec3Iterations`) and hid the child's Secure data. Such a count is now Insecure only for the zone's own apex, and
+  Bogus below it (`InvalidProof::UnaffordableBelowApex`, new). RFC 9276 3.2 permits SERVFAIL for these counts.
 
 ## [0.1.1] - 2026-12-06
 
