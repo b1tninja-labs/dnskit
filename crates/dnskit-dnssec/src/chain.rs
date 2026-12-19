@@ -7,6 +7,7 @@ use core::fmt;
 use dnskit::client::stub::Failure;
 use dnskit::wire::{Class, Name, Record, Type};
 
+use crate::algorithm::AlgorithmStatus;
 use crate::canonical::CanonicalError;
 use crate::keys::usable_ds;
 use crate::names;
@@ -105,6 +106,33 @@ impl TrustAnchors {
             .filter(|z| names::at_or_below(name, z))
             .max_by_key(|z| names::label_count(z))
             .cloned()
+    }
+
+    /// The zones whose anchors this `policy` cannot use at all: each DS anchor has an algorithm or digest type that is
+    /// unsupported (or a SHA-1 algorithm while [`Policy::allow_sha1_signatures`] is off), and each DNSKEY anchor an
+    /// algorithm that is not supported (RFC 6840 5.2). Such a zone would be taken for unsigned and so Insecure, which
+    /// for a trust anchor the operator chose fails open; [`crate::Validator::new`] refuses them. A zone with one usable
+    /// anchor among others is not listed, as when the root carries a key of a later algorithm in a rollover.
+    #[must_use]
+    pub fn unusable_zones(&self, policy: &Policy) -> Vec<Name> {
+        let mut out: Vec<Name> = Vec::new();
+        for zone in self.anchors.iter().map(TrustAnchor::zone) {
+            if out.contains(zone) {
+                continue;
+            }
+            let here = self.at(zone);
+            let trust = KeyTrust::from_anchors(&here);
+            let key_usable = trust.keys.iter().any(|k| {
+                matches!(
+                    policy.algorithm_status(k.algorithm),
+                    AlgorithmStatus::Supported(_)
+                )
+            });
+            if !key_usable && usable_ds(&trust.ds, policy).is_empty() {
+                out.push(zone.clone());
+            }
+        }
+        out
     }
 
     /// Whether some anchor is for a strict ancestor of `zone`.

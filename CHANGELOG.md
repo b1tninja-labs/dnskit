@@ -140,6 +140,12 @@ All notable changes to this project are recorded here. The format follows
   `LimitKind::Rrset`); identical records count once.
 - `dnskit-dnssec::denial`: the verdict of NSEC3 records no longer depends on their order in the response. Records that
   overlap and disagree on Opt-Out gave Secure in one order and Insecure in the other; the Opt-Out record now decides.
+- `dnskit-dnssec`: `Validator::new` refuses a zone whose trust anchors the policy cannot use at all (a DS anchor with an
+  unsupported algorithm or digest type, a DNSKEY anchor of an unsupported algorithm): `ValidatorError::UnusableAnchor`,
+  with `TrustAnchors::unusable_zones` naming them. The zone was silently Insecure, which fails open.
+- `dnskit-dnssec`: docs: `Validated::response` is the resolver's unauthenticated message; the design no longer says
+  Ed25519 awaits a `cryptokit` release or that Ed448 is unsupported (both verify). The signed DNAME placeholder test is
+  an integration test (`tests/signed_answers.rs`) with the rewritten-CNAME and bad-signature cases.
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.

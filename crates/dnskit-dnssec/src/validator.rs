@@ -103,6 +103,10 @@ pub enum ValidatorError {
     NoTcp,
     /// The stub's policy has no OPT record: DO travels in it.
     NoEdns,
+    /// A zone's trust anchors are all ones the policy cannot use (an unsupported algorithm or digest type): the zone
+    /// would be taken for unsigned and every name under it Insecure, which for an anchor the operator chose fails
+    /// open. [`crate::TrustAnchors::unusable_zones`] names the zones.
+    UnusableAnchor,
 }
 
 impl fmt::Display for ValidatorError {
@@ -110,6 +114,9 @@ impl fmt::Display for ValidatorError {
         f.write_str(match self {
             Self::NoTcp => "a validator needs TCP for truncated replies",
             Self::NoEdns => "a validator needs an OPT record to carry DO",
+            Self::UnusableAnchor => {
+                "a trust anchor uses an algorithm or digest this validator cannot"
+            }
         })
     }
 }
@@ -158,7 +165,10 @@ pub struct Validated {
     /// The answer's records in order, each CNAME link and then the RRset asked for, without RRSIGs. Empty for a
     /// negative answer.
     pub records: Vec<Record>,
-    /// The response the chain ended in, as the resolver sent it.
+    /// The response the chain ended in, as the resolver sent it. **Nothing in it is authenticated.** It is the raw
+    /// message of the resolver: its authority and additional sections, its AD bit, its response code and the addresses
+    /// parsed from it may all be forged or may not be what `records` says. Read the answer from [`Self::records`],
+    /// [`Self::kind`] and [`Self::security`], never from this field; it is kept for diagnostics.
     pub response: Response,
     /// The most seconds the result may be kept: the least of the TTLs and signature lifetimes it rests on.
     pub ttl_cap: u32,
@@ -272,7 +282,8 @@ impl Validator {
     /// A validator over `stub` with `anchors`. With no anchors every name is Insecure.
     ///
     /// # Errors
-    /// [`ValidatorError`]: the stub's policy is one a validator cannot use.
+    /// [`ValidatorError`]: the stub's policy is one a validator cannot use, or a zone's trust anchors are all unusable
+    /// under `config.policy`.
     pub fn new(
         stub: StubResolver,
         anchors: TrustAnchors,
@@ -283,6 +294,9 @@ impl Validator {
         }
         if stub.policy().edns_payload.is_none() {
             return Err(ValidatorError::NoEdns);
+        }
+        if !anchors.unusable_zones(&config.policy).is_empty() {
+            return Err(ValidatorError::UnusableAnchor);
         }
         Ok(Self {
             zones: TtlCache::new(config.cache_capacity),

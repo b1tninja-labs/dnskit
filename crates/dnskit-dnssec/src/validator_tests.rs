@@ -914,14 +914,6 @@ fn a_dname_that_is_not_one_name_is_bogus() {
 }
 
 #[test]
-#[ignore = "needs tests/common/signer.rs"]
-fn a_signed_dname_with_an_unsigned_cname_validates_end_to_end() {
-    // TODO: build a secure zone with a DNAME at its apex, sign it, and check the CNAME is accepted unsigned, and that a
-    // rewritten CNAME or a DNAME with a bad signature is Bogus.
-    todo!("needs tests/common/signer.rs");
-}
-
-#[test]
 fn dname_substitution_follows_the_table_of_rfc_6672_2_2() {
     let sub =
         |q: &str, o: &str, t: &str| dname_substitute(&n(q), &n(o), &n(t)).map(|x| x.to_string());

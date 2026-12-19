@@ -110,6 +110,10 @@ the validator for DANE before its stage 5 is done.
 
 - No DNAME: an answer with one is Bogus (`DnameUnsupported`) rather than followed unvalidated.
 - No RFC 5011 rollover and no anchor storage; anchors are the caller's.
+- `Validated::response` is the resolver's raw message, unauthenticated: its AD bit, authority and additional sections and
+  parsed addresses are not to be read as authenticated. Use `records`, `kind` and `security`.
+- A trust anchor the policy cannot use (an unsupported algorithm or digest type) is refused by `Validator::new` as
+  `ValidatorError::UnusableAnchor`, not taken for an Insecure zone.
 - Signature algorithms: 8, 10, 13, 14, 15 and 16 verify as `cryptokit` allows; 5 and 7 only with `allow_sha1_signatures`;
   1, 3, 6 and 12 never; the others are unsupported, which makes a zone signed only with them Insecure, as RFC 6840
   section 5.2 says. DS digests 2 and 4, and 1 only where there is no SHA-256 DS. The authority is `Policy::algorithm_status`.

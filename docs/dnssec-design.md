@@ -71,9 +71,8 @@ The IANA registry is the authority (RFC 9904).
 
 | Numbers | Plan |
 |---|---|
-| 8, 10, 13, 14 | Published `cryptokit` 0.1.0 |
-| 15 (Ed25519) | Needs a `cryptokit` release |
-| 16 (Ed448) | Unsupported |
+| 8, 10, 13, 14 | `cryptokit` (git revision pinned in `Cargo.toml`) |
+| 15 (Ed25519), 16 (Ed448) | Supported: verified through the same `cryptokit` revision (RFC 8080), tested by `tests/signed_algorithms.rs` |
 | 5, 7 (SHA-1) | Implemented, off by default (RFC 9905 section 2) |
 | 1, 3, 6, 12 | Never |
 | 17, 18, 19, 23 | Unsupported |
@@ -114,7 +113,7 @@ errors, never "no such domain". It needs validated negative answers for TLSA and
 | 4. NXDOMAIN, NODATA, wildcard, DNAME | about 1500 | A complete validator |
 | 5. Hostile zones, fuzz corpus, registry check, live interoperability, docs | about 1000 | Publishable |
 | 6. `smtpkit` integration | about 300 | DANE without a trusted resolver |
-| 7. Ed25519 | about 100 | After the `cryptokit` release |
+| 7. Ed25519 | about 100 | Done with stage 2: Ed25519 and Ed448 verify with the pinned `cryptokit` revision |
 
 Do not publish it, or rely on it for DANE, before stage 5.
 
@@ -134,6 +133,6 @@ zones signed in the tests.
 | SHA-1 signatures | Off by default; turning them on is reported as a departure |
 | NSEC3 iterations | Compute up to 50, Insecure above for a proof that holds. Zero follows RFC 9276 more strictly and loses DANE on zones that do not comply |
 | Root anchor | Ship one the caller can replace, checked at each release against IANA's file (RFC 9718) |
-| Ed25519 | Release `cryptokit` with it first; until then those zones are Insecure |
+| Ed25519, Ed448 | Supported through the pinned `cryptokit` revision; they were Insecure while `cryptokit` lacked them |
 | Clock skew | Zero by default, with a setting |
 | `smtpkit` | Keep the upstream-AD mode; local validation is opt-in |

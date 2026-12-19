@@ -8,7 +8,7 @@ use common::net::validator;
 use common::signer::{
     Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, edit_rrsigs, message, strip_rrsigs,
 };
-use dnskit::wire::Type;
+use dnskit::wire::{Rdata, Type};
 use dnskit_dnssec::{AnswerKind, BogusReason, InsecureReason, Security, ValidationError};
 
 /// `net.` signed, `ex.net.` and `ex2.net.` signed below it, `plain.net.` an unsigned delegation.
@@ -166,4 +166,71 @@ fn a_signed_dname_and_its_synthesised_cname_validate() {
     assert_eq!(got.security, Security::Secure);
     assert_eq!(got.final_name, name("www.target.ex.net"));
     assert!(got.records.iter().any(|r| r.rtype() == Type::A));
+}
+
+/// `ex.net.` with a DNAME at `d.ex.net.`, asked for `www.d.ex.net.`: the answer holds the signed DNAME and the CNAME the
+/// server made from it, which nothing signs (RFC 6672 5.3.1).
+fn dname_world() -> World {
+    World::new().with(
+        ZoneBuilder::new("ex.net", Alg::EcdsaP256, 53)
+            .dname("d.ex.net", "target.ex.net")
+            .a("www.target.ex.net", [192, 0, 2, 5])
+            .a("www.other.ex.net", [192, 0, 2, 6])
+            .build(),
+    )
+}
+
+#[test]
+fn a_dname_answer_carries_a_signed_dname_and_an_unsigned_cname() {
+    // The shape the tests below change: the CNAME has no RRSIG, and the answer is Secure all the same.
+    let w = dname_world();
+    let net = w.net(&["www.d.ex.net"]);
+    let m = message(&net, "www.d.ex.net", Type::A);
+    assert!(m.answers.iter().any(|r| r.rtype() == Type::CNAME));
+    assert!(!m.answers.iter().any(|r| {
+        r.rtype() == dnskit_dnssec::types::RRSIG
+            && dnskit_dnssec::Rrsig::from_rdata(&r.rdata)
+                .is_ok_and(|s| s.type_covered == Type::CNAME)
+    }));
+    let mut net = net;
+    let mut v = validator(anchor_dnskey(w.zone("ex.net")));
+    let got = ask(&mut net, &mut v, "www.d.ex.net", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(got.security, Security::Secure);
+}
+
+#[test]
+fn a_cname_that_is_not_what_the_signed_dname_implies_is_bogus() {
+    let w = dname_world();
+    let mut net = w.net(&["www.d.ex.net"]);
+    let mut m = message(&net, "www.d.ex.net", Type::A);
+    for r in &mut m.answers {
+        if let Rdata::Cname(t) = &mut r.rdata {
+            *t = name("www.other.ex.net");
+        }
+    }
+    net.put(&m);
+    let mut v = validator(anchor_dnskey(w.zone("ex.net")));
+    let r = ask(&mut net, &mut v, "www.d.ex.net", Type::A, SIGN_NOW);
+    assert!(matches!(bogus(r), BogusReason::DnameMismatch { .. }));
+}
+
+#[test]
+fn a_dname_with_a_bad_signature_is_bogus_whatever_its_cname_says() {
+    let w = dname_world();
+    let mut net = w.net(&["www.d.ex.net"]);
+    let mut m = message(&net, "www.d.ex.net", Type::A);
+    edit_rrsigs(&mut m.answers, common::signer::DNAME, |s| {
+        let last = s.signature.len() - 1;
+        s.signature[last] ^= 1;
+    });
+    net.put(&m);
+    let mut v = validator(anchor_dnskey(w.zone("ex.net")));
+    let r = ask(&mut net, &mut v, "www.d.ex.net", Type::A, SIGN_NOW);
+    assert!(matches!(
+        bogus(r),
+        BogusReason::SignatureInvalid {
+            rtype: common::signer::DNAME,
+            ..
+        }
+    ));
 }
