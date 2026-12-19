@@ -22,9 +22,11 @@
 
 mod algorithm;
 mod canonical;
+mod chain;
 mod crypto;
 mod error;
 mod keys;
+mod names;
 mod policy;
 mod records;
 mod time;
@@ -34,6 +36,10 @@ pub use algorithm::{Algorithm, AlgorithmStatus, DigestType};
 pub use canonical::{
     CanonicalError, CanonicalRrset, canonical_name_cmp, canonical_rdata, canonical_rrset,
     signed_data, signing_owner,
+};
+pub use chain::{
+    BogusReason, Budget, IndeterminateReason, InsecureReason, KeyTrust, KeyTrustFailure, LimitKind,
+    SecureZone, TrustAnchor, TrustAnchors, ZoneStatus, combine_any_success, validate_dnskey_set,
 };
 pub use error::ParseError;
 pub use keys::{ds_digest, usable_ds};

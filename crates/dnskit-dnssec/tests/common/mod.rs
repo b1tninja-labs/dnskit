@@ -1,6 +1,8 @@
 //! Helpers and the key material of the RFC test vectors, shared by the integration tests.
 #![allow(dead_code)]
 
+pub mod capture;
+
 use dnskit::wire::{Class, Name, Rdata, Record, Ttl, Type};
 use dnskit_dnssec::{Dnskey, Rrsig, types};
 
