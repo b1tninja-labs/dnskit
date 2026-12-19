@@ -9,6 +9,11 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f7056dfee90262eb8022462ddd5116c8df3d080a66a09d3970cb8b5cc77e6d4"
 
 [[package]]
+name = "cryptokit"
+version = "0.1.0"
+source = "git+https://github.com/b1tninja-labs/cryptokit.git?rev=7af179e4dd7460fdaf505148581708e5308fa56d#7af179e4dd7460fdaf505148581708e5308fa56d"
+
+[[package]]
 name = "dnskit"
 version = "0.1.1"
 
@@ -23,6 +28,7 @@ dependencies = [
 name = "dnskit-dnssec"
 version = "0.1.1"
 dependencies = [
+ "cryptokit",
  "dnskit",
 ]
 

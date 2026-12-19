@@ -115,7 +115,7 @@ pub struct Rrsig {
     pub labels: u8,
     /// The TTL of the RRset as signed.
     pub original_ttl: u32,
-    /// Signature expiration, seconds since the epoch modulo 2^32, to be compared with serial number arithmetic (RFC 4034 3.1.5).
+    /// Signature expiration, seconds since the epoch modulo 2^32, compared with [`crate::serial_le`] (RFC 4034 3.1.5).
     pub expiration: u32,
     /// Signature inception, as `expiration`.
     pub inception: u32,

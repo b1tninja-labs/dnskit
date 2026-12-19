@@ -12,5 +12,9 @@ publish = false
 [dependencies]
 dnskit = { version = "0.1.1", path = "../dnskit" }
 
+# The first-party cryptographic primitives. Not on crates.io yet, so pinned to a revision. Only the features the DNSSEC
+# algorithms need: SHA-1 (RSASHA1 and DS digest 1), SHA-2, RSA, ECDSA P-256 and P-384, Ed25519 and Ed448.
+cryptokit = { git = "https://github.com/b1tninja-labs/cryptokit.git", rev = "7af179e4dd7460fdaf505148581708e5308fa56d", default-features = false, features = ["sha1", "sha2", "rsa", "ecc", "ed25519", "ed448"] }
+
 [lints]
 workspace = true
