@@ -136,6 +136,8 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit-dnssec`: a DS asked for directly at an insecure delegation (or at a name that is no delegation) is a no data
   answer, Secure with an NSEC or NSEC3 proof and Insecure under an Opt-Out span. It was Bogus ("not of the kind asked
   for") (RFC 4035 3.1.4.1, RFC 5155 8.6, RFC 6840 4.4).
+- `dnskit-dnssec`: the limit of 8 DS records in a delegation's set is enforced (`Limits::max_ds`, `Bogus` with
+  `LimitKind::Rrset`); identical records count once.
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.

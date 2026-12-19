@@ -1422,10 +1422,16 @@ impl Validation {
                 if ver.wildcard_expanded {
                     return Err(BogusReason::WildcardWithoutProof.into());
                 }
-                let ds = set
-                    .iter()
-                    .filter_map(|r| Ds::from_rdata(&r.rdata).ok())
-                    .collect();
+                // Identical records are one (RFC 4034 6.3); a set of more distinct ones than the limit is hostile.
+                let mut ds: Vec<Ds> = Vec::new();
+                for d in set.iter().filter_map(|r| Ds::from_rdata(&r.rdata).ok()) {
+                    if !ds.contains(&d) {
+                        ds.push(d);
+                    }
+                }
+                if ds.len() > v.config.policy.limits.max_ds {
+                    return Err(BogusReason::Limit(LimitKind::Rrset).into());
+                }
                 Ok(DsOutcome::Has {
                     ds,
                     ttl: ver.ttl_cap.min(zone.ttl_cap),

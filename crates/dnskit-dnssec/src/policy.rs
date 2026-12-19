@@ -43,6 +43,9 @@ pub struct Limits {
     pub max_rrsigs: usize,
     /// The most DNSKEY records in the set passed in: 16.
     pub max_dnskeys: usize,
+    /// The most distinct DS records in a delegation's DS RRset: 8. Identical records count once (RFC 4034 6.3). The
+    /// validator refuses a larger set as [`crate::LimitKind::Rrset`].
+    pub max_ds: usize,
     /// The most DNSKEYs that may share an owner name, algorithm and key tag (RFC 4034 appendix B says tags collide)
     /// before an RRSIG naming them is refused: 2.
     pub max_keys_per_tag: usize,
@@ -59,6 +62,7 @@ impl Default for Limits {
             max_records: 256,
             max_rrsigs: 8,
             max_dnskeys: 16,
+            max_ds: 8,
             max_keys_per_tag: 2,
             max_verifications: 32,
         }

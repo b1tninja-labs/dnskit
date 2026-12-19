@@ -11,8 +11,8 @@ use common::signer::{
 };
 use dnskit::wire::Type;
 use dnskit_dnssec::{
-    AnswerKind, BogusReason, Ds, InsecureReason, KeyTrustFailure, Security, SignatureProblem,
-    ValidationError, Validator, VerifyError, types,
+    AnswerKind, BogusReason, Ds, InsecureReason, KeyTrustFailure, LimitKind, Security,
+    SignatureProblem, ValidationError, Validator, VerifyError, types,
 };
 
 fn child() -> ZoneBuilder {
@@ -402,4 +402,40 @@ fn a_repeated_dnskey_in_a_signed_set_is_one_key_and_poisons_nothing() {
             .unwrap();
         assert_eq!(got.security, Security::Secure, "{repeats}");
     }
+}
+
+#[test]
+fn a_ds_set_over_eight_distinct_records_is_a_limit_and_repeats_are_one_record() {
+    // The design limits a DS set to 8 (docs/dnssec-design.md, "Limits"). Identical records are one record (RFC 4034
+    // 6.3), so nine copies of a DS are not nine.
+    let with = |distinct: usize, copies: usize| {
+        let c = child().build();
+        let good = c.ds(2).unwrap();
+        let mut all = vec![good.clone()];
+        for i in 1..distinct {
+            let mut d = good.clone();
+            d.digest[0] ^= u8::try_from(i).unwrap();
+            all.push(d);
+        }
+        world_with(c, |p, _| {
+            let p = p.delegate_insecure("ex.net");
+            (0..copies)
+                .flat_map(|_| all.iter())
+                .fold(p, |p, d| p.ds("ex.net", d))
+        })
+    };
+    assert_eq!(
+        ask_a(&with(8, 1), SIGN_NOW).unwrap().security,
+        Security::Secure,
+        "eight is the limit"
+    );
+    assert_eq!(
+        ask_a(&with(1, 9), SIGN_NOW).unwrap().security,
+        Security::Secure,
+        "nine copies of one"
+    );
+    assert_eq!(
+        bogus(ask_a(&with(9, 1), SIGN_NOW)),
+        BogusReason::Limit(LimitKind::Rrset)
+    );
 }
