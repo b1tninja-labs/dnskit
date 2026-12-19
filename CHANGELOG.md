@@ -120,6 +120,8 @@ All notable changes to this project are recorded here. The format follows
   jumped ahead of the monotonic clock), and an entry or remembered failure stored at a later monotonic time than the
   present one counts as expired. `now` must still advance with real time: a caller passing zero every time gets no
   expiry from it.
+- `dnskit-dnssec`: a zone rebuilt from a cached DS no longer takes the DS's original lifetime but what it has left, so
+  it cannot outlive the DS signature (RFC 4035 5.3.3).
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.

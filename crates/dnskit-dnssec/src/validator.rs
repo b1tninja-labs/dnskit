@@ -228,6 +228,21 @@ impl DsOutcome {
             Self::Has { ttl, .. } | Self::Insecure { ttl, .. } | Self::NoCut { ttl } => *ttl,
         }
     }
+
+    /// The same outcome with at most `left` seconds to live: what a cached one has left, not what it began with.
+    fn capped(self, left: u32) -> Self {
+        match self {
+            Self::Has { ds, ttl } => Self::Has {
+                ds,
+                ttl: ttl.min(left),
+            },
+            Self::Insecure { reason, ttl } => Self::Insecure {
+                reason,
+                ttl: ttl.min(left),
+            },
+            Self::NoCut { ttl } => Self::NoCut { ttl: ttl.min(left) },
+        }
+    }
 }
 
 /// The trust anchors, the stub resolver and the caches that validations share.
@@ -1322,8 +1337,10 @@ impl Validation {
             return Ok(o.clone());
         }
         let unix = self.unix();
-        if let Some((o, _)) = v.delegations.get(name, self.now, unix) {
-            let o = o.clone();
+        if let Some((o, left)) = v.delegations.get(name, self.now, unix) {
+            // What is left of its life, not what it began with: a zone built from it must not outlive the DS's
+            // signature (RFC 4035 5.3.3).
+            let o = o.clone().capped(left);
             self.ds_memo.insert(name.clone(), o.clone());
             return Ok(o);
         }

@@ -6,7 +6,9 @@ mod common;
 
 use common::name;
 use common::net::{Net, secs, validator};
-use common::signer::{Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, edit_rrsigs, message};
+use common::signer::{
+    Alg, SIGN_NOW, World, Zone, ZoneBuilder, anchor_dnskey, edit_rrsigs, message,
+};
 use dnskit::wire::Type;
 use dnskit_dnssec::{
     BogusReason, KeyTrustFailure, Security, SignatureProblem, ValidationError, Validator,
@@ -113,5 +115,52 @@ fn a_remembered_failure_is_not_held_against_a_clock_that_went_back() {
     assert!(
         net.asked.len() > asked,
         "asked again: the entry came from a later time"
+    );
+}
+
+#[test]
+fn a_zone_rebuilt_from_an_aged_ds_does_not_outlive_the_ds_signature() {
+    // The DS RRset of `ex.net.` is signed until SIGN_NOW+1000 and the child's keys until +500. At 600 s the zone has
+    // expired and is rebuilt from the cached DS, which has 400 s left; the new entry must not be given the DS's whole
+    // original lifetime, which would carry it past the signature's end.
+    let ex = |keys_until: u32| {
+        ZoneBuilder::new("ex.net", Alg::EcdsaP256, 72)
+            .a("www.ex.net", [192, 0, 2, 2])
+            .key_validity(SIGN_NOW - 100, keys_until)
+            .build()
+    };
+    let parent = |child: &Zone| {
+        ZoneBuilder::new("net", Alg::EcdsaP384, 73)
+            .data_validity(SIGN_NOW - 100, SIGN_NOW + 1000)
+            .delegate(child)
+            .build()
+    };
+    let (short, long) = (ex(SIGN_NOW + 500), ex(SIGN_NOW + 100_000));
+    let w1 = World::new().with(parent(&short)).with(short);
+    let w2 = World::new().with(parent(&long)).with(long);
+    let mut v = validator(anchor_dnskey(w1.zone("net")));
+    let mut net = w1.net(&[]);
+    assert_eq!(
+        at(&mut net, &mut v, "www.ex.net", Type::A, 0, SIGN_NOW)
+            .unwrap()
+            .security,
+        Security::Secure
+    );
+    let mut net = w2.net(&[]);
+    let got = at(&mut net, &mut v, "www.ex.net", Type::A, 600, SIGN_NOW + 600).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    assert!(got.ttl_cap <= 400, "{}", got.ttl_cap);
+    // The DS signature ended at 1000 s. Nothing at 1100 s may rest on it.
+    let r = at(
+        &mut net,
+        &mut v,
+        "www.ex.net",
+        Type::A,
+        1100,
+        SIGN_NOW + 1100,
+    );
+    assert!(
+        matches!(bogus(r), BogusReason::DsInvalid { .. }),
+        "the expired DS is not used from the cache"
     );
 }
