@@ -190,6 +190,7 @@ impl Default for Policy {
 
 /// Something a [`Policy`] does against an RFC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Departure {
     /// More than three sends per server and transport (RFC 9520 3.1, MUST NOT).
     TooManyAttempts,
@@ -263,6 +264,7 @@ impl Policy {
 
 /// A policy or server count that cannot be used at all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PolicyError {
     /// There is no server to ask.
     NoServers,
@@ -323,6 +325,7 @@ pub struct Answer {
 
 /// Why there is no answer. All are temporary: asking again later may work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Failure {
     /// Every attempt on every server went unanswered or was unusable. `rcode` is the last refusal seen, if any.
     NoAnswer {
@@ -361,6 +364,7 @@ pub enum Step {
 
 /// What a [`RawResolution`] could not be started for.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum RawError {
     /// The question cannot be asked.
     Query(Error),

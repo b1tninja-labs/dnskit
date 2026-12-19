@@ -4,6 +4,7 @@ use crate::wire::Name;
 
 /// A special-use name a resolver handles itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SpecialUse {
     /// `onion.` and below: resolved through Tor or answered NXDOMAIN (RFC 7686 2).
     Onion,

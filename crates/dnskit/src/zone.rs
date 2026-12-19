@@ -233,6 +233,7 @@ pub struct ZoneError {
 
 /// What is wrong with a zone (`zone.validate`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ZoneErrorKind {
     /// The apex has no SOA.
     MissingSoa,
@@ -301,6 +302,7 @@ pub struct ZoneWarning {
 
 /// The warnings a load can raise.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ZoneWarningKind {
     /// A label with an octet outside letters, digits, `-` and `_`. Legal (RFC 2181 11), so only a warning.
     UnusualLabel,

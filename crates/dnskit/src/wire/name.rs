@@ -300,6 +300,7 @@ pub(super) struct Compressor {
 
 /// Why [`Name::from_presentation`] refused a string.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PresentationError {
     /// A backslash with nothing after it, or digits that are not three making at most 255.
     BadEscape,

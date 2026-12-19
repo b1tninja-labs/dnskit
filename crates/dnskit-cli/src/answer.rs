@@ -102,6 +102,8 @@ fn warning_text(w: &dnskit::zone::ZoneWarning) -> String {
         ZoneWarningKind::TargetHasNoAddress { rtype, target } => {
             target_text(*rtype, target, "has no address record")
         }
+        // `ZoneWarningKind` is `#[non_exhaustive]`: a warning a later `dnskit` adds is still shown.
+        other => format!("{other:?}"),
     };
     format!("warning: {}: {why}\n", render::name_text(&w.owner))
 }

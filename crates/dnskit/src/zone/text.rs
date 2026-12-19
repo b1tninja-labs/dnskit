@@ -78,6 +78,7 @@ pub enum NameProblem {
 
 /// What is wrong with a master-file text.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TextErrorKind {
     /// The input is longer than [`MAX_INPUT_LEN`].
     InputTooLarge,

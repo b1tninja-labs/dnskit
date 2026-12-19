@@ -23,8 +23,8 @@ entries below say more.
   malformed SRV or a TLSA under three octets no longer decodes.
 - **`zone::ZoneWarningKind` has three new variants** (`MissingApexNs`, `TargetIsAlias`, `TargetHasNoAddress`),
   **`zone::ZoneErrorKind` three** (`BadRdata`, `RrsetTooLarge`, `TooManyNodes`) and **`zone::text::TextErrorKind` five**
-  (`RefusedType`, `BadHex`, `GenericLengthMismatch`, `GenericTooLong`, `BadRdata`). None is `#[non_exhaustive]`, so an
-  exhaustive `match` on any of them fails to compile: add the arms or `_`. `Zone::warnings` returns more entries for
+  (`RefusedType`, `BadHex`, `GenericLengthMismatch`, `GenericTooLong`, `BadRdata`). All three are now `#[non_exhaustive]`
+  (see below), so a `match` on any of them needs a `_` arm whatever 0.1.0 code had; add the new arms too if you handle them. `Zone::warnings` returns more entries for
   zones that load as before.
 - **`client::Response` has a new private field (`ttl_cap`).** A struct literal or functional update outside the crate
   no longer compiles. Build it with `Response::parse`, `parse_with_ttl_cap`, `from_message` or `from_message_with_ttl_cap`.
@@ -56,6 +56,11 @@ entries below say more.
   SRV and TLSA records in their own form (a TLSA with no association data in the generic `\# 3 ...` form), print the new
   zone warnings; `encode-query` accepts `ANY`; `@path` refuses a Windows
   device name; `--version` prints 0.2.0. A script that parses the output of 0.1.0 should be rechecked.
+
+`#[non_exhaustive]` is now on `ZoneWarningKind`, `ZoneErrorKind` and `TextErrorKind` (so a variant added later is not a
+breaking change), and on `client::stub::{Failure, Departure, PolicyError, RawError}`, `client::SpecialUse` and
+`wire::PresentationError`, which are new in this release. `Rdata`, `Step`, `RawStep`, `Source`, `Negative`, `TcpUse` and
+`EdnsFallback` are not marked.
 
 Not breaking, for the record: `client::stub` (`Failure`, `Step`, `Source`, `Departure`, `PolicyError`, `RawError`,
 `RawStep`, `TcpUse`, `EdnsFallback`), `client::SpecialUse`, `client::Negative` and `wire::PresentationError` did not exist
