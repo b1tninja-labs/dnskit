@@ -447,6 +447,26 @@ fn owners_of(records: &[Record], rtype: Type) -> Vec<Name> {
     owners
 }
 
+/// The name that decides which zones may vouch for an RRset of `rtype` at `owner`: the owner, except that a DS lives
+/// in the parent of the zone it describes, so it is the parent that counts (RFC 4035 5.2).
+fn scope_of(owner: &Name, rtype: Type) -> Name {
+    if rtype == types::DS {
+        names::parent(owner).unwrap_or_else(|| owner.clone())
+    } else {
+        owner.clone()
+    }
+}
+
+/// Whether `zone` is a strict ancestor of the deepest trust anchor at or above `scope`. Such a zone is outside what
+/// the anchor vouches for: it has no anchor of its own, so a signature or proof from it would count as Insecure, and
+/// the data it claims to cover would be accepted without authentication, though `scope` lies under an anchored zone
+/// where only that zone or one below it can speak for the name (RFC 4035 4.3, 5.3.1).
+fn above_anchor(anchors: &TrustAnchors, scope: &Name, zone: &Name) -> bool {
+    anchors
+        .deepest_at_or_above(scope)
+        .is_some_and(|anchor| names::below(&anchor, zone))
+}
+
 /// The zone that issued the negative proof in `authority`: the owner of its SOA, or else the signer of an NSEC or
 /// NSEC3 RRSIG.
 fn proof_zone(authority: &[Record]) -> Option<Name> {
@@ -910,9 +930,13 @@ impl Validation {
         let min_ttl = set.iter().map(|r| r.ttl.get()).min().unwrap_or(0);
         let mut signers: Vec<Name> = Vec::new();
         let mut signed = false;
+        let scope = scope_of(owner, rtype);
         for sig in rrsigs_over(answers, owner, rtype) {
             signed = true;
-            if names::at_or_below(owner, &sig.signer) && !signers.contains(&sig.signer) {
+            if names::at_or_below(owner, &sig.signer)
+                && !above_anchor(&v.anchors, &scope, &sig.signer)
+                && !signers.contains(&sig.signer)
+            {
                 signers.push(sig.signer);
             }
         }
@@ -1120,7 +1144,9 @@ impl Validation {
                 ttl,
             ));
         };
-        if !names::at_or_below(current, &zone) {
+        if !names::at_or_below(current, &zone)
+            || above_anchor(&v.anchors, &scope_of(current, self.qtype), &zone)
+        {
             return Err(BogusReason::SignerNotEnclosing {
                 owner: current.clone(),
             }
@@ -1315,7 +1341,9 @@ impl Validation {
         let signer = rrsigs_over(&msg.answers, name, types::DS)
             .into_iter()
             .map(|s| s.signer)
-            .find(|s| names::below(name, s));
+            .find(|s| {
+                names::below(name, s) && !above_anchor(&v.anchors, &scope_of(name, types::DS), s)
+            });
         let Some(parent) = signer else {
             return Err(BogusReason::DnssecStripped { name: name.clone() }.into());
         };
@@ -1372,7 +1400,9 @@ impl Validation {
         if parent == *name {
             return Err(BogusReason::DsFromChildSide { zone: name.clone() }.into());
         }
-        if !names::below(name, &parent) {
+        if !names::below(name, &parent)
+            || above_anchor(&v.anchors, &scope_of(name, types::DS), &parent)
+        {
             return Err(BogusReason::SignerNotEnclosing {
                 owner: name.clone(),
             }

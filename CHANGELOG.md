@@ -109,6 +109,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-dnssec`: with a trust anchor below the root, a signer or proof zone above the deepest anchor at or above the
+  name no longer downgrades forged data to Insecure. A signature, an SOA or an NSEC proof from `com.` over a name under
+  an anchored `cloudflare.com.` is `BogusReason::SignerNotEnclosing` (RFC 4035 5.3.1), for answers, negative answers and
+  the DS absence proof alike.
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.

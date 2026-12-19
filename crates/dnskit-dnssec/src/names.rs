@@ -16,6 +16,16 @@ fn suffix(name: &Name, keep: usize) -> Name {
     Name::from_labels(&labels[skip..]).unwrap_or_else(|_| Name::root())
 }
 
+/// The name without its first label, or `None` for the root.
+pub(crate) fn parent(name: &Name) -> Option<Name> {
+    if name.is_root() {
+        return None;
+    }
+    let labels: Vec<&[u8]> = name.labels().skip(1).collect();
+    // A suffix of a valid name is a valid name.
+    Some(Name::from_labels(labels).unwrap_or_else(|_| Name::root()))
+}
+
 /// Whether `name` is `zone` or below it.
 pub(crate) fn at_or_below(name: &Name, zone: &Name) -> bool {
     let n = label_count(name);
@@ -55,6 +65,13 @@ mod tests {
         assert!(below(&n("a.b"), &Name::root()));
         assert!(!at_or_below(&n("example.org"), &n("example.com")));
         assert!(!at_or_below(&n("com"), &n("example.com")));
+    }
+
+    #[test]
+    fn the_parent_of_a_name() {
+        assert_eq!(parent(&n("www.example.com")), Some(n("example.com")));
+        assert_eq!(parent(&n("com")), Some(Name::root()));
+        assert_eq!(parent(&Name::root()), None);
     }
 
     #[test]
