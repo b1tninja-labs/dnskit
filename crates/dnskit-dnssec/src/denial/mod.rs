@@ -25,6 +25,7 @@
 
 mod names;
 mod nsec;
+mod nsec3;
 mod wildcard;
 
 use core::fmt;
@@ -35,6 +36,7 @@ use crate::error::ParseError;
 use crate::records::{Nsec, TypeBitmap, types};
 
 pub use nsec::nsec_covers;
+pub use nsec3::{SHA1, SHA1_LEN, base32hex_decode, base32hex_encode, nsec3_covers, nsec3_hash};
 
 /// DNAME, RFC 6672.
 const DNAME: Type = Type(39);
