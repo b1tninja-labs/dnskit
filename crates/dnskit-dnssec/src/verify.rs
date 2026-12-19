@@ -318,7 +318,9 @@ impl Context<'_> {
         if usize::from(sig.labels) > self.owner_labels {
             return Err(SignatureProblem::LabelsExceedOwner);
         }
-        if !encloses(&sig.signer, &self.set.owner_name) {
+        // The DS RRset of a zone is signed by its parent, never by the zone itself (RFC 4035 5.2).
+        let own_ds = self.set.rtype == types::DS && sig.signer == self.set.owner_name;
+        if own_ds || !encloses(&sig.signer, &self.set.owner_name) {
             return Err(SignatureProblem::SignerNotEnclosing);
         }
         let algorithm = match self.policy.algorithm_status(sig.algorithm) {

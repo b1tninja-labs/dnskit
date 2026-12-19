@@ -933,7 +933,13 @@ impl Validation {
         let scope = scope_of(owner, rtype);
         for sig in rrsigs_over(answers, owner, rtype) {
             signed = true;
-            if names::at_or_below(owner, &sig.signer)
+            // A DS is in the parent of the zone it describes: its signer is strictly above the owner (RFC 4035 5.2).
+            let encloses = if rtype == types::DS {
+                names::below(owner, &sig.signer)
+            } else {
+                names::at_or_below(owner, &sig.signer)
+            };
+            if encloses
                 && !above_anchor(&v.anchors, &scope, &sig.signer)
                 && !signers.contains(&sig.signer)
             {

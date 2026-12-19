@@ -113,6 +113,8 @@ All notable changes to this project are recorded here. The format follows
   name no longer downgrades forged data to Insecure. A signature, an SOA or an NSEC proof from `com.` over a name under
   an anchored `cloudflare.com.` is `BogusReason::SignerNotEnclosing` (RFC 4035 5.3.1), for answers, negative answers and
   the DS absence proof alike.
+- `dnskit-dnssec`: a DS RRset signed by the zone it describes is no longer accepted when the DS is asked for directly
+  (`validate_set`) or checked with `verify_rrset`; its signer must be the parent (RFC 4035 5.2).
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.

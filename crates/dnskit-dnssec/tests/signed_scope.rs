@@ -6,9 +6,15 @@ mod common;
 
 use common::name;
 use common::net::{Net, validator};
-use common::signer::{Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, edit_rrsigs, message};
+use common::signer::{
+    Alg, SIGN_NOW, SignOpts, World, ZoneBuilder, anchor_dnskey, ask, edit_rrsigs, message,
+    replace_rrsig,
+};
 use dnskit::wire::{Record, Type};
-use dnskit_dnssec::{AnswerKind, BogusReason, Rrsig, Security, ValidationError, Validator, types};
+use dnskit_dnssec::{
+    AnswerKind, BogusReason, Policy, Rrsig, Security, SignatureProblem, ValidationError, Validator,
+    types, verify_rrset,
+};
 
 fn world() -> World {
     let sub = ZoneBuilder::new("sub.ex.net", Alg::EcdsaP256, 62)
@@ -128,4 +134,65 @@ fn a_ds_above_the_only_anchor_is_outside_it_and_not_a_downgrade_of_anything_belo
     let (mut net, mut v) = setup(&w);
     let got = ask(&mut net, &mut v, "ex.net", types::DS, SIGN_NOW).unwrap();
     assert!(matches!(got.security, Security::Insecure(_)), "{got:?}");
+}
+
+fn ds_signed_by_the_child(w: &World) -> (Net, Validator) {
+    // The zone is anchored by its own key, so its signature over the DS would verify.
+    let (mut net, v) = (w.net(&[]), validator(anchor_dnskey(w.zone("ex.net"))));
+    let mut m = message(&net, "ex.net", types::DS);
+    let set: Vec<Record> = m
+        .answers
+        .iter()
+        .filter(|r| r.rtype() == types::DS)
+        .cloned()
+        .collect();
+    // The child's own apex key signs the DS RRset, with the child as the signer.
+    let opts = SignOpts::new(SIGN_NOW - 100, SIGN_NOW + 100_000);
+    let sig = w.zone("ex.net").sign(&set, &opts);
+    replace_rrsig(&mut m.answers, &name("ex.net"), types::DS, sig);
+    net.put(&m);
+    (net, v)
+}
+
+#[test]
+fn a_ds_asked_for_directly_is_secure_from_the_parent() {
+    let w = world();
+    let (mut net, mut v) = (w.net(&[]), validator(anchor_dnskey(w.zone("net"))));
+    let got = ask(&mut net, &mut v, "ex.net", types::DS, SIGN_NOW).unwrap();
+    assert_eq!(got.security, Security::Secure);
+}
+
+#[test]
+fn a_ds_signed_by_the_zone_it_describes_is_bogus() {
+    // RFC 4035 5.2: the DS RRset of a zone is in the parent and is signed by the parent's keys. An RRSIG whose signer
+    // is the child verifies with the child's keys, which the DS is what authenticates.
+    let w = world();
+    let (mut net, mut v) = ds_signed_by_the_child(&w);
+    let r = ask(&mut net, &mut v, "ex.net", types::DS, SIGN_NOW);
+    assert_eq!(
+        bogus(r),
+        BogusReason::SignerNotEnclosing {
+            owner: name("ex.net")
+        }
+    );
+}
+
+#[test]
+fn verify_rrset_refuses_a_ds_signed_by_its_own_owner() {
+    // RFC 4035 5.2: the signer of a DS RRset is the parent, so it is never the owner.
+    let w = world();
+    let net = w.net(&[]);
+    let m = message(&net, "ex.net", types::DS);
+    let set: Vec<Record> = m
+        .answers
+        .iter()
+        .filter(|r| r.rtype() == types::DS)
+        .cloned()
+        .collect();
+    let zone = w.zone("ex.net");
+    let sig = zone.sign(&set, &SignOpts::new(SIGN_NOW - 100, SIGN_NOW + 100_000));
+    let keys = zone.records("ex.net", types::DNSKEY);
+    let err =
+        verify_rrset(&set, &[sig], &keys, u64::from(SIGN_NOW), &Policy::default()).unwrap_err();
+    assert_eq!(err.problems(), vec![&SignatureProblem::SignerNotEnclosing]);
 }
