@@ -429,7 +429,9 @@ fn counting<'a>(zone: &Name, records: &'a [DenialRecord]) -> Vec<&'a DenialRecor
                         || r.rdata.next == *zone)
             }
             DenialRecord::Nsec3(r) => {
-                r.rrsig_labels == labels_of(&r.owner)
+                // A flags value other than 0 and 1 is ignored (RFC 5155 section 8.2).
+                r.rdata.flags <= 1
+                    && r.rrsig_labels == labels_of(&r.owner)
                     && hash_label_of(&r.owner, zone)
                         .is_some_and(|h| h.len() == r.rdata.next_hashed.len())
                     && inside(&r.owner)
@@ -519,6 +521,21 @@ fn contradiction(
         return None;
     };
     let live = counting(zone, records);
+    // Two records at one owner that say different things are not an RRset: the validator verifies the records of an
+    // owner as one set under one signature, so no response can hold such a pair, and what a function does with one is
+    // not a claim the oracle can make.
+    let mut seen: Vec<(&Name, Vec<u8>)> = Vec::new();
+    for r in &live {
+        let (owner, rdata) = match r {
+            DenialRecord::Nsec(r) => (&r.owner, format!("{:?}", r.rdata).into_bytes()),
+            DenialRecord::Nsec3(r) => (&r.owner, format!("{:?}", r.rdata).into_bytes()),
+            _ => continue,
+        };
+        if seen.iter().any(|(o, d)| *o == owner && *d != rdata) {
+            return None;
+        }
+        seen.push((owner, rdata));
+    }
     // Cheap enough to hash with: the oracle does not hash a name 65536 times.
     let limit = cfg.max_nsec3_iterations.min(150);
     if let Some(at) = match_at(&live, zone, qname, limit) {
