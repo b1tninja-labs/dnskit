@@ -85,8 +85,10 @@ responder over a zone file: `dnskit answer --zone lab.zone boot.lab.test A`.
 TLS dependencies stay out of the library. See its `README.md`.
 
 `crates/dnskit-dnssec` (not published) holds the offline half of DNSSEC validation: the record types, key tags and DS
-digests, the canonical form, and RRset signature verification with limits. It validates nothing end to end yet
-(`docs/dnssec-design.md`).
+digests, the canonical form, RRset signature verification with limits, and the proof logic of authenticated denial of
+existence (`denial`: NSEC and NSEC3 name errors, no data, wildcards, empty non-terminals, the absence of a DS and
+Opt-Out, as pure functions of records the caller has verified, with a typed result and bounded work). It validates
+nothing end to end yet (`docs/dnssec-design.md`).
 
 ## Develop
 

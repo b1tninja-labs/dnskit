@@ -43,3 +43,8 @@ pub use time::{ValidityError, serial_le};
 pub use verify::{SignatureFailure, SignatureProblem, Verified, VerifyError, verify_rrset};
 
 pub mod denial;
+
+pub use denial::{
+    Denial, DenialConfig, DenialRecord, InvalidProof, ProofKind, prove_denial, prove_no_ds,
+    prove_wildcard_answer, select_denial_records,
+};

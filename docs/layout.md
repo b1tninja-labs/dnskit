@@ -18,3 +18,7 @@ The members:
   `docs/dnssec-design.md`). Not published. It depends on `dnskit` and on the first-party `cryptokit`, which is not on
   crates.io yet and so is pinned to a git revision in its `Cargo.toml`; no `cryptokit` type is in its public API. Its
   `canonical_name_cmp` is the one place it orders names, to be replaced by `dnskit`'s when that has one.
+  Its `denial` module (stage 4) holds the NSEC and NSEC3 proof logic as pure functions, in `denial/mod.rs` (types,
+  limits and entry points), `nsec.rs`, `nsec3.rs` (hash, base32hex, closest encloser, Opt-Out), `wildcard.rs` (the next
+  closer name of an expansion) and `names.rs` (label arithmetic). Its tests are `tests/denial_*.rs` with the captured
+  responses in `tests/fixtures/denial_*.hex` (`tests/fixtures/fixtures-denial.md`).

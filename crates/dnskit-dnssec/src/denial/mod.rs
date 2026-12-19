@@ -22,6 +22,37 @@
 //! The caller passes only records whose signer is the zone the proof is for, and, per RFC 4035 section 5.4, the Labels
 //! field of the RRSIG that verified each. A record whose Labels field is not the label count of its owner name (not
 //! counting a leading `*`) is the product of wildcard expansion and proves nothing; it is ignored.
+//!
+//! # Choices that are not RFC text
+//!
+//! Each of these is a safeguard or a mapping of this crate, kept narrow so that it refuses only what no zone publishes.
+//!
+//! - A chain link is used only when its owner and next names are in the zone and either the owner sorts first or the
+//!   next name is the apex (RFC 4034 section 4.1.1 gives the last NSEC the apex as its next name). An NSEC3 record is
+//!   used only when its owner is one base32hex label below the zone, of the length of its next hashed owner name, which
+//!   is the length of a SHA-1 hash. RFC 5155 section 3.1.6 allows any length from 1 to 255.
+//! - The closest encloser of a name an NSEC proves absent is the longer of the ancestors it shares with the two ends of
+//!   the gap that covers it (RFC 4592 section 3.3.1 defines the closest encloser; RFC 4035 does not say how a validator
+//!   finds it). A name whose covering record's next name is below it is an empty non-terminal (RFC 4035 section
+//!   3.1.3.2, RFC 9824 section 3.2).
+//! - NSEC3 records that disagree on algorithm, iterations or salt are refused: RFC 5155 section 8.2 allows it.
+//!   NSEC and NSEC3 records together are refused: no RFC says either way.
+//! - Opt-Out: a proof whose record covering the next closer name has the Opt-Out flag is [`Denial::OptOut`], whatever
+//!   it proves. RFC 5155 section 9.2 only forbids the AD bit there; calling it Insecure is this design's mapping. Opt-Out
+//!   on the record covering the wildcard is not looked at, as in RFC 5155 section 8.4. A no data proof with a closest
+//!   provable encloser and an Opt-Out cover but no wildcard record is the case of verified erratum 3441, section 7.2.3;
+//!   the text it gives for section 8.5 is not available to this crate's authors, and the validator side is read from
+//!   sections 8.6 and 8.9.
+//! - NSEC3 iterations above [`DenialConfig::max_nsec3_iterations`] are [`Denial::IterationsTooHigh`], not a refusal:
+//!   RFC 9276 section 3.2 allows an insecure answer, and section 4 asks that this limit also be the SERVFAIL limit.
+//!
+//! # Not here
+//!
+//! The chain of trust, the signature checks, the cache, DNAME and CNAME chains, and aggressive use of cached proofs
+//! (RFC 8198) belong to other stages. Of RFC 9824 only the validator side is here: a compact answer is an ordinary no
+//! data proof whose record may carry [`ProofKind::CompactNxName`]; the optional response code restoration of its
+//! section 5 is not done, and a query for NXNAME is refused ([`InvalidProof::UnsupportedType`]), as its section 3.5
+//! asks of a resolver.
 
 mod names;
 mod nsec;
