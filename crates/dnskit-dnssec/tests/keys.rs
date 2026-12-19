@@ -265,14 +265,40 @@ fn usable_ds_follows_rfc_6840_5_2_rfc_9905_and_rfc_4509_3() {
     let sha1_zone = [mk(5, 2), mk(7, 2)];
     assert_eq!(usable_ds(&sha1_zone, &off).len(), 0);
     assert_eq!(usable_ds(&sha1_zone, &on).len(), 2);
-    // A SHA-1 digest yields to a stronger one in the same set, whatever the algorithm of the stronger one...
+    // A SHA-1 digest yields to a stronger one in the same set that is itself usable...
     let both = [mk(13, 1), mk(13, 2)];
     assert_eq!(usable_ds(&both, &off), vec![&both[1]]);
     let both = [mk(13, 1), mk(14, 4)];
     assert_eq!(usable_ds(&both, &off), vec![&both[1]]);
+    // ...and stands alone otherwise, as when the stronger one is for an algorithm nothing here verifies.
     let weird = [mk(13, 1), mk(17, 2)];
-    assert_eq!(usable_ds(&weird, &off).len(), 0);
-    // ...and stands alone otherwise.
+    assert_eq!(usable_ds(&weird, &off), vec![&weird[0]]);
     let alone = [mk(13, 1)];
     assert_eq!(usable_ds(&alone, &off).len(), 1);
+}
+
+#[test]
+fn a_sha1_ds_is_dropped_only_for_a_sha256_ds_that_could_be_used() {
+    // RFC 4509 3 ignores SHA-1 digests when SHA-256 ones are present; RFC 6840 5.2 says a DS with an unsupported
+    // algorithm is disregarded, so it is not one that is "present": it must not take the usable SHA-1 DS with it, which
+    // would leave nothing and make the zone Insecure.
+    let off = Policy::default();
+    let mk = |alg: u8, digest_type: u8| Ds {
+        key_tag: 1,
+        algorithm: alg,
+        digest_type,
+        digest: vec![0; if digest_type == 1 { 20 } else { 32 }],
+    };
+    let unassigned = [mk(17, 2), mk(13, 1)];
+    assert_eq!(usable_ds(&unassigned, &off), vec![&unassigned[1]]);
+    let gost = [mk(8, 1), mk(12, 2)];
+    assert_eq!(usable_ds(&gost, &off), vec![&gost[0]]);
+    // RSASHA1 with SHA-1 signatures off is unsupported too.
+    let sha1_alg = [mk(5, 2), mk(13, 1)];
+    assert_eq!(usable_ds(&sha1_alg, &off), vec![&sha1_alg[1]]);
+    // Both usable: the SHA-1 one yields, in either order.
+    let both = [mk(8, 1), mk(13, 2)];
+    assert_eq!(usable_ds(&both, &off), vec![&both[1]]);
+    let both = [mk(13, 2), mk(8, 1)];
+    assert_eq!(usable_ds(&both, &off), vec![&both[0]]);
 }

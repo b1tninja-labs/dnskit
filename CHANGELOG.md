@@ -124,6 +124,8 @@ All notable changes to this project are recorded here. The format follows
   it cannot outlive the DS signature (RFC 4035 5.3.3).
 - `dnskit-dnssec`: an Insecure zone status is cached for the TTL and signature lifetime of the DS RRset or the proof of
   its absence that made it so, not for a day (RFC 4035 5.3.3).
+- `dnskit-dnssec`: `usable_ds` drops SHA-1 DS records only for a SHA-256 or SHA-384 DS whose algorithm is supported, so
+  `{alg 8 SHA-1, alg 12 SHA-256}` is no longer an empty set that made the zone Insecure (RFC 4509 3, RFC 6840 5.2).
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.
