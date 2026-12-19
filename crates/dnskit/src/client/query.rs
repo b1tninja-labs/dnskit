@@ -8,7 +8,7 @@ use crate::wire::{
 pub const MIN_EDNS_PAYLOAD: u16 = 512;
 
 /// A standard query: OPCODE 0, one question, RD as asked, a caller-supplied ID, and optionally an OPT record with the
-/// stated UDP payload size (RFC 1035 4.1.1, 4.1.2; RFC 6891 6.1). AD and DO are clear unless asked for.
+/// stated UDP payload size (RFC 1035 4.1.1, 4.1.2; RFC 6891 6.1). AD, CD and DO are clear unless asked for.
 ///
 /// Nothing here validates DNSSEC. The AD bit of a response is only the answering server's claim: rely on it only when
 /// that server is a trusted security-aware recursive resolver reached over a secure channel (RFC 4035 4.9.3).
@@ -16,12 +16,14 @@ pub const MIN_EDNS_PAYLOAD: u16 = 512;
 /// The library draws no random numbers: the ID is an argument. Choosing it unpredictably is the caller's duty
 /// (RFC 5452 9.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // four independent header and EDNS flags
 pub struct Query {
     id: u16,
     question: Question,
     rd: bool,
     edns_payload: Option<u16>,
     authentic_data: bool,
+    checking_disabled: bool,
     dnssec_ok: bool,
     padding: Option<u16>,
 }
@@ -45,6 +47,7 @@ impl Query {
             rd: true,
             edns_payload: None,
             authentic_data: false,
+            checking_disabled: false,
             dnssec_ok: false,
             padding: None,
         })
@@ -69,6 +72,15 @@ impl Query {
     #[must_use]
     pub fn authentic_data(mut self, ad: bool) -> Self {
         self.authentic_data = ad;
+        self
+    }
+
+    /// Set or clear CD, which asks a validating resolver to return its data even when it fails DNSSEC validation, so
+    /// that the caller can validate it itself (RFC 4035 3.2.2). RFC 6840 5.9 says a validating resolver should set CD
+    /// on every upstream query, so a caller doing its own validation sets it on every query. CD needs no OPT record.
+    #[must_use]
+    pub fn checking_disabled(mut self, cd: bool) -> Self {
+        self.checking_disabled = cd;
         self
     }
 
@@ -160,6 +172,7 @@ impl Query {
                 opcode: Opcode::QUERY,
                 rd: self.rd,
                 ad: self.authentic_data,
+                cd: self.checking_disabled,
                 rcode: Rcode::NOERROR,
                 ..Header::default()
             },

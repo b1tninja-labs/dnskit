@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `client::Query::checking_disabled` sets CD in a query (RFC 4035 3.2.2, RFC 6840 5.9), for a caller that validates
+  DNSSEC itself.
 - `server::Config::any_hinfo_ttl` sets the TTL of the HINFO record synthesised for ANY (RFC 8482 4.2). The default,
   `None`, keeps the zone's negative TTL.
 - `client::stub::Policy::ttl_cap` (default one week) caps the TTLs of an `Answer`: its records and `negative_ttl`.

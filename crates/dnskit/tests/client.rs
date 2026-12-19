@@ -365,6 +365,26 @@ fn query_ad_and_do_are_set_only_when_asked() {
 }
 
 #[test]
+fn query_cd_is_set_only_when_asked() {
+    let plain = query(1, "a.test", Type::A);
+    let m = Message::decode(&plain.encode().unwrap()).unwrap();
+    assert!(!m.header.cd);
+
+    let cd = plain.clone().checking_disabled(true);
+    let m = Message::decode(&cd.encode().unwrap()).unwrap();
+    assert!(m.header.cd);
+    assert!(
+        !m.header.ad && m.edns().unwrap().is_none(),
+        "CD needs no OPT and sets nothing else"
+    );
+
+    // It is independent of AD and DO, and can be cleared again.
+    let all = cd.clone().authentic_data(true).dnssec_ok(true).to_message();
+    assert!(all.header.cd && all.header.ad && all.edns().unwrap().unwrap().dnssec_ok());
+    assert!(!cd.checking_disabled(false).to_message().header.cd);
+}
+
+#[test]
 fn match_set_same_id_is_split_by_question() {
     let server = peer(1, 53);
     let qa = query(9, "a.test", Type::A);
