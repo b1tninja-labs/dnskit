@@ -187,6 +187,10 @@ All notable changes to this project are recorded here. The format follows
 - `ZoneBuilder` and the zone-text loader now refuse the same record types: 0 and 65535 (reserved), 41 (OPT) and 128 to 255
   (query and meta types, RFC 6895 section 3.1). The builder used to accept 0, 128 to 248 and 65535, and the loader 129 to
   248. A zone holding one of these types no longer loads.
+- `dnskit-dnssec`: a direct DS question answered by the zone whose apex the name is, with a signed no data proof, is
+  `BogusReason::DsFromChildSide` as the DS lookups of the chain already were. It was rejected only through the SOA bit
+  of the apex NSEC or NSEC3 record, so a signed child-side proof without that bit was a Secure no data answer. The
+  parent's NSEC record is the only proof that a DS does not exist (RFC 4035 5.2).
 
 ## [0.1.1] - 2026-12-06
 

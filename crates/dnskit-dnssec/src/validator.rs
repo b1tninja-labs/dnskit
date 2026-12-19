@@ -1185,6 +1185,11 @@ impl Validation {
                 ttl,
             ));
         };
+        // A DS belongs to the parent: a proof of no DS from the zone whose apex the name is speaks for the child side
+        // of the cut, whatever its bit map says (RFC 4035 5.2), as for the DS lookups of the chain (`ds_absent`).
+        if self.qtype == types::DS && zone == *current {
+            return Err(BogusReason::DsFromChildSide { zone }.into());
+        }
         if !names::at_or_below(current, &zone)
             || above_anchor(&v.anchors, &scope_of(current, self.qtype), &zone)
         {
