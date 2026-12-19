@@ -310,37 +310,47 @@ pub fn canonical_rrset(records: &[Record]) -> Result<CanonicalRrset, CanonicalEr
     })
 }
 
-/// The data an RRSIG signs for `records` (RFC 4034 3.1.8.1, RFC 4035 5.3.2): the RRSIG RDATA without the signature,
-/// its signer's name lowercase, then each record as owner, type, class, original TTL, RDATA length and canonical
-/// RDATA, in canonical order. The owner is the one the RRSIG signed, which for a wildcard expansion is not the one the
-/// records have ([`signing_owner`]); the TTL is the RRSIG's Original TTL, not the one the records carry.
+/// The data an RRSIG signs for `records`: [`CanonicalRrset::signed_data`] on [`canonical_rrset`].
 ///
 /// # Errors
-/// [`CanonicalError::TypeCovered`] when the RRSIG covers another type than the records have, and those of
-/// [`canonical_rrset`] and [`signing_owner`].
+/// Those of [`canonical_rrset`] and [`CanonicalRrset::signed_data`].
 pub fn signed_data(rrsig: &Rrsig, records: &[Record]) -> Result<Vec<u8>, CanonicalError> {
-    let set = canonical_rrset(records)?;
-    if rrsig.type_covered != set.rtype {
-        return Err(CanonicalError::TypeCovered);
-    }
-    let owner = signing_owner(&set.owner_name, rrsig.labels)?;
-    let mut out = Vec::new();
-    out.extend_from_slice(&rrsig.type_covered.0.to_be_bytes());
-    out.push(rrsig.algorithm);
-    out.push(rrsig.labels);
-    out.extend_from_slice(&rrsig.original_ttl.to_be_bytes());
-    out.extend_from_slice(&rrsig.expiration.to_be_bytes());
-    out.extend_from_slice(&rrsig.inception.to_be_bytes());
-    out.extend_from_slice(&rrsig.key_tag.to_be_bytes());
-    out.extend_from_slice(&rrsig.signer.as_wire().to_ascii_lowercase());
-    for rdata in &set.rdata {
-        let len = u16::try_from(rdata.len()).map_err(|_| CanonicalError::RdataTooLong)?;
-        out.extend_from_slice(&owner);
-        out.extend_from_slice(&set.rtype.0.to_be_bytes());
-        out.extend_from_slice(&set.class.0.to_be_bytes());
+    canonical_rrset(records)?.signed_data(rrsig)
+}
+
+impl CanonicalRrset {
+    /// The data an RRSIG signs for this RRset (RFC 4034 3.1.8.1, RFC 4035 5.3.2): the RRSIG RDATA without the
+    /// signature, its signer's name lowercase, then each record as owner, type, class, original TTL, RDATA length and
+    /// canonical RDATA, in canonical order. The owner is the one the RRSIG signed, which for a wildcard expansion is
+    /// not the one the records have ([`signing_owner`]); the TTL is the RRSIG's Original TTL, not the one the records
+    /// carry.
+    ///
+    /// # Errors
+    /// [`CanonicalError::TypeCovered`] when the RRSIG covers another type than the records have,
+    /// [`CanonicalError::LabelsExceedOwner`], and [`CanonicalError::RdataTooLong`].
+    pub fn signed_data(&self, rrsig: &Rrsig) -> Result<Vec<u8>, CanonicalError> {
+        if rrsig.type_covered != self.rtype {
+            return Err(CanonicalError::TypeCovered);
+        }
+        let owner = signing_owner(&self.owner_name, rrsig.labels)?;
+        let mut out = Vec::new();
+        out.extend_from_slice(&rrsig.type_covered.0.to_be_bytes());
+        out.push(rrsig.algorithm);
+        out.push(rrsig.labels);
         out.extend_from_slice(&rrsig.original_ttl.to_be_bytes());
-        out.extend_from_slice(&len.to_be_bytes());
-        out.extend_from_slice(rdata);
+        out.extend_from_slice(&rrsig.expiration.to_be_bytes());
+        out.extend_from_slice(&rrsig.inception.to_be_bytes());
+        out.extend_from_slice(&rrsig.key_tag.to_be_bytes());
+        out.extend_from_slice(&rrsig.signer.as_wire().to_ascii_lowercase());
+        for rdata in &self.rdata {
+            let len = u16::try_from(rdata.len()).map_err(|_| CanonicalError::RdataTooLong)?;
+            out.extend_from_slice(&owner);
+            out.extend_from_slice(&self.rtype.0.to_be_bytes());
+            out.extend_from_slice(&self.class.0.to_be_bytes());
+            out.extend_from_slice(&rrsig.original_ttl.to_be_bytes());
+            out.extend_from_slice(&len.to_be_bytes());
+            out.extend_from_slice(rdata);
+        }
+        Ok(out)
     }
-    Ok(out)
 }

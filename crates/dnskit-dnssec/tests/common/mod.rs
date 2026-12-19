@@ -128,3 +128,29 @@ pub const RFC8080_ED448_1: &str =
     "3kgROaDjrh0H2iuixWBrc8g2EpBBLCdGzHmn+G2MpTPhpj/OiBVHHSfPodx 1FYYUcJKm1MDpJtIA";
 pub const RFC8080_ED448_2: &str =
     "kkreGWoccSDmUBGAe7+zsbG6ZAFQp+syPmYUurBRQc3tDjeMCJcVMRDmgcN Lp5HlHAMy12VoISsA";
+
+/// An RRSIG from its fields, the signature in base64.
+#[allow(clippy::too_many_arguments)]
+pub fn rrsig(
+    type_covered: Type,
+    algorithm: u8,
+    labels: u8,
+    original_ttl: u32,
+    expiration: u32,
+    inception: u32,
+    key_tag: u16,
+    signer: &str,
+    signature_b64: &str,
+) -> Rrsig {
+    Rrsig {
+        type_covered,
+        algorithm,
+        labels,
+        original_ttl,
+        expiration,
+        inception,
+        key_tag,
+        signer: name(signer),
+        signature: b64(signature_b64),
+    }
+}
