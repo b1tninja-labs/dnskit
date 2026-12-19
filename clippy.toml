@@ -1,1 +1,3 @@
 msrv = "1.85"
+# "RRset" is the DNS term of art (RFC 2181 5); the rest of the default list stays.
+doc-valid-idents = ["RRset", "RRsets", ".."]

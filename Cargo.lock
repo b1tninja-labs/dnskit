@@ -20,6 +20,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dnskit-dnssec"
+version = "0.1.1"
+dependencies = [
+ "dnskit",
+]
+
+[[package]]
 name = "dnskit-tls"
 version = "0.1.1"
 dependencies = [

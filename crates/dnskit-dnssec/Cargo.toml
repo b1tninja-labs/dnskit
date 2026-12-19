@@ -1,0 +1,16 @@
+[package]
+name = "dnskit-dnssec"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "DNSSEC record parsing, canonical form and RRset signature verification for dnskit, offline: no sockets, no clock."
+repository = "https://github.com/b1tninja-labs/dnskit"
+# Not for crates.io: cryptokit is a git dependency until it is released, and the validator is unfinished (docs/dnssec-design.md).
+publish = false
+
+[dependencies]
+dnskit = { version = "0.1.1", path = "../dnskit" }
+
+[lints]
+workspace = true
