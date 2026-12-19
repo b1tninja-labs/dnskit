@@ -6,6 +6,61 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - TBD
+
+The release date is not decided: replace `TBD` with the day the `v0.2.0` tag is pushed. This release also carries the
+0.1.1 changes, which were never published (see "Folded in from 0.1.1" below). It is a minor release because 0.1.0's
+public API changes incompatibly; `dnskit` is still 0.x.
+
+### Upgrading from 0.1.0
+
+Every incompatible change since 0.1.0 in the published crates (`dnskit`, `dnskit-cli`), each with how to migrate. The
+entries below say more.
+
+- **`wire::Rdata` has two new variants, `Srv` and `Tlsa`.** An exhaustive `match` fails to compile: add arms or `_`.
+  Records of types 33 and 52 are no longer `Rdata::Unknown`, so code that matched `Unknown` for them must match the typed
+  variants; `ZoneBuilder` and `Message::encode` refuse an `Unknown` of those types (`InvalidType`), and a message holding a
+  malformed SRV or a TLSA under three octets no longer decodes.
+- **`zone::ZoneWarningKind` has three new variants** (`MissingApexNs`, `TargetIsAlias`, `TargetHasNoAddress`),
+  **`zone::ZoneErrorKind` three** (`BadRdata`, `RrsetTooLarge`, `TooManyNodes`) and **`zone::text::TextErrorKind` five**
+  (`RefusedType`, `BadHex`, `GenericLengthMismatch`, `GenericTooLong`, `BadRdata`). None is `#[non_exhaustive]`, so an
+  exhaustive `match` on any of them fails to compile: add the arms or `_`. `Zone::warnings` returns more entries for
+  zones that load as before.
+- **`client::Response` has a new private field (`ttl_cap`).** A struct literal or functional update outside the crate
+  no longer compiles. Build it with `Response::parse`, `parse_with_ttl_cap`, `from_message` or `from_message_with_ttl_cap`.
+- **`server::Config` has a new public field, `any_hinfo_ttl`.** A struct literal without `..Config::default()` no longer
+  compiles; add `any_hinfo_ttl: None` (the 0.1.0 behaviour) or the update syntax.
+- **Zones refuse more.** Loading fails, with `ZoneErrorKind` or `TextErrorKind`, for: record types 0, 65535, 41 and 128
+  to 255 (the builder used to accept 0, 128 to 248 and 65535); MD (3), MF (4) and DNAME (39); an empty TXT, a TXT string
+  over 255 octets and `Rdata::Names` with the wrong number of names; an RRset too large for one TCP message; and more than
+  `zone::MAX_NODES` (131072) names. Remove or rewrite such records.
+- **`client::PendingSet::insert` returns `SetFull::Duplicate` for an ID already in flight on the same TCP connection**,
+  whatever the question. A caller that pipelines on one connection must choose another ID and encode again.
+- **A UDP reply with TC set that does not decode is `Outcome::RetryOverTcp`**, not `Ignore(IgnoreReason::Malformed)`,
+  when its header and question match; the `Response` then holds the header and question only. Callers that matched
+  `Ignore(Malformed)` for it must handle `RetryOverTcp`.
+- **Decoding then encoding is no longer byte-exact for RP, AFSDB, RT, SIG, PX, NXT, NAPTR and SRV**, whose names are
+  decompressed on receipt (RFC 3597 section 4); malformed RDATA of these types no longer decodes. A byte comparison of a
+  round trip must compare the decoded messages instead.
+- **Text changed.** `Name`'s `Display` quotes `;`, `(`, `)` and `"` in a label and a leading `$` with a backslash;
+  `wire::Error`'s `Display` is a sentence followed by the variant in brackets (0.1.0 printed the `Debug` form); a
+  `ZoneError` from zone text names the line of the record the builder stopped at, where it used to name the first or last
+  record of the same owner and type in the file. Code that compares or parses these strings must be updated; match on the
+  typed values instead.
+- **The responder answers differently** for `.onion` (NXDOMAIN), `.localhost` and `.invalid` (answered locally; zones
+  loaded under them are no longer served), for an unsupported EDNS version or a second OPT (BADVERS, FORMERR before the
+  opcode check), for ANY at a CNAME (the CNAME alone) and on UDP when the amplification cap leaves no room for additional
+  records (they are dropped, not the whole reply). `Config::udp_cap` is limited to `server::MAX_UDP_PAYLOAD`. A test that
+  pins a 0.1.0 reply byte for byte needs new expectations.
+- **`dnskit-cli` output changed.** `decode` and `answer` print names as `Name`'s `Display` does (the quoting above), print
+  SRV and TLSA records in their own form (a TLSA with no association data in the generic `\# 3 ...` form), print the new
+  zone warnings; `encode-query` accepts `ANY`; `@path` refuses a Windows
+  device name; `--version` prints 0.2.0. A script that parses the output of 0.1.0 should be rechecked.
+
+Not breaking, for the record: `client::stub` (`Failure`, `Step`, `Source`, `Departure`, `PolicyError`, `RawError`,
+`RawStep`, `TcpUse`, `EdnsFallback`), `client::SpecialUse`, `client::Negative` and `wire::PresentationError` did not exist
+in 0.1.0. `stream::HEADER_LEN` is now a re-export of `wire::HEADER_LEN` under the same path.
+
 ### Added
 
 - `client::stub::StubResolver::resolve_raw` starts a `RawResolution`, a sibling of `Resolution` for a caller that
@@ -188,14 +243,13 @@ All notable changes to this project are recorded here. The format follows
   (query and meta types, RFC 6895 section 3.1). The builder used to accept 0, 128 to 248 and 65535, and the loader 129 to
   248. A zone holding one of these types no longer loads.
 
-## [0.1.1] - 2026-12-06
+### Folded in from 0.1.1
 
-Never published to crates.io: these changes ship with the next release.
+Version 0.1.1 (dated 2026-12-06) was never published to crates.io, so the `## [0.1.1]` section is merged here and its
+changes ship in 0.2.0; there is no 0.1.1 on crates.io. 0.1.0 (published 2026-12-05) did not compile on Rust 1.85
+although it declared that minimum, and had a zone-text TTL bug; both are fixed here. Consider 0.1.0 superseded.
 
-A patch release. 0.1.0 (published 2026-12-05) did not compile on Rust 1.85 although it declared that minimum, and had a
-zone-text TTL bug; both are fixed here. Consider 0.1.0 superseded.
-
-### Fixed
+#### Fixed (from 0.1.1)
 
 - **Build on the declared MSRV:** a let-chain in `wire::name` needed Rust 1.88; the workspace now builds, tests and
   lints clean on Rust 1.85.1.
@@ -205,12 +259,12 @@ zone-text TTL bug; both are fixed here. Consider 0.1.0 superseded.
 - Zones refuse an RRset too large for one TCP message; duplicate detection and the responder's additional-section
   fitting are no longer quadratic; the CNAME chain stops at the documented 8.
 
-### Changed
+#### Changed (from 0.1.1)
 
 - `Message::encode` refuses values the decoder would reject (empty TXT, wrong-arity name lists, malformed data under a
   structured type); `wire::Error` prints a readable message per variant.
 
-### Added
+#### Added (from 0.1.1)
 
 - Opt-in wildcard synthesis (RFC 4592): `ZoneBuilder::enable_wildcards()`; off by default.
 - Zone text: RFC 3597 generic syntax (`TYPEnnn \# len hex`, `TYPEnnn`, `CLASS1`) for unknown and known types; reverse
