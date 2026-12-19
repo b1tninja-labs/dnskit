@@ -5,11 +5,20 @@
 //!
 //! No `cryptokit` type appears in the public API.
 //!
-//! [`Rrsig`], [`Dnskey`], [`Ds`], [`Nsec`], [`Nsec3`] and [`Nsec3Param`] parse from [`dnskit::wire::Rdata`] and refuse
-//! malformed RDATA with a [`ParseError`]. [`Dnskey::key_tag`], [`ds_digest`] and [`Ds::matches`] follow RFC 4034 with
-//! its verified errata; [`Policy`] says which algorithms are on. [`canonical_name_cmp`], [`canonical_rrset`] and
-//! [`signed_data`] are the canonical form of RFC 4034 6 with RFC 6840 5.1, and [`verify_rrset`] checks an RRset against
-//! its RRSIGs and DNSKEYs.
+//! - [`Rrsig`], [`Dnskey`], [`Ds`], [`Nsec`], [`Nsec3`] and [`Nsec3Param`] parse from [`dnskit::wire::Rdata`] and refuse
+//!   malformed RDATA with a [`ParseError`].
+//! - [`Dnskey::key_tag`], [`ds_digest`], [`Ds::matches`] and [`usable_ds`] follow RFC 4034 with its verified errata.
+//! - [`canonical_name_cmp`], [`canonical_rrset`] and [`signed_data`] are the canonical form of RFC 4034 section 6 with
+//!   RFC 6840 section 5.1.
+//! - [`verify_rrset`] checks an RRset against its RRSIGs and DNSKEYs under a [`Policy`] and its [`Limits`], and says why
+//!   it failed with a [`VerifyError`].
+//!
+//! # What it does not do
+//!
+//! It does not decide that a DNSKEY is trusted (a DS or a trust anchor is the caller's), prove a wildcard expansion
+//! ([`Verified::wildcard_expanded`] tells the caller to), check NSEC or NSEC3 proofs, hash NSEC3 names, or read RFC 5011
+//! revocation. Signature algorithms 5 and 7 (SHA-1) verify only when [`Policy::allow_sha1_signatures`] is set, a departure
+//! from RFC 9905 section 2 that a caller should report; 1, 3, 6 and 12 never verify.
 
 mod algorithm;
 mod canonical;

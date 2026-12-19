@@ -19,8 +19,12 @@ pub struct Policy {
     pub limits: Limits,
 }
 
-/// Bounds against hostile zones (docs/dnssec-design.md, "Limits"). Running into one is a typed failure, never a
-/// silent truncation.
+/// Bounds against hostile zones (docs/dnssec-design.md, "Limits"): key tags that collide on purpose, RRsets and
+/// signature sets built to cost a validator CPU. Running into one is a typed failure, never a silent truncation.
+///
+/// The design budgets some of these per validation (64 queries, 32 signature verifications, an NSEC3 hash budget, 8
+/// CNAME links); a caller that runs many [`crate::verify_rrset`] calls for one validation adds up
+/// [`crate::Verified::verifications`] and lowers `max_verifications` for the next call by what is left.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
@@ -32,6 +36,18 @@ pub struct Limits {
     /// The longest RSA public exponent, in bits. RFC 3110 2 lets it run to 4096 bits, and the verification cost grows
     /// with it, so the default is a short exponent: 32 bits.
     pub max_rsa_exponent_bits: usize,
+    /// The most records in an RRset: 256.
+    pub max_records: usize,
+    /// The most RRSIGs that apply to an RRset (same owner and class, covering its type, or too malformed to say):
+    /// 8.
+    pub max_rrsigs: usize,
+    /// The most DNSKEY records in the set passed in: 16.
+    pub max_dnskeys: usize,
+    /// The most DNSKEYs that may share an owner name, algorithm and key tag (RFC 4034 appendix B says tags collide)
+    /// before an RRSIG naming them is refused: 2.
+    pub max_keys_per_tag: usize,
+    /// The most signature checks one call may make: 32.
+    pub max_verifications: usize,
 }
 
 impl Default for Limits {
@@ -40,6 +56,11 @@ impl Default for Limits {
             min_rsa_bits: 512,
             max_rsa_bits: 4096,
             max_rsa_exponent_bits: 32,
+            max_records: 256,
+            max_rrsigs: 8,
+            max_dnskeys: 16,
+            max_keys_per_tag: 2,
+            max_verifications: 32,
         }
     }
 }

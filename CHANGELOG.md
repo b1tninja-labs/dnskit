@@ -16,6 +16,12 @@ All notable changes to this project are recorded here. The format follows
 - `wire::Name::canonical_cmp` compares in canonical DNS name order (RFC 4034 6.1), which the `Ord` of `Name` is not.
 - `client::Query::checking_disabled` sets CD in a query (RFC 4035 3.2.2, RFC 6840 5.9), for a caller that validates
   DNSSEC itself.
+- `dnskit-dnssec` (not published): typed `Rrsig`, `Dnskey`, `Ds`, `Nsec`, `Nsec3` and `Nsec3Param` parsed from opaque
+  RDATA; key tags (RFC 4034 appendix B with verified erratum 4552), DS digests of types 1, 2 and 4; the RRSIG validity
+  interval with serial number arithmetic and a caller-supplied Unix time; the canonical form of RFC 4034 section 6 with
+  RFC 6840 section 5.1; and `verify_rrset` for algorithms 8, 10, 13, 14, 15 and 16, with 5 and 7 behind
+  `Policy::allow_sha1_signatures` (RFC 9905 section 2) and `Limits` against hostile RRsets. Offline: it needs no
+  resolver and no clock. The chain of trust, denial of existence and the validator are later stages.
 - `server::Config::any_hinfo_ttl` sets the TTL of the HINFO record synthesised for ANY (RFC 8482 4.2). The default,
   `None`, keeps the zone's negative TTL.
 - `client::stub::Policy::ttl_cap` (default one week) caps the TTLs of an `Answer`: its records and `negative_ttl`.

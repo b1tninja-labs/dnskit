@@ -36,6 +36,16 @@ pub enum SignatureProblem {
     BadKey,
     /// A matching RSA key is outside the size limits of the policy ([`crate::Limits`]).
     KeyOutOfLimits,
+    /// More DNSKEYs than [`crate::Limits::max_keys_per_tag`] share the RRSIG's owner name, algorithm and key tag. None
+    /// is tried.
+    KeyTagCollision {
+        /// How many keys matched.
+        count: usize,
+        /// The limit.
+        max: usize,
+    },
+    /// [`crate::Limits::max_verifications`] signature checks were already made in this call.
+    VerificationBudget,
     /// The signature does not verify under any matching key.
     BadSignature,
 }
@@ -64,6 +74,27 @@ pub struct SignatureFailure {
 pub enum VerifyError {
     /// The RRset has no canonical form: it is empty, mixed, or holds RDATA that does not fit its type.
     Rrset(CanonicalError),
+    /// More records than [`crate::Limits::max_records`].
+    TooManyRecords {
+        /// How many there were.
+        count: usize,
+        /// The limit.
+        max: usize,
+    },
+    /// More RRSIGs apply to the RRset than [`crate::Limits::max_rrsigs`].
+    TooManyRrsigs {
+        /// How many there were.
+        count: usize,
+        /// The limit.
+        max: usize,
+    },
+    /// More DNSKEY records than [`crate::Limits::max_dnskeys`].
+    TooManyDnskeys {
+        /// How many there were.
+        count: usize,
+        /// The limit.
+        max: usize,
+    },
     /// No RRSIG in the slice has the RRset's owner name and class and covers its type.
     NoRrsig,
     /// Each RRSIG that had a claim on the RRset failed, each for the reason given. One valid signature would have
@@ -86,6 +117,15 @@ impl core::fmt::Display for VerifyError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Rrset(e) => write!(f, "the RRset has no canonical form: {e}"),
+            Self::TooManyRecords { count, max } => {
+                write!(f, "{count} records in the RRset, over the limit of {max}")
+            }
+            Self::TooManyRrsigs { count, max } => {
+                write!(f, "{count} RRSIGs for the RRset, over the limit of {max}")
+            }
+            Self::TooManyDnskeys { count, max } => {
+                write!(f, "{count} DNSKEY records, over the limit of {max}")
+            }
             Self::NoRrsig => f.write_str("no RRSIG covers the RRset"),
             Self::NoValidSignature(v) => write!(f, "none of {} RRSIGs verifies: {:?}", v.len(), v),
         }
@@ -119,8 +159,9 @@ pub struct Verified {
     pub expiration: u32,
     /// The signature's inception, as the RRSIG has it (modulo 2^32).
     pub inception: u32,
-    /// How many signature checks were made, the successful one included, for a caller that budgets them.
-    pub verifications: u32,
+    /// How many signature checks were made, the successful one included, for a caller that budgets them
+    /// ([`crate::Limits::max_verifications`]).
+    pub verifications: usize,
 }
 
 /// Whether `signer` is `owner` or one of its ancestors.
@@ -157,7 +198,31 @@ pub fn verify_rrset(
     now: u64,
     policy: &Policy,
 ) -> Result<Verified, VerifyError> {
+    let limits = &policy.limits;
+    if rrset.len() > limits.max_records {
+        return Err(VerifyError::TooManyRecords {
+            count: rrset.len(),
+            max: limits.max_records,
+        });
+    }
+    let keys = dnskeys
+        .iter()
+        .filter(|k| k.rtype() == types::DNSKEY)
+        .count();
+    if keys > limits.max_dnskeys {
+        return Err(VerifyError::TooManyDnskeys {
+            count: keys,
+            max: limits.max_dnskeys,
+        });
+    }
     let set = canonical_rrset(rrset).map_err(VerifyError::Rrset)?;
+    let applicable = applicable_rrsigs(&set, rrsigs);
+    if applicable.len() > limits.max_rrsigs {
+        return Err(VerifyError::TooManyRrsigs {
+            count: applicable.len(),
+            max: limits.max_rrsigs,
+        });
+    }
     let ctx = Context {
         owner_labels: set.owner_name.labels().count(),
         set: &set,
@@ -168,14 +233,10 @@ pub fn verify_rrset(
     let min_ttl = rrset.iter().map(|r| r.ttl.get()).min().unwrap_or(0);
 
     let mut failures = Vec::new();
-    let mut verifications = 0u32;
-    for (rrsig_index, rec) in rrsigs.iter().enumerate() {
-        if rec.rtype() != types::RRSIG || rec.class != set.class || rec.name != set.owner_name {
-            continue;
-        }
-        let sig = match Rrsig::from_rdata(&rec.rdata) {
-            Ok(sig) if sig.type_covered == set.rtype => sig,
-            Ok(_) => continue,
+    let mut verifications = 0usize;
+    for (rrsig_index, rec, parsed) in applicable {
+        let sig = match parsed {
+            Ok(sig) => sig,
             Err(e) => {
                 failures.push(SignatureFailure {
                     rrsig_index,
@@ -218,6 +279,25 @@ pub fn verify_rrset(
     }
 }
 
+/// The RRSIG records that have a claim on `set`: RRSIG type, the owner name and class of the set, and covering its
+/// type, or too malformed to tell, with the index and the parsed RDATA.
+fn applicable_rrsigs<'a>(
+    set: &CanonicalRrset,
+    rrsigs: &'a [Record],
+) -> Vec<(usize, &'a Record, Result<Rrsig, ParseError>)> {
+    rrsigs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            r.rtype() == types::RRSIG && r.class == set.class && r.name == set.owner_name
+        })
+        .filter_map(|(i, r)| match Rrsig::from_rdata(&r.rdata) {
+            Ok(sig) if sig.type_covered != set.rtype => None,
+            parsed => Some((i, r, parsed)),
+        })
+        .collect()
+}
+
 /// What one RRSIG is checked against.
 struct Context<'a> {
     set: &'a CanonicalRrset,
@@ -233,7 +313,7 @@ impl Context<'_> {
     fn check(
         &self,
         sig: &Rrsig,
-        verifications: &mut u32,
+        verifications: &mut usize,
     ) -> Result<(Algorithm, usize), SignatureProblem> {
         if usize::from(sig.labels) > self.owner_labels {
             return Err(SignatureProblem::LabelsExceedOwner);
@@ -255,14 +335,24 @@ impl Context<'_> {
         if keys.is_empty() {
             return Err(SignatureProblem::NoMatchingKey);
         }
+        let max = self.policy.limits.max_keys_per_tag;
+        if keys.len() > max {
+            return Err(SignatureProblem::KeyTagCollision {
+                count: keys.len(),
+                max,
+            });
+        }
         let data = self
             .set
             .signed_data(sig)
             .map_err(|_| SignatureProblem::LabelsExceedOwner)?;
-        let mut last = SignatureProblem::BadSignature;
+        let mut worst: Option<(u8, SignatureProblem)> = None;
         for (key_index, key) in &keys {
+            if *verifications >= self.policy.limits.max_verifications {
+                return Err(SignatureProblem::VerificationBudget);
+            }
             *verifications += 1;
-            match crypto::verify(
+            let failure = match crypto::verify(
                 algorithm,
                 &key.public_key,
                 &data,
@@ -270,12 +360,17 @@ impl Context<'_> {
                 &self.policy.limits,
             ) {
                 Ok(()) => return Ok((algorithm, *key_index)),
-                Err(CryptoError::BadKey) => last = SignatureProblem::BadKey,
-                Err(CryptoError::KeyLimit) => last = SignatureProblem::KeyOutOfLimits,
-                Err(CryptoError::BadSignature) => {}
+                Err(CryptoError::BadKey) => (0, SignatureProblem::BadKey),
+                Err(CryptoError::KeyLimit) => (1, SignatureProblem::KeyOutOfLimits),
+                Err(CryptoError::BadSignature) => (2, SignatureProblem::BadSignature),
+            };
+            // Report the failure that got furthest: a key that was usable and did not verify says more than one that
+            // was not usable.
+            if worst.as_ref().is_none_or(|(rank, _)| failure.0 > *rank) {
+                worst = Some(failure);
             }
         }
-        Err(last)
+        Err(worst.map_or(SignatureProblem::NoMatchingKey, |(_, p)| p))
     }
 
     /// The DNSKEYs that RFC 4035 5.3.1 lets verify `sig`, with their index: the signer's name, the algorithm and key

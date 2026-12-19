@@ -84,6 +84,10 @@ responder over a zone file: `dnskit answer --zone lab.zone boot.lab.test A`.
 `crates/dnskit-tls` (not published) carries the stub resolver over DNS over TLS or HTTPS, with the server's key pinned; its
 TLS dependencies stay out of the library. See its `README.md`.
 
+`crates/dnskit-dnssec` (not published) holds the offline half of DNSSEC validation: the record types, key tags and DS
+digests, the canonical form, and RRset signature verification with limits. It validates nothing end to end yet
+(`docs/dnssec-design.md`).
+
 ## Develop
 
     cargo fmt --check

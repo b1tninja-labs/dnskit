@@ -40,6 +40,29 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 | RFC 6698 | The DNS-Based Authentication of Named Entities (DANE) TLS Protocol: TLSA | Proposed Standard, current; updated by RFC 7218, 7671, 8749 | 2012-08 | 0 verified (1 rejected) | TLSA wire and presentation forms (2.1, 2.2) for `dns.rdata.mail`; read 2026-12-13 |
 | RFC 9499 (BCP 219) | DNS Terminology | Best Current Practice, current; obsoletes RFC 8499; updates RFC 2308 | 2024-03 | 0 verified (1 on file) | status only; the vocabulary |
 
+## DNSSEC records and signatures (`crates/dnskit-dnssec`)
+
+Read through the `rfc_*` tools and the `iana_*` tools on 2026-12-19; no number, section or wording here is from memory.
+"Applied" means the verified erratum changes the code or a test.
+
+| Document | Status | Errata (at reading) | Used for |
+|---|---|---|---|
+| RFC 4034 | Proposed Standard, current; updated by RFC 4470, 6014, 6840, 6944, 9077, 9824, 9905 | 4 verified: 193 (algorithm 1 key tag, applied), 1062 (canonical form type list, applied through RFC 3597 7), 3045 (the Updates line), 4552 (key tag carry, applied) | RDATA of DNSKEY (2), RRSIG (3), NSEC (4), DS (5); canonical order and form (6); algorithm and digest numbers (appendix A); key tag (appendix B) |
+| RFC 4035 | Proposed Standard, current; updated by RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824 | 2 verified, neither on 5.3 (3044, the Updates line, and 5226 on 3.1.4.1) | checking an RRSIG (5.3.1 to 5.3.4); the example zone of appendix A and the answers of B.1, B.6 and C.1, C.6 as test vectors |
+| RFC 3597 | Proposed Standard, current | 1 verified on section 7 (1062, above) | which types lowercase the names in their RDATA (7) |
+| RFC 6840 | Proposed Standard, current; updates RFC 4033, 4034, 4035, 5155 | 3 verified, all on IANA considerations; 1 rejected on 5.11; 1 held on 4.2 | the NSEC and RRSIG case rule (5.1), unknown DS digests (5.2), any valid RRSIG suffices (5.4), key tag for algorithm 1 (5.5), mandatory algorithm rules (5.11) |
+| RFC 5155 | Proposed Standard, current; updated by RFC 6840, 6944, 9077, 9157, 9276, 9905 | 3 verified (3441 on 7.2.3 and 8.5, 3544 on 3.3 naming base32hex, 4622 on 7.2.8), 1 reported; none changes the parsing, which is all this crate does with NSEC3 so far | NSEC3 and NSEC3PARAM RDATA (3.2, 4.2) |
+| RFC 4509 | Proposed Standard, current | 0 verified (1 held, 2752) | DS digest type 2 and its example (2); ignore SHA-1 digests beside SHA-256 (3) |
+| RFC 3110 | Proposed Standard, current; updated by RFC 6944 | 2 verified: 2811 (signature padded to the modulus length, applied: cryptokit requires it), 4502 (editorial) | RSA key format and the 4096-bit limit (2) |
+| RFC 5702 | Proposed Standard, current; updated by RFC 6944 | 1 verified, 7090 on section 8.2 (not used) | RSA/SHA-2 key sizes (2), signatures (3), the examples (6) |
+| RFC 6605 | Proposed Standard, current | none | ECDSA key and signature formats (4), the examples (6) |
+| RFC 8080 | Proposed Standard, current | 1 verified, 4935 on section 6 (applied: the Ed25519 example is `MX 15 2 3600` with another signature) | EdDSA keys and signatures (3, 4), the examples (6) |
+| RFC 9905 | Proposed Standard, current; updates RFC 4034, 5155 | none | SHA-1 signature algorithms: still validated, treated as unsupported by default (2) |
+| RFC 1982 | Proposed Standard, current | none | serial number comparison (3.2) for RRSIG times |
+| RFC 2230, RFC 2874, RFC 6672 | KX is Informational, A6 is Historic, DNAME is Proposed Standard | none | the RDATA layouts of KX (3.1), A6 (3.1.1) and DNAME (2.1) for the canonical-form walker |
+| IANA `dns-sec-alg-numbers` | file updated 2026-12-03 | | algorithms 1, 3, 6 and 12 MUST NOT be used to validate; 5 and 7 are RECOMMENDED for validation there, while RFC 9905 2 says to treat them as unsupported: the policy switch |
+| IANA `ds-rr-types` | file updated 2026-01-13 | | digest types 1 (SHA-1), 2 (SHA-256), 4 (SHA-384) |
+
 ## Documents checked for status and **not built** (see `PLAN.md`)
 
 | Document | Title | Status | Why listed |
