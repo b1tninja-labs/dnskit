@@ -259,6 +259,14 @@ impl DenialProofs for DenialProofsImpl {
             | ProofKind::NoDataEmptyNonTerminal
             | ProofKind::WildcardNoData
             | ProofKind::CompactNxName => NegativeKind::NoData,
+            // The DS asked for directly at a delegation without one, or at a name that is no delegation: the DS RRset
+            // is proved absent, which is a no data answer to that question (RFC 4035 3.1.4.1, RFC 5155 8.6, RFC 6840
+            // 4.4).
+            ProofKind::InsecureDelegation | ProofKind::NoDelegation
+                if qtype == crate::records::types::DS =>
+            {
+                NegativeKind::NoData
+            }
             _ => {
                 return Err(DenialFailure::Bogus(
                     "the proof is not of the kind asked for",

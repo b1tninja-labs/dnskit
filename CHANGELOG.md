@@ -133,6 +133,9 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit-dnssec`: a repeated record in a validly signed DNSKEY set counts once (RFC 4034 6.3) and is cached once. It was
   cached as received, so one such response made every later answer of the zone fail the key-tag limit until the entry
   expired.
+- `dnskit-dnssec`: a DS asked for directly at an insecure delegation (or at a name that is no delegation) is a no data
+  answer, Secure with an NSEC or NSEC3 proof and Insecure under an Opt-Out span. It was Bogus ("not of the kind asked
+  for") (RFC 4035 3.1.4.1, RFC 5155 8.6, RFC 6840 4.4).
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.
