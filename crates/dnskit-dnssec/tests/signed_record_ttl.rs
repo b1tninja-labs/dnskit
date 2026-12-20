@@ -1,0 +1,71 @@
+//! The TTL of a record in a validated answer is at most what the signature allows (RFC 4035 5.3.3: no greater than the
+//! RRset's TTL as received, the RRSIG's Original TTL, and the time the signature has left). A TTL in the response is not
+//! covered by the signature, so whoever relays it can raise it.
+
+mod common;
+
+use common::name;
+use common::net::validator;
+use common::signer::{
+    Alg, SIGN_NOW, SignOpts, World, ZoneBuilder, anchor_dnskey, ask, message, replace_rrsig,
+};
+use dnskit::wire::{Ttl, Type};
+use dnskit_dnssec::Security;
+
+fn answer(raise_to: u32, original_ttl: Option<u32>) -> dnskit_dnssec::Validated {
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 21)
+        .a("www.ex", [192, 0, 2, 1])
+        .build();
+    let w = World::new().with(ex);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    let mut m = message(&net, "www.ex", Type::A);
+    for r in m.answers.iter_mut().filter(|r| r.rtype() == Type::A) {
+        r.ttl = Ttl::from_wire(raise_to);
+    }
+    if let Some(t) = original_ttl {
+        let recs = w.zone("ex").records("www.ex", Type::A);
+        let opts = SignOpts {
+            original_ttl: Some(t),
+            ..SignOpts::new(SIGN_NOW - 1000, SIGN_NOW + 1000)
+        };
+        replace_rrsig(
+            &mut m.answers,
+            &name("www.ex"),
+            Type::A,
+            w.zone("ex").sign(&recs, &opts),
+        );
+    }
+    net.put(&m);
+    ask(&mut net, &mut v, "www.ex", Type::A, SIGN_NOW).unwrap()
+}
+
+#[test]
+fn a_ttl_raised_in_transit_is_not_returned() {
+    let got = answer(2_000_000, None);
+    assert_eq!(got.security, Security::Secure);
+    assert!(got.ttl_cap <= 3600, "{}", got.ttl_cap);
+    for r in got.records.iter().filter(|r| r.rtype() == Type::A) {
+        assert!(
+            r.ttl.get() <= got.ttl_cap,
+            "{} > {}",
+            r.ttl.get(),
+            got.ttl_cap
+        );
+        assert!(r.ttl.get() <= 3600);
+    }
+}
+
+#[test]
+fn the_original_ttl_of_the_signature_bounds_every_record() {
+    // The RRSIG says the set was published with 300; the response says 3600.
+    let got = answer(3600, Some(300));
+    assert_eq!(got.ttl_cap, 300);
+    let a: Vec<_> = got
+        .records
+        .iter()
+        .filter(|r| r.rtype() == Type::A)
+        .collect();
+    assert_eq!(a.len(), 1);
+    assert_eq!(a[0].ttl.get(), 300);
+}

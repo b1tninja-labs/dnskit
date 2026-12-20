@@ -33,7 +33,7 @@ use std::time::Duration;
 
 use dnskit::client::stub::{Failure, RawError, RawResolution, RawStep, StubResolver, TcpUse};
 use dnskit::client::{Error as ClientError, IgnoreReason, Response, Transport};
-use dnskit::wire::{Class, Name, Rcode, Rdata, Record, Type};
+use dnskit::wire::{Class, Name, Rcode, Rdata, Record, Ttl, Type};
 
 use crate::cache::{FailureMemory, TtlCache};
 use crate::canonical::CanonicalError;
@@ -169,7 +169,8 @@ pub struct Validated {
     /// The answer's records in order, each CNAME link (and DNAME) and then the RRset asked for, without RRSIGs. A
     /// negative answer has none of the type asked for, but after a CNAME or DNAME link it holds the links that led to
     /// the name: a TLSA name that is a CNAME to a name with no TLSA record is `NoData` with the CNAME in `records`. Test
-    /// [`Self::kind`], never whether this is empty.
+    /// [`Self::kind`], never whether this is empty. No record's TTL is above [`Self::ttl_cap`] (RFC 4035 5.3.3), whatever
+    /// the response said.
     pub records: Vec<Record>,
     /// The response the chain ended in, as the resolver sent it. **Nothing in it is authenticated.** It is the raw
     /// message of the resolver: its authority and additional sections, its AD bit, its response code and the addresses
@@ -758,10 +759,18 @@ impl Validation {
         final_name: Name,
         kind: AnswerKind,
         security: Security,
-        records: Vec<Record>,
+        mut records: Vec<Record>,
         response: &Response,
         ttl: u32,
     ) -> Validated {
+        let ttl_cap = self.aged(ttl);
+        // A TTL in the response is not covered by the signature: no record may outlive what the signatures allow
+        // (RFC 4035 5.3.3). A cap with no limit leaves the TTLs as they are.
+        if ttl != u32::MAX {
+            for r in &mut records {
+                r.ttl = Ttl::from_wire(r.ttl.get().min(ttl_cap));
+            }
+        }
         Validated {
             qname: self.qname.clone(),
             qtype: self.qtype,
@@ -770,7 +779,7 @@ impl Validation {
             security,
             records,
             response: response.clone(),
-            ttl_cap: self.aged(ttl),
+            ttl_cap,
             queries: self.fetched.len() + self.failed.len(),
         }
     }
