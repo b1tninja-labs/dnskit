@@ -176,8 +176,10 @@ pub struct Validated {
     /// parsed from it may all be forged or may not be what `records` says. Read the answer from [`Self::records`],
     /// [`Self::kind`] and [`Self::security`], never from this field; it is kept for diagnostics.
     pub response: Response,
-    /// The most seconds the result may be kept: the least of the TTLs and signature lifetimes it rests on. For a
-    /// negative answer that includes the lesser of the SOA's MINIMUM field and the SOA's TTL, Secure or not (RFC 2308
+    /// The most seconds the result may be kept: the least of the TTLs and signature lifetimes it rests on. For an
+    /// Insecure answer that includes the proof that makes it Insecure (the signed DS answer or its absence, each with
+    /// its own TTL and signature lifetime), as well as the records' own TTLs, which an unsigned zone or the resolver
+    /// chooses; with no anchor above the name there is no proof, and only the TTLs bound it. For a negative answer that includes the lesser of the SOA's MINIMUM field and the SOA's TTL, Secure or not (RFC 2308
     /// 3 and 5, RFC 9077 3). It counts from the moment the validation ended: the time the validation itself took has
     /// been taken off, so an answer that took 30 s to validate is not kept for what its signature had at the start.
     pub ttl_cap: u32,
@@ -1055,10 +1057,10 @@ impl Validation {
                 }
                 .into());
             }
-            let reason = self.walk_down(v, owner, rtype)?;
+            let (reason, proof_ttl) = self.walk_down(v, owner, rtype)?;
             return Ok(SetOutcome {
                 security: Security::Insecure(reason),
-                ttl: min_ttl,
+                ttl: min_ttl.min(proof_ttl),
             });
         }
         let now = self.unix();
@@ -1241,8 +1243,8 @@ impl Validation {
         };
         let signed = authority.iter().any(|r| r.rtype() == types::RRSIG);
         let Some(zone) = proof_zone(authority).filter(|_| signed) else {
-            let reason = self.walk_down(v, current, self.qtype)?;
-            let ttl = ttl.min(negative_ttl(authority));
+            let (reason, proof_ttl) = self.walk_down(v, current, self.qtype)?;
+            let ttl = ttl.min(negative_ttl(authority)).min(proof_ttl);
             return Ok(self.validated(
                 current.clone(),
                 hint,
@@ -1590,36 +1592,45 @@ impl Validation {
 
     /// An RRset with no signature at `owner`: from the nearest anchor down, ask for the DS of each label until one is
     /// proved absent at a delegation. That makes the data Insecure; reaching `owner` without finding one is Bogus
-    /// (RFC 4035 5).
-    fn walk_down(&mut self, v: &mut Validator, owner: &Name, rtype: Type) -> Step<InsecureReason> {
+    /// (RFC 4035 5). With the reason comes the most seconds the proof of it may be kept: the least of what the DS
+    /// answers on the way down allow, which is `u32::MAX` when there is no proof (no anchor above the name).
+    fn walk_down(
+        &mut self,
+        v: &mut Validator,
+        owner: &Name,
+        rtype: Type,
+    ) -> Step<(InsecureReason, u32)> {
         let Some(anchor) = v.anchors.deepest_at_or_above(owner) else {
-            return Ok(InsecureReason::NoTrustAnchor);
+            return Ok((InsecureReason::NoTrustAnchor, u32::MAX));
         };
         match self.zone_status(v, &anchor)? {
             ZoneStatus::Secure(_) => {}
-            ZoneStatus::Insecure(r) => return Ok(r),
+            ZoneStatus::Insecure(r) => return Ok((r, self.zone_left(&anchor))),
             ZoneStatus::Bogus(b) => return Err(b.into()),
             ZoneStatus::Indeterminate(i) => {
                 return Err(Stop::Fail(ValidationError::Indeterminate(i)));
             }
         }
         let mut zone = anchor;
+        let mut left = u32::MAX;
         let mut steps = names::descending(&zone, owner);
         // The DS of a name is held by its parent: asking for it at the name itself would be asking the child.
         if rtype == types::DS {
             steps.pop();
         }
         for name in steps {
-            match self.ds_outcome(v, &name)? {
+            let outcome = self.ds_outcome(v, &name)?;
+            left = left.min(outcome.ttl());
+            match outcome {
                 DsOutcome::Has { .. } => match self.zone_status(v, &name)? {
                     ZoneStatus::Secure(_) => zone = name,
-                    ZoneStatus::Insecure(r) => return Ok(r),
+                    ZoneStatus::Insecure(r) => return Ok((r, left.min(self.zone_left(&name)))),
                     ZoneStatus::Bogus(b) => return Err(b.into()),
                     ZoneStatus::Indeterminate(i) => {
                         return Err(Stop::Fail(ValidationError::Indeterminate(i)));
                     }
                 },
-                DsOutcome::Insecure { reason, .. } => return Ok(reason),
+                DsOutcome::Insecure { reason, .. } => return Ok((reason, left)),
                 DsOutcome::NoCut { .. } => {}
             }
         }

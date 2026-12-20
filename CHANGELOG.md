@@ -104,6 +104,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `dnskit-dnssec`: `Validated::ttl_cap` of an Insecure answer is also bounded by the proof that makes it Insecure (the
+  DS answers on the way down from the anchor), not only by the TTLs of the unsigned records, which the resolver chooses.
+  An unsigned `www` under a signed parent with a record TTL of 4000000 had a cap of 4000000.
 - `dnskit-dnssec` docs: `docs/dnssec-design.md` said an NSEC3 count above the local limit whose proof holds is Insecure;
   the code is Insecure only while the proof fits the hash budget (16384 SHA-1 calls), so a name error is Bogus from 5461
   iterations (three names at 5462 calls each) and a wildcard answer from 16384. The text and `DenialConfig::hash_budget`
