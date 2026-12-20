@@ -58,6 +58,10 @@
 //!   zone's own apex, where no other zone can hold it. Below the apex a delegation could hide a Secure child, and a
 //!   record that cannot be checked against the name must not stand for a denial of it, so the answer is Bogus
 //!   ([`InvalidProof::UnaffordableBelowApex`], and for the absence of a DS [`InvalidProof::HashBudget`]).
+//!   For a DS question only a proof of a delegation without a DS (a matching record with the NS bit, or an Opt-Out
+//!   span) is `IterationsTooHigh`. A proof that the name is no delegation (`NoDelegation`, `NxDomain`,
+//!   `NoDataEmptyNonTerminal`, `WildcardNoData`) is returned as it is, so that the signatures stripped from data below
+//!   it leave it Bogus and not Insecure (RFC 6840 section 4.4, RFC 4035 section 5).
 //!
 //! # Not here
 //!

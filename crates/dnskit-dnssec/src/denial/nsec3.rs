@@ -247,8 +247,23 @@ impl<'a> Ring<'a> {
 
     /// `denial`, or Insecure for the iteration count when the proof holds and the count is over the limit. A proof
     /// that does not hold stays what it is: Bogus.
-    fn judge(&self, denial: Denial) -> Denial {
+    ///
+    /// For a DS question (`ds_question`) a proof that the name is no delegation (`NoDelegation`, `NxDomain`,
+    /// `NoDataEmptyNonTerminal`, `WildcardNoData`) stays what it is, because it is not an insecure answer at all: it says
+    /// there is no cut at the name, so data without signatures there is Bogus (RFC 4035 section 5, RFC 6840 section 4.4).
+    /// Only a proof of a delegation without a DS (`InsecureDelegation`, or an Opt-Out span) is Insecure for the count, as
+    /// RFC 9276 section 3.2 allows.
+    fn judge(&self, denial: Denial, ds_question: bool) -> Denial {
         match (self.over_limit, denial) {
+            (
+                Some(_),
+                denial @ Denial::Proven(
+                    ProofKind::NoDelegation
+                    | ProofKind::NxDomain
+                    | ProofKind::NoDataEmptyNonTerminal
+                    | ProofKind::WildcardNoData,
+                ),
+            ) if ds_question => denial,
             (Some(limit), Denial::Proven(_) | Denial::OptOut(_)) => Denial::IterationsTooHigh {
                 iterations: self.iterations,
                 limit,
@@ -428,7 +443,7 @@ pub(super) fn denial(
         Err(d) => d,
         Ok(mut ring) => {
             let proof = ring.prove(qname, qtype).unwrap_or_else(Denial::Invalid);
-            ring.judge(proof)
+            ring.judge(proof, qtype == types::DS)
         }
     }
 }
@@ -443,7 +458,7 @@ pub(super) fn answer(ctx: &Context<'_>, recs: &[&Nsec3Record], next_closer: &Nam
         Err(d) => d,
         Ok(mut ring) => {
             let proof = ring.answer(next_closer).unwrap_or_else(Denial::Invalid);
-            ring.judge(proof)
+            ring.judge(proof, false)
         }
     }
 }
