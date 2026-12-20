@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `docs/dnssec-usage.md`: the DANE section reads the TLSA table per candidate base domain (RFC 7672 section 2.2.3: the
+  unexpanded name is tried when the expanded one yields no Secure TLSA RRset; DANE does not apply only when no candidate
+  does) and lists the preconditions and inherent limits: non-empty anchors, the clock, replay, Opt-Out, source checks
+  and the UDP spoofing cost of a remembered Bogus.
 - `dnskit-dnssec`: `DenialConfig::name_error_needs_wildcard_proof` (on by default), `prove_denial_for_response` and
   `ValidatorConfig::denial`. RFC 5155 section 8.4 has a validator of a name error verify the NSEC3 that covers the
   wildcard at the closest encloser; under an Opt-Out span the validator took a response without it as an Insecure no
