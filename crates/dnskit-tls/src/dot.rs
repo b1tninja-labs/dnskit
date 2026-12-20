@@ -106,7 +106,10 @@ impl DotClient {
     /// [`DotClient::resolve`].
     ///
     /// A message that has the ID of the query is the reply (RFC 7858 3.3 allows replies out of order); any other is
-    /// passed over. The reply is not checked further.
+    /// passed over. The reply is not checked further: not its QR bit, its question or even that it is a DNS message, so a
+    /// same-ID reply to another question ends the exchange. A caller must hand it to the validator's
+    /// `Validation::receive`, which checks the peer, the ID, the flags and the question, and never use it as an answer
+    /// by itself.
     ///
     /// # Errors
     ///

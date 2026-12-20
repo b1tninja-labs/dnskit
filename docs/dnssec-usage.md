@@ -111,9 +111,11 @@ authenticated by the pin of its public key, or nothing is sent.
 - Over DoH the query is sent with ID 0 and the reply comes back with the query's ID, nothing else changed. The TTLs
   are as the server sent them, which is what the signatures are checked against. `Reply::age` is the `Age` of the
   response in seconds (RFC 8484 section 5.1; 0 over DoT): a program that keeps `Validated::ttl_cap` takes the largest
-  age it saw from it, as the validator does not know it.
-- Over DoT the reply is the first message with the query's ID. `receive` still judges the question, the flags and the
-  server it came from.
+  age it saw from it, as the validator does not know it (RFC 8484 5.1 asks a DoH client to account for `Age`; the `validate`
+  example does, through `live_support::retention`).
+- Over DoT the reply is the first message with the query's ID, and over DoH any response body of a header's length or
+  more. `exchange` checks no more than that, not QR, the question or that it is DNS: only `receive` does, so never use
+  the bytes of a reply except through `Validation::receive`. It judges the question, the flags and the server it came from.
 - `ExchangeError::Refused` means the server's key is not the pinned one and nothing was sent; it will not heal by
   retrying, so stop. `Failed` is a timeout or a bad HTTP response and is what `Indeterminate` is made of.
 

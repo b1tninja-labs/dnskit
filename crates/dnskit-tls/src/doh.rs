@@ -253,6 +253,10 @@ impl DohClient {
     /// means; a validator checks signatures against the TTLs the signer gave, so it should be handed the message as
     /// it is and subtract the age from the lifetime it keeps the result for.
     ///
+    /// Only that the body is at least a header long is checked here, not that it is a DNS message, a reply to this
+    /// question or even a reply: a caller must hand it to the validator's `Validation::receive`, which checks the ID,
+    /// the flags and the question, and never use it as an answer by itself.
+    ///
     /// # Errors
     ///
     /// [`ExchangeError::Refused`] when the server is not the pinned one; [`ExchangeError::Failed`] with a query

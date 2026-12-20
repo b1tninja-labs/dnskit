@@ -246,16 +246,23 @@ fn run(args: &Args) -> Result<bool, String> {
         ";; {sends} messages sent, {:?} elapsed, validated at Unix time {unix}",
         start.elapsed()
     );
-    Ok(report(&result))
+    let age = doh.as_ref().map_or(0, |d| d.max_age);
+    Ok(report(&result, age))
 }
 
 /// Print the verdict; true when it is an answer rather than Bogus or Indeterminate.
-fn report(result: &Result<Validated, ValidationError>) -> bool {
+fn report(result: &Result<Validated, ValidationError>, age: u32) -> bool {
     match result {
         Ok(v) => {
             println!(
                 ";; {:?}: {} {:?} is {:?} (final name {}, queries {}, keep at most {}s)",
-                v.security, v.qname, v.qtype, v.kind, v.final_name, v.queries, v.ttl_cap
+                v.security,
+                v.qname,
+                v.qtype,
+                v.kind,
+                v.final_name,
+                v.queries,
+                live_support::retention(v.ttl_cap, age)
             );
             for record in &v.records {
                 println!("{} {} {:?}", record.name, record.ttl.get(), record.rdata);

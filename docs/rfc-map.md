@@ -100,7 +100,7 @@ verified erratum changes the code or a test.
 | RFC 1996 | DNS NOTIFY | Proposed Standard, current; updates RFC 1035 | NOTIFY opcode is NOTIMP |
 | RFC 2136 | DNS UPDATE | Proposed Standard, current; updates RFC 1035; updated by RFC 3007, 4033 to 4035 | UPDATE opcode is NOTIMP |
 | RFC 7858 | DNS over TLS | Proposed Standard, current; updated by RFC 8310 | client only, pinned key, in the unpublished `dnskit-tls` |
-| RFC 8484 | DNS Queries over HTTPS | Proposed Standard, current | client only, pinned key, `POST` over HTTP/1.1, in the unpublished `dnskit-tls` |
+| RFC 8484 | DNS Queries over HTTPS | Proposed Standard, current | client only, pinned key, `POST` over HTTP/1.1, in the unpublished `dnskit-tls`; 5.1 (read 2026-12-20, no errata on it): a client MUST account for `Age` in the TTL, as `Reply::age`, `Reply::reduce_ttls` and the `validate` example's `keep at most` do |
 | RFC 8490 | DNS Stateful Operations | Proposed Standard, current; updates RFC 1035, 7766 | not built; defines a new opcode |
 | RFC 7873 | DNS Cookies | Proposed Standard, current; updated by RFC 9018 | not built (decision D4); its section 5.2 was read to see what a server owes a cookie-bearing client |
 | RFC 9018 | Interoperable DNS Server Cookies | Proposed Standard, current; updates RFC 7873 | not built |

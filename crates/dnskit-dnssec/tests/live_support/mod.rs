@@ -27,6 +27,14 @@ pub struct Doh {
     pub tape: Vec<(Vec<u8>, Vec<u8>)>,
     /// Keep the messages of every exchange in [`Doh::tape`].
     pub record: bool,
+    /// The largest `Age` (RFC 8484 5.1) of any reply taken so far, in seconds.
+    pub max_age: u32,
+}
+
+/// The seconds a result may be kept when the replies it rests on had been held `age` seconds by HTTP caches: the
+/// validator's `ttl_cap` less that age (RFC 8484 5.1: "MUST account for the Age"). The validator does not know it.
+pub fn retention(ttl_cap: u32, age: u32) -> u32 {
+    ttl_cap.saturating_sub(age)
 }
 
 impl Doh {
@@ -77,7 +85,13 @@ impl Doh {
             last_error: None,
             tape: Vec::new(),
             record: false,
+            max_age: 0,
         })
+    }
+
+    /// How long `ttl_cap` of a result may be kept, given the ages of the replies taken so far.
+    pub fn keep_for(&self, ttl_cap: u32) -> u32 {
+        retention(ttl_cap, self.max_age)
     }
 
     /// The pin of the server's key as last seen.
@@ -105,6 +119,7 @@ impl Doh {
             .client
             .exchange(message, timeout)
             .map_err(|e| e.to_string())?;
+        self.max_age = self.max_age.max(reply.age);
         if self.record {
             self.tape.push((message.to_vec(), reply.message.clone()));
         }
@@ -167,5 +182,18 @@ pub fn drive(
             }
             ValStep::Done(result) => return (result, sends),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retention;
+
+    #[test]
+    fn the_age_of_a_reply_is_taken_off_how_long_a_result_is_kept() {
+        assert_eq!(retention(3600, 250), 3350);
+        assert_eq!(retention(3600, 0), 3600);
+        // More age than life left: nothing to keep, and no wrap.
+        assert_eq!(retention(100, 250), 0);
     }
 }
