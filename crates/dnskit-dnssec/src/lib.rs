@@ -19,7 +19,8 @@
 //!   `Resolution`, over [`dnskit::client::stub::StubResolver::resolve_raw`]. The answer is [`Validated`] with
 //!   [`Security::Secure`] or [`Security::Insecure`], or a [`ValidationError`]: Bogus, which carries no records, or
 //!   Indeterminate, a lookup that failed.
-//! - [`prove_denial`], [`prove_no_ds`] and [`prove_wildcard_answer`] read NSEC and NSEC3 records the caller has verified
+//! - [`prove_denial`] (and [`prove_denial_for_response`], which also reads the response code for an Opt-Out name error
+//!   under NSEC3), [`prove_no_ds`] and [`prove_wildcard_answer`] read NSEC and NSEC3 records the caller has verified
 //!   and say what they prove: a name error, no data, a wildcard, an insecure delegation or an Opt-Out span. The
 //!   [`Validator`] uses them for every negative, unsigned and wildcard answer.
 //!
@@ -76,6 +77,6 @@ pub mod denial;
 mod validator_tests;
 
 pub use denial::{
-    Denial, DenialConfig, DenialRecord, InvalidProof, ProofKind, prove_denial, prove_no_ds,
-    prove_wildcard_answer, select_denial_records,
+    Denial, DenialConfig, DenialRecord, InvalidProof, ProofKind, prove_denial,
+    prove_denial_for_response, prove_no_ds, prove_wildcard_answer, select_denial_records,
 };

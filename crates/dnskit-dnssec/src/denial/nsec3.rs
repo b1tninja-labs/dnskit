@@ -142,6 +142,8 @@ struct Ring<'a> {
     hashed: Vec<(Vec<u8>, [u8; SHA1_LEN])>,
     /// The limit the iteration count is over, when it is: the proof is still checked, and what it proves is Insecure.
     over_limit: Option<u16>,
+    /// The response is a name error that must show the wildcard record even under Opt-Out.
+    name_error: bool,
 }
 
 /// What the closest encloser proof of RFC 5155 section 8.3 found.
@@ -239,6 +241,7 @@ impl<'a> Ring<'a> {
             budget: ctx.cfg.hash_budget,
             hashed: Vec::new(),
             over_limit,
+            name_error: ctx.name_error,
         })
     }
 
@@ -379,9 +382,10 @@ impl<'a> Ring<'a> {
         if self.covering(&hw).is_some() {
             return Ok(wrap(ProofKind::NxDomain));
         }
-        // Erratum 3441 of RFC 5155: the no data answer for an empty non-terminal below an insecure delegation carries
-        // the closest provable encloser proof, with no wildcard record, and the Opt-Out flag on the cover.
-        Ok(if opt_out {
+        // Erratum 3441 of RFC 5155 (7.2.3, 8.5): the no data answer for an empty non-terminal below an insecure
+        // delegation carries the closest provable encloser proof, with no wildcard record, and the Opt-Out flag on the
+        // cover. A name error is not that case: section 8.4 has its validator verify the wildcard record.
+        Ok(if opt_out && !self.name_error {
             Denial::OptOut(ProofKind::NoData)
         } else {
             Denial::Invalid(InvalidProof::NoWildcardDenial)

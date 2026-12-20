@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dnskit-dnssec`: `DenialConfig::name_error_needs_wildcard_proof` (on by default), `prove_denial_for_response` and
+  `ValidatorConfig::denial`. RFC 5155 section 8.4 has a validator of a name error verify the NSEC3 that covers the
+  wildcard at the closest encloser; under an Opt-Out span the validator took a response without it as an Insecure no
+  data answer whatever its response code. Now NXDOMAIN without the wildcard record is Bogus
+  (`InvalidProof::NoWildcardDenial`), while the no data answer for an empty non-terminal below an insecure delegation
+  (verified erratum 3441, sections 7.2.3 and 8.5) is still Insecure. The setting off restores the old reading.
 - `dnskit-dnssec`: `Policy::ignore_sha1_ds_when_stronger`, on by default. RFC 4509 section 3 has validators SHOULD ignore
   SHA-1 DS RRs if SHA-256 DS RRs are present in the DS RRset; the rule was already applied and now it is a setting, so a
   caller that wants a SHA-1 DS to authenticate a key whose own SHA-256 DS is absent (a zone with two KSKs) turns it off.

@@ -6,7 +6,7 @@
 mod common;
 
 use common::name;
-use common::net::{Net, secs, validator};
+use common::net::{Net, secs, validator, validator_with};
 use common::signer::{
     Alg, Chain, SIGN_NOW, SignOpts, World, ZoneBuilder, anchor_dnskey, ask, edit_rrsigs, message,
     replace_rrsig,
@@ -14,7 +14,7 @@ use common::signer::{
 use dnskit::wire::{Message, Name, Rcode, Record, Type};
 use dnskit_dnssec::{
     AnswerKind, BogusReason, InsecureReason, KeyTrustFailure, Security, SignatureProblem,
-    TrustAnchors, Validated, ValidationError, Validator, types,
+    TrustAnchors, Validated, ValidationError, Validator, ValidatorConfig, types,
 };
 
 type Answer = Result<Validated, ValidationError>;
@@ -282,22 +282,52 @@ fn an_opt_out_denial_missing_the_record_for_the_closest_encloser_or_the_next_clo
 }
 
 #[test]
-fn an_opt_out_answer_without_the_wildcard_record_is_insecure_no_data_not_secure() {
-    // Pins what the code does, which is looser than RFC 5155 8.4 (a name error MUST show an NSEC3 that covers the
-    // wildcard at the closest encloser): with Opt-Out and the next closer name covered by the opt-out span, a response
-    // without the wildcard's record is Insecure(OptOut), a NoData whatever the response code was. It is never Secure,
-    // and an opt-out span already leaves the name unauthenticated, but it is not the Bogus the RFC's text asks for.
+fn an_opt_out_name_error_without_the_wildcard_record_is_bogus() {
+    // RFC 5155 8.4: a validator of a name error MUST verify that an NSEC3 covers the wildcard at the closest encloser.
+    // Opt-Out on the cover of the next closer name does not lift that; the response code NXDOMAIN makes it a name error.
     let w = opt_out_zone(true);
     let (m, owners) = honest_denial(&w);
-    for rcode in [Rcode::NOERROR, Rcode::NXDOMAIN] {
-        let got = put_and_ask(&w, &without(&m, &owners[2], rcode)).unwrap();
-        assert_eq!(got.kind, AnswerKind::NoData, "{rcode:?}");
-        assert_eq!(
-            got.security,
-            Security::Insecure(InsecureReason::OptOut { at: name("nx.ex") }),
-            "{rcode:?}"
-        );
-    }
+    let r = put_and_ask(&w, &without(&m, &owners[2], Rcode::NXDOMAIN));
+    assert_eq!(
+        bogus(r),
+        BogusReason::DenialProof {
+            name: name("nx.ex"),
+            detail: "the wildcard at the closest encloser is not denied"
+        }
+    );
+}
+
+#[test]
+fn an_opt_out_no_data_without_the_wildcard_record_is_insecure_no_data_not_secure() {
+    // Erratum 3441 of RFC 5155 (7.2.3, 8.5): the no data answer for an empty non-terminal derived from an insecure
+    // delegation under an Opt-Out span carries the closest provable encloser proof and the Opt-Out cover, and no
+    // wildcard record. Never Secure.
+    let w = opt_out_zone(true);
+    let (m, owners) = honest_denial(&w);
+    let got = put_and_ask(&w, &without(&m, &owners[2], Rcode::NOERROR)).unwrap();
+    assert_eq!(got.kind, AnswerKind::NoData);
+    assert_eq!(
+        got.security,
+        Security::Insecure(InsecureReason::OptOut { at: name("nx.ex") })
+    );
+}
+
+#[test]
+fn the_wildcard_record_of_an_opt_out_name_error_may_be_waived_by_configuration() {
+    // `DenialConfig::name_error_needs_wildcard_proof` off: the looser reading, Insecure no data, never Secure.
+    let w = opt_out_zone(true);
+    let (m, owners) = honest_denial(&w);
+    let mut net = w.net(&["nx.ex"]);
+    net.put(&without(&m, &owners[2], Rcode::NXDOMAIN));
+    let mut config = ValidatorConfig::default();
+    config.denial.name_error_needs_wildcard_proof = false;
+    let mut v = validator_with(anchor_dnskey(w.zone("ex")), config);
+    let got = ask(&mut net, &mut v, "nx.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(got.kind, AnswerKind::NoData);
+    assert_eq!(
+        got.security,
+        Security::Insecure(InsecureReason::OptOut { at: name("nx.ex") })
+    );
 }
 
 #[test]

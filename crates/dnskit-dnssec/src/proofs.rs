@@ -18,8 +18,8 @@ use dnskit::wire::{Name, Rcode, Type};
 
 use crate::chain::InsecureReason;
 use crate::denial::{
-    Denial, DenialConfig, DenialRecord, Nsec3Record, NsecRecord, ProofKind, prove_denial,
-    prove_no_ds, prove_wildcard_answer,
+    Denial, DenialConfig, DenialRecord, Nsec3Record, NsecRecord, ProofKind,
+    prove_denial_for_response, prove_no_ds, prove_wildcard_answer,
 };
 use crate::records::{Nsec, Nsec3};
 
@@ -184,6 +184,13 @@ pub(crate) struct DenialProofsImpl {
     config: DenialConfig,
 }
 
+impl DenialProofsImpl {
+    /// The proofs of stage 4 under `config`.
+    pub(crate) const fn new(config: DenialConfig) -> Self {
+        Self { config }
+    }
+}
+
 /// The labels of an owner as an RRSIG over it that is not a wildcard expansion would count them (RFC 4034 3.1.3).
 fn signed_labels(owner: &Name) -> u8 {
     let mut labels = owner.labels();
@@ -247,7 +254,14 @@ impl DenialProofs for DenialProofsImpl {
         qtype: Type,
         proof: &VerifiedDenial,
     ) -> Result<NegativeProof, DenialFailure> {
-        let denial = prove_denial(&proof.zone, qname, qtype, &records(proof), &self.config);
+        let denial = prove_denial_for_response(
+            &proof.zone,
+            qname,
+            qtype,
+            proof.rcode_hint,
+            &records(proof),
+            &self.config,
+        );
         let (kind, opt_out) = match denial {
             Denial::Proven(kind) => (kind, false),
             Denial::OptOut(kind) => (kind, true),

@@ -109,6 +109,12 @@ with a high count could stand for the denial of a name that a Secure child zone 
 hold the name. What is not provable in that case is that the name is in this zone at all (RFC 5155 section 8 needs the
 hash of the name); the signature only shows that the count was not altered (RFC 9276 section 3.2).
 
+An NSEC3 name error under an Opt-Out span still has to show the record for the wildcard at the closest encloser (RFC
+5155 section 8.4). Only the no data answer for an empty non-terminal below an insecure delegation may leave it out
+(verified erratum 3441, sections 7.2.3 and 8.5), and the validator tells the two apart by the response code, which no
+signature covers: NXDOMAIN without the wildcard record is Bogus, any other code is Insecure no data, never Secure.
+`DenialConfig::name_error_needs_wildcard_proof` (default on) turns the strict reading off.
+
 ## Results
 
 `Ok` carries the answer and `Secure` or `Insecure(reason)`. `Err` is `Bogus(reason)`, with no records, or

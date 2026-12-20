@@ -15,7 +15,8 @@
 //!
 //! The answer is a [`Denial`]: [`Denial::Proven`] is Secure, [`Denial::OptOut`] and [`Denial::IterationsTooHigh`] are
 //! Insecure, and [`Denial::Invalid`] is Bogus, with an [`InvalidProof`] that says why. The proof is chosen from what the
-//! records say, never from the response code, which no signature covers (RFC 9824 section 8).
+//! records say, not from the response code, which no signature covers (RFC 9824 section 8). The one use of the code is
+//! [`prove_denial_for_response`], for an NSEC3 name error under an Opt-Out span (RFC 5155 section 8.4).
 //!
 //! # What the records must be
 //!
@@ -40,9 +41,12 @@
 //! - Opt-Out: a proof whose record covering the next closer name has the Opt-Out flag is [`Denial::OptOut`], whatever
 //!   it proves. RFC 5155 section 9.2 only forbids the AD bit there; calling it Insecure is this design's mapping. Opt-Out
 //!   on the record covering the wildcard is not looked at, as in RFC 5155 section 8.4. A no data proof with a closest
-//!   provable encloser and an Opt-Out cover but no wildcard record is the case of verified erratum 3441, section 7.2.3;
-//!   the text it gives for section 8.5 is not available to this crate's authors, and the validator side is read from
-//!   sections 8.6 and 8.9.
+//!   provable encloser and an Opt-Out cover but no wildcard record is the case of verified erratum 3441 (sections 7.2.3
+//!   and 8.5: an empty non-terminal derived from an insecure delegation under an Opt-Out span); a name error is not,
+//!   and section 8.4 has its validator verify the wildcard record. [`prove_denial_for_response`] tells the two apart by
+//!   the response code, the one thing it takes from it, and refuses the name error with
+//!   [`InvalidProof::NoWildcardDenial`] unless [`DenialConfig::name_error_needs_wildcard_proof`] is off. [`prove_denial`]
+//!   is given no code and takes the erratum's reading. For type DS sections 8.6 and 8.9 need no wildcard record.
 //! - Records that overlap (two chains over the same names) do not make the verdict depend on their order: the records
 //!   are put in a fixed order before any is chosen, and of several that cover a name the one with the Opt-Out flag is
 //!   taken, the weaker claim. RFC 5155 section 8.2 says nothing of flags that differ.
@@ -70,7 +74,7 @@ mod wildcard;
 
 use core::fmt;
 
-use dnskit::wire::{Name, Rdata, Record, Type};
+use dnskit::wire::{Name, Rcode, Rdata, Record, Type};
 
 use crate::error::ParseError;
 use crate::records::{Nsec, Nsec3, TypeBitmap, types};
@@ -102,6 +106,17 @@ pub struct DenialConfig {
     /// default limit the deepest name (127 labels) and its wildcard cost under 7000. Running out is
     /// [`InvalidProof::HashBudget`].
     pub hash_budget: u32,
+    /// Whether a name error (response code NXDOMAIN) under an Opt-Out span must still show an NSEC3 that covers or
+    /// matches the wildcard at the closest encloser: `true` by default. RFC 5155 section 8.4 says a validator of a name
+    /// error MUST verify it, and says nothing of Opt-Out; only the no data answer for an empty non-terminal below an
+    /// insecure delegation may leave it out (verified erratum 3441, sections 7.2.3 and 8.5). Without it an NXDOMAIN that
+    /// carries the closest encloser proof and the Opt-Out cover is refused ([`InvalidProof::NoWildcardDenial`]).
+    ///
+    /// Set it to `false` to take such a response as the Insecure no data answer of the erratum whatever the response
+    /// code, which no signature covers. It is never Secure either way. The setting is read only by
+    /// [`prove_denial_for_response`] (which the validator uses) and only where the next closer name is under an Opt-Out
+    /// span: without Opt-Out the wildcard record is always required.
+    pub name_error_needs_wildcard_proof: bool,
 }
 
 impl Default for DenialConfig {
@@ -110,6 +125,7 @@ impl Default for DenialConfig {
             max_records: 16,
             max_nsec3_iterations: 50,
             hash_budget: 16_384,
+            name_error_needs_wildcard_proof: true,
         }
     }
 }
@@ -319,6 +335,9 @@ impl std::error::Error for InvalidProof {}
 pub(crate) struct Context<'a> {
     pub(crate) zone: &'a Name,
     pub(crate) cfg: &'a DenialConfig,
+    /// Whether the response is a name error (response code NXDOMAIN), so that RFC 5155 section 8.4 applies to an NSEC3
+    /// proof: see [`DenialConfig::name_error_needs_wildcard_proof`].
+    pub(crate) name_error: bool,
 }
 
 /// Whether the type says nothing about a name's data: the bits a validator ignores (RFC 4035 section 5.4) and NXNAME.
@@ -356,13 +375,55 @@ pub fn prove_denial(
     records: &[DenialRecord],
     cfg: &DenialConfig,
 ) -> Denial {
+    denial_for(zone, qname, qtype, records, cfg, false)
+}
+
+/// [`prove_denial`] for a response with the response code `rcode`.
+///
+/// The records still decide the proof; the response code, which no signature covers (RFC 9824 section 8), decides only
+/// one thing: for NXDOMAIN, an NSEC3 proof under an Opt-Out span must carry the record for the wildcard at the closest
+/// encloser, as RFC 5155 section 8.4 says of a name error, unless
+/// [`DenialConfig::name_error_needs_wildcard_proof`] is off. Any other code may leave it out, the case of verified
+/// erratum 3441 (an empty non-terminal below an insecure delegation); the answer is then [`Denial::OptOut`], never
+/// Proven. For NSEC records and for every other proof this is [`prove_denial`].
+#[must_use]
+pub fn prove_denial_for_response(
+    zone: &Name,
+    qname: &Name,
+    qtype: Type,
+    rcode: Rcode,
+    records: &[DenialRecord],
+    cfg: &DenialConfig,
+) -> Denial {
+    denial_for(
+        zone,
+        qname,
+        qtype,
+        records,
+        cfg,
+        rcode == Rcode::NXDOMAIN && cfg.name_error_needs_wildcard_proof,
+    )
+}
+
+fn denial_for(
+    zone: &Name,
+    qname: &Name,
+    qtype: Type,
+    records: &[DenialRecord],
+    cfg: &DenialConfig,
+    name_error: bool,
+) -> Denial {
     if !deniable(qtype) {
         return Denial::Invalid(InvalidProof::UnsupportedType);
     }
     if !names::is_at_or_below(qname, zone) {
         return Denial::Invalid(InvalidProof::NameOutsideZone);
     }
-    let ctx = Context { zone, cfg };
+    let ctx = Context {
+        zone,
+        cfg,
+        name_error,
+    };
     match family(records, cfg) {
         Err(e) => Denial::Invalid(e),
         Ok(Family::Nsec(recs)) => nsec::denial(&ctx, &recs, qname, qtype),
@@ -404,7 +465,11 @@ pub fn prove_wildcard_answer(
     if !names::is_at_or_below(owner, zone) {
         return Denial::Invalid(InvalidProof::NameOutsideZone);
     }
-    let ctx = Context { zone, cfg };
+    let ctx = Context {
+        zone,
+        cfg,
+        name_error: false,
+    };
     match family(records, cfg) {
         Err(e) => Denial::Invalid(e),
         Ok(Family::Nsec(recs)) => wildcard::nsec_answer(&ctx, &recs, owner, rrsig_labels),

@@ -41,6 +41,7 @@ use crate::chain::{
     BogusReason, Budget, ChargedFailure, IndeterminateReason, InsecureReason, KeyTrust, LimitKind,
     SecureZone, TrustAnchors, ZoneStatus, combine_any_success, validate_dnskey_set, verify_charged,
 };
+use crate::denial::DenialConfig;
 use crate::keys::usable_ds;
 use crate::names;
 use crate::policy::Policy;
@@ -77,6 +78,8 @@ pub struct ValidatorConfig {
     pub failure_max: Duration,
     /// How many failures are remembered: 256.
     pub failure_capacity: usize,
+    /// What a proof of nonexistence may cost and what it accepts: see [`DenialConfig`].
+    pub denial: DenialConfig,
 }
 
 impl Default for ValidatorConfig {
@@ -90,6 +93,7 @@ impl Default for ValidatorConfig {
             failure_first: Duration::from_secs(5),
             failure_max: Duration::from_secs(300),
             failure_capacity: 256,
+            denial: DenialConfig::default(),
         }
     }
 }
@@ -303,6 +307,7 @@ impl Validator {
         if !anchors.unusable_zones(&config.policy).is_empty() {
             return Err(ValidatorError::UnusableAnchor);
         }
+        let proofs = Box::new(DenialProofsImpl::new(config.denial.clone()));
         Ok(Self {
             zones: TtlCache::new(config.cache_capacity),
             delegations: TtlCache::new(config.cache_capacity),
@@ -314,7 +319,7 @@ impl Validator {
             stub,
             anchors,
             config,
-            proofs: Box::new(DenialProofsImpl::default()),
+            proofs,
         })
     }
 

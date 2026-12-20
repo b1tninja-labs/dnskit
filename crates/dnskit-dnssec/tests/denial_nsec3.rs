@@ -4,10 +4,10 @@
 mod denial_support;
 
 use denial_support::*;
-use dnskit::wire::Type;
+use dnskit::wire::{Rcode, Type};
 use dnskit_dnssec::denial::{
-    Denial, DenialConfig, DenialRecord, InvalidProof, ProofKind, prove_denial, prove_no_ds,
-    prove_wildcard_answer,
+    Denial, DenialConfig, DenialRecord, InvalidProof, ProofKind, prove_denial,
+    prove_denial_for_response, prove_no_ds, prove_wildcard_answer,
 };
 
 fn cfg() -> DenialConfig {
@@ -100,6 +100,97 @@ fn with_opt_out_the_wildcard_record_may_be_left_out() {
             &pick3(&opt, &["0p9m", "b4um"])
         ),
         Denial::OptOut(ProofKind::NoData)
+    );
+}
+
+fn deny_rc(rcode: Rcode, cfg: &DenialConfig, qtype: u16, recs: &[DenialRecord]) -> Denial {
+    prove_denial_for_response(
+        &n("example."),
+        &n("a.c.x.w.example."),
+        Type(qtype),
+        rcode,
+        recs,
+        cfg,
+    )
+}
+
+#[test]
+fn a_name_error_under_opt_out_needs_the_wildcard_record() {
+    // RFC 5155 section 8.4: a name error MUST show the NSEC3 that covers the wildcard at the closest encloser, Opt-Out
+    // or not.
+    let opt = rfc5155_zone(1);
+    let without = pick3(&opt, &["0p9m", "b4um"]);
+    assert_eq!(
+        deny_rc(Rcode::NXDOMAIN, &cfg(), A, &without),
+        invalid(InvalidProof::NoWildcardDenial)
+    );
+    // The complete proof is what it was: Insecure, never Secure.
+    let full = pick3(&opt, &["0p9m", "b4um", "35mt"]);
+    assert_eq!(
+        deny_rc(Rcode::NXDOMAIN, &cfg(), A, &full),
+        Denial::OptOut(ProofKind::NxDomain)
+    );
+    let plain = rfc5155_zone(0);
+    assert_eq!(
+        deny_rc(
+            Rcode::NXDOMAIN,
+            &cfg(),
+            A,
+            &pick3(&plain, &["0p9m", "b4um", "35mt"])
+        ),
+        Denial::Proven(ProofKind::NxDomain)
+    );
+}
+
+#[test]
+fn a_no_data_under_opt_out_may_leave_the_wildcard_record_out() {
+    // Erratum 3441 of RFC 5155 (7.2.3, 8.5): an empty non-terminal derived from an insecure delegation under an Opt-Out
+    // span is a no data answer with the closest provable encloser proof and the Opt-Out cover.
+    let opt = rfc5155_zone(1);
+    let without = pick3(&opt, &["0p9m", "b4um"]);
+    assert_eq!(
+        deny_rc(Rcode::NOERROR, &cfg(), A, &without),
+        Denial::OptOut(ProofKind::NoData)
+    );
+    // Without Opt-Out the wildcard record is always needed, whatever the code.
+    let plain = rfc5155_zone(0);
+    for rcode in [Rcode::NOERROR, Rcode::NXDOMAIN] {
+        assert_eq!(
+            deny_rc(rcode, &cfg(), A, &pick3(&plain, &["0p9m", "b4um"])),
+            invalid(InvalidProof::NoWildcardDenial),
+            "{rcode:?}"
+        );
+    }
+}
+
+#[test]
+fn the_wildcard_record_of_a_name_error_under_opt_out_can_be_waived() {
+    let mut relaxed = cfg();
+    assert!(
+        relaxed.name_error_needs_wildcard_proof,
+        "the default is the RFC"
+    );
+    relaxed.name_error_needs_wildcard_proof = false;
+    let opt = rfc5155_zone(1);
+    assert_eq!(
+        deny_rc(
+            Rcode::NXDOMAIN,
+            &relaxed,
+            A,
+            &pick3(&opt, &["0p9m", "b4um"])
+        ),
+        Denial::OptOut(ProofKind::NoData)
+    );
+    // Not for a zone without Opt-Out.
+    let plain = rfc5155_zone(0);
+    assert_eq!(
+        deny_rc(
+            Rcode::NXDOMAIN,
+            &relaxed,
+            A,
+            &pick3(&plain, &["0p9m", "b4um"])
+        ),
+        invalid(InvalidProof::NoWildcardDenial)
     );
 }
 
