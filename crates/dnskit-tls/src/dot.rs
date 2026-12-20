@@ -34,6 +34,17 @@ impl Protocol for Dot {
         Ok(Reassembler::default())
     }
 
+    /// A message cannot be framed when its length does not fit the two octets of the prefix.
+    fn check(&self, message: &[u8]) -> Result<(), Broken> {
+        stream::frame(message).map(drop).map_err(|_| invalid_data())
+    }
+
+    /// Anything that arrived while the connection was idle (a close, an alert, an octet nobody asked for) would be
+    /// read with the next answer.
+    fn usable(&self, session: &mut Session) -> bool {
+        session.is_quiet()
+    }
+
     /// The query is framed with its length in a single write (RFC 7858 3.3), and messages are read until `take`
     /// accepts one.
     fn converse(
@@ -44,6 +55,7 @@ impl Protocol for Dot {
         end: Instant,
         take: &mut dyn FnMut(&[u8], u32) -> bool,
     ) -> Result<bool, Broken> {
+        self.check(message)?;
         let framed = stream::frame(message).map_err(|_| invalid_data())?;
         session.send(&framed, end)?;
         loop {
@@ -60,7 +72,9 @@ impl Protocol for Dot {
                 }
             }
             if accepted {
-                return Ok(true);
+                // Octets of a frame that has not finished would be the start of the next answer: the connection
+                // is not kept.
+                return Ok(messages.is_idle());
             }
         }
     }
@@ -105,8 +119,11 @@ impl DotClient {
     /// replies itself. The connection, the pin check, the deadline and the reuse of the connection are those of
     /// [`DotClient::resolve`].
     ///
-    /// A message that has the ID of the query is the reply (RFC 7858 3.3 allows replies out of order); any other is
-    /// passed over. The reply is not checked further.
+    /// A message that has the ID of the query, has QR set and repeats its one question (the name with ASCII case
+    /// folded) is the reply (RFC 7858 3.3 allows replies out of order); any other is passed over, so a server cannot
+    /// have the query echoed back or a reply to another question taken. The reply is not checked further. A
+    /// connection left holding part of a frame, or with anything unread, is not kept for the next query, and a query
+    /// too long to frame is refused before the connection kept is touched.
     ///
     /// # Errors
     ///

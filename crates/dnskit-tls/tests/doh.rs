@@ -1077,3 +1077,23 @@ fn pin_observe_gives_the_pin_of_the_key_that_signs_the_handshake() {
     let (server, _seen) = serve_with(setup, |_, query| Reply::keep(ok(&answer(query, 1))));
     assert!(Pin::observe(server, None, SOON).is_err());
 }
+
+#[test]
+fn doh_exchange_does_not_take_an_echo_or_a_reply_to_another_question() {
+    let query = query_for(5, "one.example.test");
+    let (server, _seen) = serve(|_, query| Reply::keep(ok(query)));
+    assert!(client(server).exchange(&query, SOON).is_err());
+    let (server, _seen) = serve(|_, query| {
+        let mut other = answer(query, 1);
+        other[13..16].copy_from_slice(b"two");
+        Reply::keep(ok(&other))
+    });
+    assert!(client(server).exchange(&query, SOON).is_err());
+    // The same question in other case is the answer.
+    let (server, _seen) = serve(|_, query| {
+        let mut same = answer(query, 1);
+        same[13..16].copy_from_slice(b"ONE");
+        Reply::keep(ok(&same))
+    });
+    assert!(client(server).exchange(&query, SOON).is_ok());
+}

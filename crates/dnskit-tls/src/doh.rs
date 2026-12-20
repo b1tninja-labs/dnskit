@@ -253,6 +253,9 @@ impl DohClient {
     /// means; a validator checks signatures against the TTLs the signer gave, so it should be handed the message as
     /// it is and subtract the age from the lifetime it keeps the result for.
     ///
+    /// A response that does not have QR set, or does not repeat the one question of the query (the name with ASCII
+    /// case folded), is refused as one that is not acceptable.
+    ///
     /// # Errors
     ///
     /// [`ExchangeError::Refused`] when the server is not the pinned one; [`ExchangeError::Failed`] with a query

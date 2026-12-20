@@ -152,6 +152,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-tls`: `exchange` takes as the reply only a message that has the query's ID, has QR set and repeats the query's
+  one question (name compared with case folded), over DoT and DoH, so a pinned server cannot have the query echoed back
+  or a reply to another question taken.
+- `dnskit-tls`: a DoT connection is kept for the next query only when the reassembler holds no part of a frame and
+  nothing is waiting on the socket (as DoH already did); a query too long to frame is refused before the kept
+  connection is taken, so it no longer costs a healthy one.
 - `dnskit-dnssec`: the verification cost of a signed CNAME chain was quadratic in its length. `advance` walks the
   chain again after every response and each link's RRset was verified, and charged against `max_verifications`, once
   for every link after it, so 6 links were Bogus (`Limit(Verifications)`) at the default 32 and the documented 8 were
