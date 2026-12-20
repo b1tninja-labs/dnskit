@@ -104,7 +104,11 @@ pub struct DenialConfig {
     pub max_nsec3_iterations: u16,
     /// The most SHA-1 invocations one proof may make: 16384. A name costs the iteration count plus one, so at the
     /// default limit the deepest name (127 labels) and its wildcard cost under 7000. Running out is
-    /// [`InvalidProof::HashBudget`].
+    /// [`InvalidProof::HashBudget`]. A name error hashes at least three names, so over [`DenialConfig::max_nsec3_iterations`]
+    /// the answer is Insecure only up to 5460 iterations and refused from 5461 (a wildcard answer hashes one name: up to
+    /// 16383); RFC 9276 section 3.2 allows SERVFAIL for any count above 0, and RFC 5155 section 10.3 caps a count at 2500.
+    /// The budget does not scale with the count on purpose: that would let the zone's signer set the work. Raise it with
+    /// `max_nsec3_iterations` if a zone in that range must be validated.
     pub hash_budget: u32,
     /// Whether a name error (response code NXDOMAIN) under an Opt-Out span must still show an NSEC3 that covers or
     /// matches the wildcard at the closest encloser: `true` by default. RFC 5155 section 8.4 says a validator of a name

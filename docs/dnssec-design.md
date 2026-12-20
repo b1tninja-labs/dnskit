@@ -109,6 +109,16 @@ with a high count could stand for the denial of a name that a Secure child zone 
 hold the name. What is not provable in that case is that the name is in this zone at all (RFC 5155 section 8 needs the
 hash of the name); the signature only shows that the count was not altered (RFC 9276 section 3.2).
 
+"Insecure above the limit for a proof that holds" has a second edge, the hash budget (`DenialConfig::hash_budget`, 16384
+SHA-1 invocations per proof). A name costs the count plus one, and a name error hashes the name, each ancestor up to the
+closest encloser, and the wildcard: at least three names. So a name error in a genuine zone is Insecure for counts from
+51 to 5460 and Bogus (`HashBudget`, SERVFAIL, which RFC 9276 section 3.2 allows) from 5461, where three names cost more
+than the budget; a wildcard answer hashes one name and is Insecure up to 16383, refused from 16384. The budget is left
+as it is. RFC 5155 section 10.3 caps a count at 2500 even for a 4096-bit key, and RFC 9276 section 3.2 recommends
+treating anything above 0 as insecure or failing it, so a zone in the range 5461 to 16383 is outside what either RFC
+allows, and a budget that grew with the count would hand the work factor to whoever signs the zone, which is what it
+is there to stop. A caller who wants a different edge changes `hash_budget` and `max_nsec3_iterations` together.
+
 An NSEC3 name error under an Opt-Out span still has to show the record for the wildcard at the closest encloser (RFC
 5155 section 8.4). Only the no data answer for an empty non-terminal below an insecure delegation may leave it out
 (verified erratum 3441, sections 7.2.3 and 8.5), and the validator tells the two apart by the response code, which no
@@ -154,7 +164,7 @@ zones signed in the tests.
 |---|---|
 | Placement | A separate crate, published only after the owner's release decision (`publish = false` for now) |
 | SHA-1 signatures | Off by default; turning them on is reported as a departure |
-| NSEC3 iterations | Compute up to 50, Insecure above for a proof that holds. Zero follows RFC 9276 more strictly and loses DANE on zones that do not comply |
+| NSEC3 iterations | Compute up to 50, Insecure above for a proof that holds and fits the hash budget (Bogus for a name error from 5461, see Limits). Zero follows RFC 9276 more strictly and loses DANE on zones that do not comply |
 | Root anchor | Ship one the caller can replace, checked at each release against IANA's file (RFC 9718) |
 | Ed25519, Ed448 | Supported through the pinned `cryptokit` revision; they were Insecure while `cryptokit` lacked them |
 | Clock skew | Zero by default, with a setting |

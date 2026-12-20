@@ -90,6 +90,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `dnskit-dnssec` docs: `docs/dnssec-design.md` said an NSEC3 count above the local limit whose proof holds is Insecure;
+  the code is Insecure only while the proof fits the hash budget (16384 SHA-1 calls), so a name error is Bogus from 5461
+  iterations (three names at 5462 calls each) and a wildcard answer from 16384. The text and `DenialConfig::hash_budget`
+  now say so (RFC 9276 section 3.2 allows SERVFAIL). The budget is unchanged: RFC 5155 section 10.3 caps a count at
+  2500, and a budget that scaled with the count would let the zone's signer set the work.
 - `dnskit-dnssec` docs: a validation that stops at its own limit (queries, verifications, CNAME links) is remembered as a
   failure for 5 seconds, doubling to 300 (RFC 9520 sections 3.2 and 3.4), and a retry after that goes on from the keys the
   failed attempt cached. This was how it behaved; it is now documented and pinned (`tests/signed_limit_memory.rs`).
