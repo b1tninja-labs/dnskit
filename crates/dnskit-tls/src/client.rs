@@ -17,7 +17,7 @@ use crate::session::Session;
 const PADDING: u16 = 128;
 
 /// The longest one send waits, whatever the policy says: the clock cannot add every [`Duration`] to the time now.
-const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const LONGEST_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Why a lookup could not be made. A negative answer or a server that fails is not one of these: it is the stub's
 /// [`Failure`] or [`Answer`].

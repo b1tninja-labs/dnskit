@@ -1077,3 +1077,10 @@ fn pin_observe_gives_the_pin_of_the_key_that_signs_the_handshake() {
     let (server, _seen) = serve_with(setup, |_, query| Reply::keep(ok(&answer(query, 1))));
     assert!(Pin::observe(server, None, SOON).is_err());
 }
+
+#[test]
+fn pin_observe_does_not_panic_on_a_timeout_the_clock_cannot_add() {
+    // `Instant::now() + Duration::MAX` overflows; the wait is bounded as `exchange` bounds it.
+    let (server, _seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
+    assert_eq!(Pin::observe(server, None, Duration::MAX), Ok(pin()));
+}

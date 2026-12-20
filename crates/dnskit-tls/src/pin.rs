@@ -9,6 +9,7 @@ use tlskit::tls::Config;
 use tlskit::{Alert, sigverify};
 use tlskit_pki::spki;
 
+use crate::client::LONGEST_WAIT;
 use crate::session::Session;
 
 /// A pin: the base64 SHA-256 of a `SubjectPublicKeyInfo`, the text RFC 7469 2.4 and most `DoT` servers publish.
@@ -64,7 +65,7 @@ impl Pin {
     ///
     /// # Errors
     ///
-    /// A message when no connection is made in `timeout`, the server shows no usable certificate or fails to sign.
+    /// A message when no connection is made in `timeout` (a day at most), the server shows no usable certificate or fails to sign.
     pub fn observe(
         server: SocketAddr,
         server_name: Option<String>,
@@ -75,7 +76,7 @@ impl Pin {
         let config = config
             .build()
             .map_err(|e| format!("the TLS configuration: {e:?}"))?;
-        let end = Instant::now() + timeout;
+        let end = Instant::now() + timeout.min(LONGEST_WAIT);
         let session = Session::connect(server, config, Pinned::observing(), end).map_err(
             |(error, refusal)| refusal.map_or_else(|| format!("{error:?}"), |r| r.to_string()),
         )?;
