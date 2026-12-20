@@ -84,7 +84,7 @@ fn the_defaults_are_the_design_limits() {
     );
     assert_eq!(
         (l.min_rsa_bits, l.max_rsa_bits, l.max_rsa_exponent_bits),
-        (512, 4096, 32)
+        (1024, 4096, 32)
     );
 }
 

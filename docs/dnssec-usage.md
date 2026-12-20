@@ -44,7 +44,7 @@ validator takes the nearest anchor at or above a name. With no anchor above a na
 - `allow_sha1_signatures`, off: signature algorithms 5 and 7 are then treated as unsupported (RFC 9905 section 2), so a
   zone signed only with them is Insecure (`NoSupportedDs`). Turning it on is a departure that a program should report.
 - `clock_skew`, zero seconds: forgiven at each end of a signature's validity.
-- `limits`: key sizes (RSA 512 to 4096 bits, exponent of at most 32 bits) and the sizes of RRsets, RRSIG sets and key
+- `limits`: key sizes (RSA 1024 to 4096 bits by default, exponent of at most 32 bits; `min_rsa_bits` can be lowered to the 512 bits RFC 5702 section 2.1 allows for a zone that signs with such a key) and the sizes of RRsets, RRSIG sets and key
   sets. `config.max_queries` (64), `max_cname_links` (8), `max_cache_ttl` (a day), the cache capacity and the failure
   memory (`failure_first`, `failure_max`, `failure_capacity`) are the other knobs.
 

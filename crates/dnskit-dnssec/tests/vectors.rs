@@ -361,14 +361,15 @@ fn rfc_5702_6_rsa_sha_256_with_a_512_bit_key() {
             p,
         )
     };
-    assert!(go(&Policy::default()).is_ok());
-    // A policy that wants more than 512 bits refuses the key with its own reason.
-    let mut strict = Policy::default();
-    strict.limits.min_rsa_bits = 1024;
+    // The default policy wants 1024 bits at least, so it refuses the key with its own reason; RFC 5702 2.1 allows 512
+    // bits, and a caller that validates such a zone lowers the field.
     assert_eq!(
-        go(&strict).expect_err("too small").problems(),
+        go(&Policy::default()).expect_err("too small").problems(),
         vec![&SignatureProblem::KeyOutOfLimits]
     );
+    let mut lowered = Policy::default();
+    lowered.limits.min_rsa_bits = 512;
+    assert!(go(&lowered).is_ok());
 }
 
 fn net_sig(

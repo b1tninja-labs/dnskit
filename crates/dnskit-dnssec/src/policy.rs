@@ -28,8 +28,10 @@ pub struct Policy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Limits {
-    /// The smallest RSA modulus, in bits. RFC 5702 2.1 allows 512; RSASHA512 keys are never under 1024 bits
-    /// (RFC 5702 2.2) whatever this says.
+    /// The smallest RSA modulus, in bits: a local policy choice, 1024 by default. RFC 5702 section 2.1 says only that
+    /// RSA/SHA-256 keys MUST NOT be under 512 bits, and a zone that signs with one validates only when this is lowered to 512 (the RFC 5702
+    /// section 6.1 example is such a zone); keys under 1024 bits are no longer safe against a determined attacker, so
+    /// the default refuses them. RSASHA512 keys are never under 1024 bits (RFC 5702 2.2) whatever this says.
     pub min_rsa_bits: usize,
     /// The largest RSA modulus, in bits: 4096, the limit of RFC 3110 2 and RFC 5702 2.
     pub max_rsa_bits: usize,
@@ -56,7 +58,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            min_rsa_bits: 512,
+            min_rsa_bits: 1024,
             max_rsa_bits: 4096,
             max_rsa_exponent_bits: 32,
             max_records: 256,

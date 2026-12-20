@@ -244,9 +244,39 @@ mod tests {
         k
     }
 
+    /// The limits of RFC 5702 2.1 (512-bit moduli allowed): the default policy refuses keys under 1024 bits.
+    fn relaxed() -> Limits {
+        Limits {
+            min_rsa_bits: 512,
+            ..Limits::default()
+        }
+    }
+
     fn rsa_verdict(alg: Algorithm, key: &[u8]) -> Result<(), CryptoError> {
         let sig = vec![0x55; 64];
-        verify(alg, key, b"data", &sig, &Limits::default())
+        verify(alg, key, b"data", &sig, &relaxed())
+    }
+
+    #[test]
+    fn the_default_policy_refuses_rsa_keys_under_1024_bits() {
+        let f4 = [1, 0, 1];
+        let sig = vec![0x55; 64];
+        let go = |bytes: usize, limits: &Limits| {
+            verify(
+                Algorithm::RsaSha256,
+                &rsa_key(&f4, bytes),
+                b"data",
+                &sig,
+                limits,
+            )
+        };
+        // 96 octets is a 768-bit modulus and 64 octets a 512-bit one: refused by default, allowed once lowered to the
+        // 512 bits that RFC 5702 2.1 permits; 128 octets (1024 bits) is accepted by both.
+        assert_eq!(go(96, &Limits::default()), Err(CryptoError::KeyLimit));
+        assert_eq!(go(64, &Limits::default()), Err(CryptoError::KeyLimit));
+        assert_eq!(go(96, &relaxed()), Err(CryptoError::BadSignature));
+        assert_eq!(go(64, &relaxed()), Err(CryptoError::BadSignature));
+        assert_eq!(go(128, &Limits::default()), Err(CryptoError::BadSignature));
     }
 
     #[test]
