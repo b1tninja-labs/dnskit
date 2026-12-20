@@ -1126,8 +1126,17 @@ impl Validation {
         if let Some(b) = bad {
             return Err(b.into());
         }
+        // Each signer above ended in a return, `bad` or `insecure`, and `signers` was not empty, so one of them is set.
+        // Were that to change, nothing is known about the data and Insecure would be a guess: it is Bogus.
+        let Some(reason) = insecure else {
+            debug_assert!(false, "a signer that is neither Secure, Insecure nor Bogus");
+            return Err(BogusReason::SignerNotEnclosing {
+                owner: owner.clone(),
+            }
+            .into());
+        };
         Ok(SetOutcome {
-            security: Security::Insecure(insecure.unwrap_or(InsecureReason::NoTrustAnchor)),
+            security: Security::Insecure(reason),
             ttl: min_ttl,
         })
     }

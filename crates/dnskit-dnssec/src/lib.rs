@@ -26,7 +26,7 @@
 //!
 //! # What it does not do
 //!
-//! DNAME is not validated: an answer with one is Bogus. There is no RFC 5011 rollover. Signature algorithms 5 and 7
+//! There is no RFC 5011 rollover. Signature algorithms 5 and 7
 //! (SHA-1) verify only when [`Policy::allow_sha1_signatures`] is set, a departure from RFC 9905 section 2 that a caller should report; 1, 3,
 //! 6 and 12 never verify.
 
