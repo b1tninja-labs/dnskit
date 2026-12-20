@@ -99,7 +99,10 @@ tag, 8 RRSIGs per RRset, 16 DNSKEYs, 8 DS, 256 records per RRset, 8 CNAME links 
 most 4096 bits with a short exponent. Running out is Bogus with its own reason. NSEC3 iteration limits follow RFC 9276
 section 3.2; an NSEC3 signature is verified before it is used to call a zone Insecure, and so is the proof itself: above
 the limit the records are still checked, within the NSEC3 hash budget, and only a proof that holds is Insecure
-(`Nsec3Iterations`). An NSEC3 record that has nothing to do with the name proves nothing and is Bogus, or any signed
+(`Nsec3Iterations`). For a DS question that applies only to a proof of a delegation without a DS (a matching record with the NS
+bit, or an Opt-Out span): a proof that the name is no delegation (a matching record with no NS bit, a name error, an empty
+non-terminal, a wildcard no data) stays a proof of that, so data without signatures below it is Bogus at any count, not
+Insecure (RFC 6840 section 4.4, RFC 4035 section 5; `tests/signed_nsec3_stripped.rs`). An NSEC3 record that has nothing to do with the name proves nothing and is Bogus, or any signed
 record of a high-iteration zone could stand for the absence of a DS and turn a secure delegation Insecure (RFC 5155
 section 8, RFC 9276 section 4). When one hash at the count costs more than the budget, nothing can be checked: a denial
 of data at the zone's own apex is Insecure as RFC 9276 section 3.2 allows. Below the apex it is Bogus, as is the absence
@@ -118,6 +121,12 @@ as it is. RFC 5155 section 10.3 caps a count at 2500 even for a 4096-bit key, an
 treating anything above 0 as insecure or failing it, so a zone in the range 5461 to 16383 is outside what either RFC
 allows, and a budget that grew with the count would hand the work factor to whoever signs the zone, which is what it
 is there to stop. A caller who wants a different edge changes `hash_budget` and `max_nsec3_iterations` together.
+
+Signer scope is a known limit. RFC 4035 section 5.3.1 says the Signer's Name of an RRSIG is the zone that contains the
+RRset. The validator accepts any enclosing zone that is Secure and whose keys verify the signature, so a parent that signs a
+name inside one of its own Secure children is believed (`tests/signed_signer_scope.rs` pins this). Only the parent can do
+it, and the parent already says which DS the child has, so it gains nothing it could not do by replacing the DS. A caller who
+cannot accept a parent that speaks for its child's names has to check the zone cut itself.
 
 An NSEC3 name error under an Opt-Out span still has to show the record for the wildcard at the closest encloser (RFC
 5155 section 8.4). Only the no data answer for an empty non-terminal below an insecure delegation may leave it out
