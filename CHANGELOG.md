@@ -104,6 +104,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `dnskit-dnssec` docs: the Opt-Out rule for a name error (`name_error_needs_wildcard_proof`) is chosen by the
+  unauthenticated response code, so it conforms an honest NXDOMAIN to RFC 5155 section 8.4 and stops no active
+  resolver, which can answer NOERROR for the erratum 3441 reading (Insecure, never Secure). `VerifiedDenial::rcode_hint`
+  is no longer described as never the basis of a decision. The default stays.
 - `dnskit-dnssec`: `Validated::ttl_cap` of an Insecure answer is also bounded by the proof that makes it Insecure (the
   DS answers on the way down from the anchor), not only by the TTLs of the unsigned records, which the resolver chooses.
   An unsigned `www` under a signed parent with a record TTL of 4000000 had a cap of 4000000.

@@ -116,6 +116,11 @@ pub struct DenialConfig {
     /// insecure delegation may leave it out (verified erratum 3441, sections 7.2.3 and 8.5). Without it an NXDOMAIN that
     /// carries the closest encloser proof and the Opt-Out cover is refused ([`InvalidProof::NoWildcardDenial`]).
     ///
+    /// What this buys is conformance with section 8.4 for an honest NXDOMAIN response that omits the record, which is
+    /// Bogus and not Insecure. It stops no active attacker: the rule is chosen by the response code, which no signature
+    /// covers (RFC 9824 section 8), so a resolver that rewrites NXDOMAIN to NOERROR gets the no data reading and
+    /// Insecure. The outcome is never Secure either way.
+    ///
     /// Set it to `false` to take such a response as the Insecure no data answer of the erratum whatever the response
     /// code, which no signature covers. It is never Secure either way. The setting is read only by
     /// [`prove_denial_for_response`] (which the validator uses) and only where the next closer name is under an Opt-Out
@@ -385,11 +390,13 @@ pub fn prove_denial(
 /// [`prove_denial`] for a response with the response code `rcode`.
 ///
 /// The records still decide the proof; the response code, which no signature covers (RFC 9824 section 8), decides only
-/// one thing: for NXDOMAIN, an NSEC3 proof under an Opt-Out span must carry the record for the wildcard at the closest
+/// one thing, and only between a refusal and an Insecure answer, never what is Secure: for NXDOMAIN, an NSEC3 proof under an Opt-Out span must carry the record for the wildcard at the closest
 /// encloser, as RFC 5155 section 8.4 says of a name error, unless
 /// [`DenialConfig::name_error_needs_wildcard_proof`] is off. Any other code may leave it out, the case of verified
 /// erratum 3441 (an empty non-terminal below an insecure delegation); the answer is then [`Denial::OptOut`], never
-/// Proven. For NSEC records and for every other proof this is [`prove_denial`].
+/// Proven. An active resolver can choose the code, so this stops it from nothing: it makes an honest NXDOMAIN that
+/// omits the wildcard record refused, as section 8.4 says. For NSEC records and for every other proof this is
+/// [`prove_denial`].
 #[must_use]
 pub fn prove_denial_for_response(
     zone: &Name,
