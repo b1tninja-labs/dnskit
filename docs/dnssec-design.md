@@ -44,7 +44,11 @@ It refuses `TcpUse::Never` and a query without OPT.
   is Bogus (RFC 4035 sections 5 and 5.2).
 - A cold lookup of a third-level name is about six sequential queries, so cache validated DNSKEY sets and delegation
   results, bounded and capped by TTL (RFC 4035 section 5.3.3).
-- Remember validation failures briefly (RFC 9520; RFC 4035 section 4.7).
+- Remember validation failures briefly (RFC 9520 section 3.4, RFC 4035 section 4.7). A validation that stops at one of
+  its own limits (queries, verifications, CNAME links) is a Bogus failure and is remembered the same way: the first
+  time for `failure_first` (5 seconds), doubling on each repeat up to `failure_max` (300). When the entry expires the
+  question is asked again, and the keys and delegations the failed attempt validated are still in the caches, so a retry
+  can finish within the same budget where the first attempt ran out (`tests/signed_limit_memory.rs`).
 
 The library has no wall clock: `resolve` takes the monotonic `Duration` it takes today and a Unix time. Inception and
 expiry compare with serial arithmetic (RFC 4034 section 3.1.5). No clock-skew allowance by default.

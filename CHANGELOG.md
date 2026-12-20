@@ -84,6 +84,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `dnskit-dnssec` docs: a validation that stops at its own limit (queries, verifications, CNAME links) is remembered as a
+  failure for 5 seconds, doubling to 300 (RFC 9520 sections 3.2 and 3.4), and a retry after that goes on from the keys the
+  failed attempt cached. This was how it behaved; it is now documented and pinned (`tests/signed_limit_memory.rs`).
 - `dnskit-dnssec` (not published): `Limits::min_rsa_bits` defaults to 1024 bits. RFC 5702 section 2.1 still allows 512, and a caller who validates such a zone sets the field to 512; the default is local policy for safety, kept in `Policy`.
 - `server::Config::udp_cap` is limited to `server::MAX_UDP_PAYLOAD` (65507, an IPv4 UDP datagram's 65535 octets less the
   UDP and IP headers). A larger value used to be advertised in the OPT and used as the limit, giving replies no socket
