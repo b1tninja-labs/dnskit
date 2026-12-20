@@ -1,6 +1,6 @@
 # DNSSEC validation: design proposal
 
-Status: proposal, 2026-12-13; stages 1 to 4 built 2026-12-19 to 2026-12-20. Stage 1 is the `dnskit` hooks. Stage 2
+Status: proposal, 2026-12-13; stages 1 to 4 built 2026-12-19 and after. Stage 1 is the `dnskit` hooks. Stage 2
 (records, canonical form, RRset verification), stage 3 (the chain of trust, the `Validator`, DS-based insecurity proofs,
 positive answers with wildcard expansion and CNAME chains, the caches and failure memory) and stage 4 (the NSEC and
 NSEC3 proofs of nonexistence, Opt-Out included, wired into the validator through the crate-internal `DenialProofs`
@@ -13,7 +13,7 @@ A validator checks answers from a recursive resolver against caller-supplied DS 
 default). It does not rely on the resolver's AD bit, and does no signing, recursion, anchor storage or RFC 5011
 rollover.
 
-It is proposed as a new published crate, `crates/dnskit-dnssec`, depending on the first-party `cryptokit`, so that
+It is a separate crate, `crates/dnskit-dnssec` (not published yet), depending on the first-party `cryptokit`, so that
 `dnskit` keeps no dependency.
 
 | | Cargo feature in `dnskit` | Separate crate |
@@ -142,7 +142,7 @@ zones signed in the tests.
 
 | Decision | Recommendation |
 |---|---|
-| Placement | A separate published crate |
+| Placement | A separate crate, published only after the owner's release decision (`publish = false` for now) |
 | SHA-1 signatures | Off by default; turning them on is reported as a departure |
 | NSEC3 iterations | Compute up to 50, Insecure above for a proof that holds. Zero follows RFC 9276 more strictly and loses DANE on zones that do not comply |
 | Root anchor | Ship one the caller can replace, checked at each release against IANA's file (RFC 9718) |

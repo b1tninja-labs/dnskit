@@ -164,8 +164,8 @@ negative answer, Secure or Insecure.
   1, 3, 6 and 12 never; the others are unsupported, which makes a zone signed only with them Insecure, as RFC 6840
   section 5.2 says. DS digests 2 and 4, and 1 only where there is no SHA-256 DS. The authority is `Policy::algorithm_status`.
 - NSEC3 iterations above the local limit make the name Insecure (after the signature checked), not Bogus.
-- Per validation: 64 queries, 32 signature verifications, 2 keys per tag, 8 RRSIGs per RRset, 16 DNSKEYs, 256 records per
-  RRset, 8 CNAME links. Reaching one is Bogus with its `Limit` reason.
+- Per validation: 64 queries, 32 signature verifications, 2 keys per tag, 8 RRSIGs per RRset, 16 DNSKEYs, 8 DS records
+  (identical ones count once), 256 records per RRset, 8 CNAME links. Reaching one is Bogus with its `Limit` reason.
 - Only class IN. NXNAME is refused as a query type. A question the stub answers by itself (a local name) is an error from
   `validate`.
 - One recursive resolver at a time is asked per send, and a resolver that is down is `Indeterminate`; the validator does

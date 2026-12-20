@@ -51,7 +51,7 @@ Read through the `rfc_*` tools and the `iana_*` tools on 2026-12-19; no number, 
 | RFC 4035 | Proposed Standard, current; updated by RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824 | 2 verified, neither on 5.3 (3044, the Updates line, and 5226 on 3.1.4.1) | checking an RRSIG (5.3.1 to 5.3.4); the example zone of appendix A and the answers of B.1, B.6 and C.1, C.6 as test vectors |
 | RFC 3597 | Proposed Standard, current | 1 verified on section 7 (1062, above) | which types lowercase the names in their RDATA (7) |
 | RFC 6840 | Proposed Standard, current; updates RFC 4033, 4034, 4035, 5155 | 3 verified, all on IANA considerations; 1 rejected on 5.11; 1 held on 4.2 | the NSEC and RRSIG case rule (5.1), unknown DS digests (5.2), any valid RRSIG suffices (5.4), key tag for algorithm 1 (5.5), mandatory algorithm rules (5.11) |
-| RFC 5155 | Proposed Standard, current; updated by RFC 6840, 6944, 9077, 9157, 9276, 9905 | 3 verified (3441 on 7.2.3 and 8.5, 3544 on 3.3 naming base32hex, 4622 on 7.2.8), 1 reported; none changes the parsing, which is all this crate does with NSEC3 so far | NSEC3 and NSEC3PARAM RDATA (3.2, 4.2) |
+| RFC 5155 | Proposed Standard, current; updated by RFC 6840, 6944, 9077, 9157, 9276, 9905 | 3 verified (3441 on 7.2.3 and 8.5, 3544 on 3.3 naming base32hex, 4622 on 7.2.8), 1 reported; 3441 and 3544 change the proof logic and the hash text and are applied in `denial` (the NSEC3 proofs, hashing and Opt-Out) | NSEC3 and NSEC3PARAM RDATA (3.2, 4.2) |
 | RFC 4509 | Proposed Standard, current | 0 verified (1 held, 2752) | DS digest type 2 and its example (2); ignore SHA-1 digests beside SHA-256 (3) |
 | RFC 3110 | Proposed Standard, current; updated by RFC 6944 | 2 verified: 2811 (signature padded to the modulus length, applied: cryptokit requires it), 4502 (editorial) | RSA key format and the 4096-bit limit (2) |
 | RFC 5702 | Proposed Standard, current; updated by RFC 6944 | 1 verified, 7090 on section 8.2 (not used) | RSA/SHA-2 key sizes (2), signatures (3), the examples (6) |
@@ -84,7 +84,7 @@ verified erratum changes the code or a test.
 
 | Document | Title | Status | Why listed |
 |---|---|---|---|
-| RFC 4035 | Protocol Modifications for DNSSEC | Proposed Standard, current; obsoletes RFC 2535 and others; updated by RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824 | DNSSEC is not built; DO is parsed only. RFC 9715 Appendix A quotes it for the 1220-octet minimum |
+| RFC 4035 | Protocol Modifications for DNSSEC | Proposed Standard, current; obsoletes RFC 2535 and others; updated by RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824 | `dnskit` itself does not validate: DO is parsed only (the validator is `crates/dnskit-dnssec`, see the section above). RFC 9715 Appendix A quotes it for the 1220-octet minimum |
 | RFC 5936 | DNS Zone Transfer Protocol (AXFR) | Proposed Standard, current; updates RFC 1034, 1035; updated by RFC 9103 | AXFR is REFUSED |
 | RFC 1996 | DNS NOTIFY | Proposed Standard, current; updates RFC 1035 | NOTIFY opcode is NOTIMP |
 | RFC 2136 | DNS UPDATE | Proposed Standard, current; updates RFC 1035; updated by RFC 3007, 4033 to 4035 | UPDATE opcode is NOTIMP |

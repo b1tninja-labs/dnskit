@@ -89,7 +89,7 @@ types, key tags and DS digests, the canonical form, RRset signature verification
 built-in root DS records come from IANA's file, dated), the chain of trust from a DS or an anchor to a signed answer, and
 `Validator`, which drives `StubResolver::resolve_raw` to say Secure, Insecure or Bogus for an answer (positive answers,
 wildcard expansion, CNAME chains, unsigned answers under an insecure delegation, and negative answers proved by NSEC or
-NSEC3, Opt-Out included). DNAME is not validated yet (`docs/dnssec-design.md`).
+NSEC3, Opt-Out included). DNAME is validated, with its synthesised CNAME checked (`docs/dnssec-design.md`).
 How to use it, and what each result means: `docs/dnssec-usage.md`; try it with `cargo run -p dnskit-dnssec --example validate`.
 
 ## Develop
