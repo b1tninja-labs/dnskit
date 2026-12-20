@@ -278,6 +278,24 @@ fn usable_ds_follows_rfc_6840_5_2_rfc_9905_and_rfc_4509_3() {
 }
 
 #[test]
+fn usable_ds_keeps_sha1_digests_when_the_policy_says_not_to_ignore_them() {
+    let mut keep = Policy::default();
+    keep.ignore_sha1_ds_when_stronger = false;
+    let mk = |alg: u8, digest_type: u8| Ds {
+        key_tag: 1,
+        algorithm: alg,
+        digest_type,
+        digest: vec![0; if digest_type == 1 { 20 } else { 32 }],
+    };
+    // Every usable DS counts, in the set's order; what is unusable for another reason still does not.
+    let both = [mk(13, 1), mk(13, 2)];
+    assert_eq!(usable_ds(&both, &keep), vec![&both[0], &both[1]]);
+    let unusable = [mk(17, 2), mk(13, 1), mk(13, 3)];
+    assert_eq!(usable_ds(&unusable, &keep), vec![&unusable[1]]);
+    assert_eq!(usable_ds(&both, &Policy::default()), vec![&both[1]]);
+}
+
+#[test]
 fn a_sha1_ds_is_dropped_only_for_a_sha256_ds_that_could_be_used() {
     // RFC 4509 3 ignores SHA-1 digests when SHA-256 ones are present; RFC 6840 5.2 says a DS with an unsupported
     // algorithm is disregarded, so it is not one that is "present": it must not take the usable SHA-1 DS with it, which

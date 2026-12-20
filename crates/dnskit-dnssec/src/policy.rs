@@ -5,18 +5,36 @@ use crate::algorithm::{Algorithm, AlgorithmStatus};
 /// The caller's choices. Build one with [`Policy::default`] and change the fields you want to.
 ///
 /// The type is `non_exhaustive`, so a field added later does not break code that builds it this way.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Policy {
     /// Verify RSASHA1 (5) and RSASHA1-NSEC3-SHA1 (7) signatures. Off by default: RFC 9905 2 says an operator treats
     /// them as unsupported, while a validator "MUST continue to support validation using these algorithms". Turning
     /// this on is a departure from the default, and a caller that does should say so in its own reporting.
     pub allow_sha1_signatures: bool,
+    /// Ignore a DS with a SHA-1 digest when its DS RRset also holds a usable DS with a SHA-256 or SHA-384 digest,
+    /// whichever key either names. On by default: RFC 4509 section 3 says validators SHOULD ignore SHA-1 DS RRs if
+    /// SHA-256 DS RRs are present in the DS RRset (the extension to SHA-384 is this crate's). The RFC says nothing of
+    /// the key, so a zone with two KSKs, one of them named only by a SHA-1 DS, cannot be entered through that key.
+    /// RFC 9904 section 4 still has validators implement SHA-1 DS digests (MUST) and recommends using them, so a
+    /// caller that wants every DS in the set to count, SHA-1 or not, turns this off.
+    pub ignore_sha1_ds_when_stronger: bool,
     /// Seconds of clock error to forgive at each end of a signature's validity interval. Zero by default, so the
     /// interval is exactly the RRSIG's (RFC 4035 5.3.1).
     pub clock_skew: u32,
     /// The size limits of keys and RRsets.
     pub limits: Limits,
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        Self {
+            allow_sha1_signatures: false,
+            ignore_sha1_ds_when_stronger: true,
+            clock_skew: 0,
+            limits: Limits::default(),
+        }
+    }
 }
 
 /// Bounds against hostile zones (docs/dnssec-design.md, "Limits"): key tags that collide on purpose, RRsets and

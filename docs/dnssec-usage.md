@@ -43,6 +43,11 @@ validator takes the nearest anchor at or above a name. With no anchor above a na
 
 - `allow_sha1_signatures`, off: signature algorithms 5 and 7 are then treated as unsupported (RFC 9905 section 2), so a
   zone signed only with them is Insecure (`NoSupportedDs`). Turning it on is a departure that a program should report.
+- `ignore_sha1_ds_when_stronger`, on: a DS with a SHA-1 digest is ignored when the same DS RRset holds a usable DS with
+  a SHA-256 or SHA-384 digest, which is RFC 4509 section 3 (a SHOULD, about the RRset and not about a key). The
+  consequence to know: a zone with two KSKs where one is named only by a SHA-1 DS cannot be entered through that key.
+  RFC 9904 section 4 has validators implement SHA-1 DS digests (MUST), so a program that wants every usable DS to
+  count turns this off.
 - `clock_skew`, zero seconds: forgiven at each end of a signature's validity.
 - `limits`: key sizes (RSA 1024 to 4096 bits by default, exponent of at most 32 bits; `min_rsa_bits` can be lowered to the 512 bits RFC 5702 section 2.1 allows for a zone that signs with such a key) and the sizes of RRsets, RRSIG sets and key
   sets. `config.max_queries` (64), `max_cname_links` (8), `max_cache_ttl` (a day), the cache capacity and the failure
@@ -162,7 +167,7 @@ negative answer, Secure or Insecure.
   `ValidatorError::UnusableAnchor`, not taken for an Insecure zone.
 - Signature algorithms: 8, 10, 13, 14, 15 and 16 verify as `cryptokit` allows; 5 and 7 only with `allow_sha1_signatures`;
   1, 3, 6 and 12 never; the others are unsupported, which makes a zone signed only with them Insecure, as RFC 6840
-  section 5.2 says. DS digests 2 and 4, and 1 only where there is no SHA-256 DS. The authority is `Policy::algorithm_status`.
+  section 5.2 says. DS digests 2 and 4, and 1 only where there is no SHA-256 or SHA-384 DS (or always, with `ignore_sha1_ds_when_stronger` off). The authority is `Policy::algorithm_status`.
 - NSEC3 iterations above the local limit make the name Insecure (after the signature checked), not Bogus.
 - Per validation: 64 queries, 32 signature verifications, 2 keys per tag, 8 RRSIGs per RRset, 16 DNSKEYs, 8 DS records
   (identical ones count once), 256 records per RRset, 8 CNAME links. Reaching one is Bogus with its `Limit` reason.

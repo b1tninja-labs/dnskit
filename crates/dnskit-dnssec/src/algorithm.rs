@@ -98,7 +98,7 @@ pub enum AlgorithmStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DigestType {
-    /// 1, SHA-1, 20 octets (RFC 4034 5.1.4). Ignored when the set has a stronger digest (RFC 4509 3).
+    /// 1, SHA-1, 20 octets (RFC 4034 5.1.4). Ignored when the set has a stronger digest (RFC 4509 3), unless [`crate::Policy::ignore_sha1_ds_when_stronger`] is off.
     Sha1,
     /// 2, SHA-256, 32 octets (RFC 4509).
     Sha256,

@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dnskit-dnssec`: `Policy::ignore_sha1_ds_when_stronger`, on by default. RFC 4509 section 3 has validators SHOULD ignore
+  SHA-1 DS RRs if SHA-256 DS RRs are present in the DS RRset; the rule was already applied and now it is a setting, so a
+  caller that wants a SHA-1 DS to authenticate a key whose own SHA-256 DS is absent (a zone with two KSKs) turns it off.
 - `dnskit-dnssec` tests: RSA signatures made with `cryptokit` and then tampered with (`tests/rsa_tamper.rs`), and the
   audit's cases pinned (`tests/signed_audit.rs`): wildcard owners and the RRSIG Labels field, the NSEC3 iteration
   count where a proof turns Insecure (above 50) and refused (above what the hash budget pays for), Opt-Out through the

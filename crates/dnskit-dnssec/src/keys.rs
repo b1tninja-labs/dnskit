@@ -75,8 +75,9 @@ impl Ds {
 /// - A DS whose algorithm the policy does not verify is disregarded (RFC 6840 5.2). That covers the SHA-1
 ///   algorithms 5 and 7 while [`Policy::allow_sha1_signatures`] is off, which is RFC 9905 2: such DS records are
 ///   treated as insecure.
-/// - A SHA-1 digest is disregarded when the set holds a SHA-256 or SHA-384 digest of an algorithm the policy verifies
-///   (RFC 4509 3 says SHA-256; the design applies it to the stronger digests alike). A stronger DS that is itself
+/// - A SHA-1 digest is disregarded when the set holds a SHA-256 or SHA-384 digest of an algorithm the policy verifies,
+///   unless [`Policy::ignore_sha1_ds_when_stronger`] is off (RFC 4509 3 says SHA-256 and SHOULD; the design applies it
+///   to the stronger digests alike, and to the set, not to the key each DS names). A stronger DS that is itself
 ///   disregarded is not "present" and takes nothing with it, or `{alg 8 SHA-1, alg 12 SHA-256}` would leave nothing and
 ///   make a zone that has a usable DS Insecure (RFC 6840 5.2). Whether a key matches the stronger DS is not asked here:
 ///   RFC 4509 3 asks only that it be present, and a DS that names no key is Bogus, not a reason to try a weaker one.
@@ -85,15 +86,16 @@ impl Ds {
 /// unsigned, which is for the caller to decide (stage 3).
 #[must_use]
 pub fn usable_ds<'a>(set: &'a [Ds], policy: &Policy) -> Vec<&'a Ds> {
-    let stronger = set.iter().any(|d| {
-        matches!(
-            DigestType::from_number(d.digest_type),
-            Some(DigestType::Sha256 | DigestType::Sha384)
-        ) && matches!(
-            policy.algorithm_status(d.algorithm),
-            AlgorithmStatus::Supported(_)
-        )
-    });
+    let stronger = policy.ignore_sha1_ds_when_stronger
+        && set.iter().any(|d| {
+            matches!(
+                DigestType::from_number(d.digest_type),
+                Some(DigestType::Sha256 | DigestType::Sha384)
+            ) && matches!(
+                policy.algorithm_status(d.algorithm),
+                AlgorithmStatus::Supported(_)
+            )
+        });
     set.iter()
         .filter(|d| match DigestType::from_number(d.digest_type) {
             None => false,

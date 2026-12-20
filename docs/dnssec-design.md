@@ -77,7 +77,7 @@ The IANA registry is the authority (RFC 9904).
 | 1, 3, 6, 12 | Never |
 | 17, 18, 19, 23 | Unsupported |
 
-DS digests 2 and 4; type 1 only when there is no SHA-256 DS (RFC 4509 section 3). A DS set with nothing supported is
+DS digests 2 and 4; type 1 only when there is no SHA-256 or SHA-384 DS in the set (RFC 4509 section 3, a SHOULD), which `Policy::ignore_sha1_ds_when_stronger` (on by default) can turn off. A DS set with nothing supported is
 Insecure (RFC 6840 section 5.2). NSEC3 hashing needs SHA-1 whatever the signature policy.
 
 Revoked keys: a DNSKEY with the REVOKE flag (0x0080, RFC 5011 sections 3 and 7) must not be used as a trust anchor or
