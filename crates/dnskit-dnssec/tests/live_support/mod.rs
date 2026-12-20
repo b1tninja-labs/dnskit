@@ -1,87 +1,26 @@
 //! DNS over HTTPS carrying the validator's queries, for the `validate` example and the live interoperability test.
 //!
-//! The validator hands out whole messages (`ValStep::Send`) and wants whole messages back, so this is a byte
-//! transport: one POST per query (RFC 8484 4.1), the reply with its ID set to the query's, since RFC 8484 4.1 asks
-//! for ID 0 on the wire and a resolver may answer with either. `dnskit-tls` is not used because it hands out only the
-//! stub resolver's answers.
-//!
-//! The server is authenticated by the pin of its public key (as `dnskit-tls` does), or, with no pin given, trusted on
-//! first use: the pin seen is kept in [`Doh::seen_pin`] for the caller to print. The signature of the handshake is
-//! checked either way.
+//! The validator hands out whole messages (`ValStep::Send`) and wants whole messages back, which is what
+//! `dnskit_tls::DohClient::exchange` carries: one POST per query with ID 0 (RFC 8484 section 4.1), the reply with the
+//! query's ID put back. This module only reads the URL, keeps the tape of messages for the live test and, with no pin
+//! given, trusts the first key seen (`Pin::observe`): the pin is kept in [`Doh::seen_pin`] for the caller to print.
 #![allow(
     dead_code,
     missing_docs,
     reason = "each user of this module takes a part of it"
 )]
 
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::{Arc, Mutex};
+use std::net::{SocketAddr, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
+use dnskit::client::stub::Policy;
 use dnskit_dnssec::{ValStep, Validated, Validation, ValidationError, Validator};
-use httpkit::client::{ClientConnection, ClientLimits, RequestSpec};
-use tlskit::auth::{Authenticator, ServerAuth, Verdict};
-use tlskit::tls::{self, Config};
-use tlskit::{Alert, sigverify};
-use tlskit_io::clock::MonotonicClock;
-use tlskit_io::random;
-use tlskit_io::tcp::TcpDriver;
-use tlskit_pki::spki;
-
-const MEDIA: &str = "application/dns-message";
-
-/// Accepts the key with the pin given, or any key when there is none, and remembers the pin it saw.
-struct Pinned {
-    wanted: Vec<String>,
-    seen: Arc<Mutex<Option<String>>>,
-}
-
-impl Authenticator for Pinned {
-    fn authenticate_server(&mut self, auth: &ServerAuth<'_>) -> Verdict {
-        let bad = Verdict::Reject(Alert::BadCertificate);
-        let Some(leaf) = auth.certificates.first() else {
-            return bad;
-        };
-        let Ok(digest) = spki::spki_fingerprint_of_certificate(leaf) else {
-            return bad;
-        };
-        let pin = spki::pin_text(&digest);
-        *self.seen.lock().unwrap() = Some(pin.clone());
-        if !self.wanted.is_empty() && !self.wanted.contains(&pin) {
-            return bad;
-        }
-        let Ok(key) = spki::public_key_of_certificate(leaf) else {
-            return bad;
-        };
-        match sigverify::verify(
-            auth.scheme,
-            &key.material(),
-            auth.signed_content,
-            auth.signature,
-            auth.version,
-        ) {
-            Ok(()) => Verdict::Accept,
-            Err(_) => Verdict::Reject(Alert::DecryptError),
-        }
-    }
-}
-
-struct Conn {
-    driver: TcpDriver<tls::Client<Pinned>>,
-    http: ClientConnection,
-}
+use dnskit_tls::{DohClient, Pin};
 
 /// A DNS over HTTPS server and the connection kept to it.
 pub struct Doh {
-    server: SocketAddr,
-    sni: Option<String>,
-    host: String,
-    path: String,
-    wanted: Vec<String>,
-    seen: Arc<Mutex<Option<String>>>,
-    conn: Option<Conn>,
-    /// How many TLS connections were opened.
-    pub connections: u32,
+    client: DohClient,
+    seen: Pin,
     /// What the last failed exchange reported.
     pub last_error: Option<String>,
     /// Every query and the reply it was given, when [`Doh::record`] is set: the wire data of a finding.
@@ -97,8 +36,8 @@ impl Doh {
     ///
     /// # Errors
     ///
-    /// A message when the URL cannot be used.
-    pub fn from_url(url: &str, pins: Vec<String>) -> Result<Self, String> {
+    /// A message when the URL cannot be used or the server cannot be reached.
+    pub fn from_url(url: &str, pins: &[String]) -> Result<Self, String> {
         let rest = url
             .strip_prefix("https://")
             .ok_or_else(|| format!("{url}: only https URLs"))?;
@@ -122,20 +61,19 @@ impl Doh {
                 .ok_or_else(|| format!("{host}: no address"))?;
             (addr, Some(host.to_owned()))
         };
-        let host_field = if port == 443 {
-            authority.to_owned()
+        let seen = Pin::observe(server, sni.clone(), Duration::from_secs(10))?;
+        let pins = if pins.is_empty() {
+            vec![seen.clone()]
         } else {
-            format!("{host}:{port}")
+            let pins: Result<Vec<_>, _> = pins.iter().map(|p| Pin::parse(p)).collect();
+            pins?
         };
+        // The validator pads its queries by its stub's policy; this one only carries them.
+        let client = DohClient::new(server, sni, path, pins, Policy::default())
+            .map_err(|e| e.to_string())?;
         Ok(Self {
-            server,
-            sni,
-            host: host_field,
-            path: path.to_owned(),
-            wanted: pins,
-            seen: Arc::default(),
-            conn: None,
-            connections: 0,
+            client,
+            seen,
             last_error: None,
             tape: Vec::new(),
             record: false,
@@ -143,78 +81,13 @@ impl Doh {
     }
 
     /// The pin of the server's key as last seen.
-    pub fn seen_pin(&self) -> Option<String> {
-        self.seen.lock().unwrap().clone()
+    pub fn seen_pin(&self) -> String {
+        self.seen.to_string()
     }
 
-    fn connect(&mut self, end: Instant) -> Result<Conn, String> {
-        let left = end.saturating_duration_since(Instant::now());
-        let stream =
-            TcpStream::connect_timeout(&self.server, left).map_err(|e| format!("connect: {e}"))?;
-        let mut config = Config::builder();
-        config.server_name.clone_from(&self.sni);
-        config.alpn = vec![b"http/1.1".to_vec()];
-        let config = config.build().map_err(|e| format!("TLS config: {e:?}"))?;
-        let auth = Pinned {
-            wanted: self.wanted.clone(),
-            seen: Arc::clone(&self.seen),
-        };
-        let client = tls::Client::new(config, random::boxed(), auth)
-            .map_err(|e| format!("TLS client: {e:?}"))?;
-        let mut driver = TcpDriver::new(client, stream, MonotonicClock::new())
-            .map_err(|e| format!("socket: {e}"))?;
-        driver
-            .handshake(end.saturating_duration_since(Instant::now()))
-            .map_err(|e| format!("TLS handshake: {e:?}"))?;
-        self.connections += 1;
-        Ok(Conn {
-            driver,
-            http: ClientConnection::new(ClientLimits {
-                max_body: 65535,
-                ..ClientLimits::default()
-            }),
-        })
-    }
-
-    fn converse(
-        &self,
-        conn: &mut Conn,
-        message: &[u8],
-        end: Instant,
-    ) -> Result<(Vec<u8>, bool), String> {
-        conn.http
-            .send_request(&RequestSpec {
-                method: "POST",
-                target: &self.path,
-                host: &self.host,
-                headers: &[("accept", MEDIA), ("content-type", MEDIA)],
-                body: message,
-            })
-            .map_err(|e| format!("HTTP: {e}"))?;
-        let request = conn.http.pending_transmit().to_vec();
-        conn.driver
-            .send(&request)
-            .map_err(|e| format!("send: {e:?}"))?;
-        conn.http.advance_transmit(request.len());
-        let response = loop {
-            let wait = end.saturating_duration_since(Instant::now());
-            if wait.is_zero() {
-                return Err("timed out".into());
-            }
-            match conn.driver.recv(wait).map_err(|e| format!("recv: {e:?}"))? {
-                Some(data) => conn.http.feed(&data).map(drop),
-                None => conn.http.finish(),
-            }
-            .map_err(|e| format!("HTTP: {e}"))?;
-            if let Some(response) = conn.http.poll_response() {
-                break response;
-            }
-        };
-        let reusable = conn.http.is_reusable();
-        if response.status != 200 {
-            return Err(format!("HTTP status {}", response.status));
-        }
-        Ok((response.body, reusable))
+    /// How many TLS connections were opened for the queries.
+    pub fn connections(&self) -> u32 {
+        self.client.connections()
     }
 
     /// Post `message` and hand the reply, with the ID of `message`, to `take`.
@@ -228,38 +101,18 @@ impl Doh {
         timeout: Duration,
         take: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(), String> {
-        let end = Instant::now() + timeout;
-        for attempt in 0..2 {
-            let reused = self.conn.is_some();
-            let mut conn = match self.conn.take() {
-                Some(c) => c,
-                None => self.connect(end)?,
-            };
-            match self.converse(&mut conn, message, end) {
-                Ok((mut body, reusable)) => {
-                    if reusable {
-                        self.conn = Some(conn);
-                    }
-                    if body.len() < 2 || message.len() < 2 {
-                        return Err("a reply too short to be a DNS message".into());
-                    }
-                    body[..2].copy_from_slice(&message[..2]);
-                    if self.record {
-                        self.tape.push((message.to_vec(), body.clone()));
-                    }
-                    return if take(&body) {
-                        Ok(())
-                    } else {
-                        Err("the reply was not accepted as the answer".into())
-                    };
-                }
-                Err(e) if reused && attempt == 0 => {
-                    self.last_error = Some(e);
-                }
-                Err(e) => return Err(e),
-            }
+        let reply = self
+            .client
+            .exchange(message, timeout)
+            .map_err(|e| e.to_string())?;
+        if self.record {
+            self.tape.push((message.to_vec(), reply.message.clone()));
         }
-        Err("no reply".into())
+        if take(&reply.message) {
+            Ok(())
+        } else {
+            Err("the reply was not accepted as the answer".into())
+        }
     }
 }
 

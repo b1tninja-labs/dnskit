@@ -13,9 +13,10 @@ not published.
 uses DNS over HTTPS, for networks that block port 53. It prints each query, the key pin of the DoH server, the verdict and
 the records. The exit status is 0 for an answer (Secure or Insecure) and 2 for Bogus or Indeterminate.
 
-The DoH transport of the example (`tests/live_support/mod.rs`) trusts the first key it sees unless `--pin BASE64` is
-given, and checks the handshake signature either way. That is fit for a test tool and not for a program: pin the key, as
-`dnskit-tls` does. The same module backs `tests/live_interop.rs`, which validates nine real names and is ignored because
+The DoH transport of the example is `dnskit_tls::DohClient::exchange` (see "Over DoT or DoH" below), a dev-dependency
+of the crate. The example trusts the first key it sees (`Pin::observe`) unless `--pin BASE64` is given, and checks the
+handshake signature either way. That is fit for a test tool and not for a program: pin the key. The helper in
+`tests/live_support/mod.rs` only reads the URL and keeps the tape of messages. It also backs backs `tests/live_interop.rs`, which validates nine real names and is ignored because
 it needs the network and the answers move:
 
     cargo test -p dnskit-dnssec --test live_interop -- --ignored --nocapture
@@ -77,11 +78,44 @@ A `Validation` is one question; there is no clock and no socket, so the caller s
 - Calling `step` again after a wait that got no answer is how a timeout is reported; the stub's policy then retries,
   changes server or transport, or fails with `Indeterminate`.
 - One validation sends several queries: about six for a cold third-level name (the answer, then DNSKEY and DS up the
-  chain), fewer when the caches know the zones. DoH replies carry ID 0 (RFC 8484 section 4.1): put the query's ID in the reply
-  before `receive`, as the example does.
+  chain), fewer when the caches know the zones. DoH replies carry ID 0 (RFC 8484 section 4.1) and `DohClient::exchange` puts the query's ID back, so
+  they go straight to `receive`.
 - Keep the `Validator` for the life of the program: its caches of authenticated zones and delegations (bounded, capped
   by TTL) and its memory of failures are what keep a second lookup cheap and a Bogus zone from being asked again at
   once. `Validator::forget` clears them.
+
+## Over DoT or DoH
+
+`dnskit-tls` (not published, depends on `dnskit` and not on this crate) carries the validator's bytes with its pinned
+connection: `DotClient::exchange(&query, timeout)` and `DohClient::exchange(&query, timeout)` return a
+`Reply { message, age }`, over the one connection the client keeps and replaces when the server closes it. The server is
+authenticated by the pin of its public key, or nothing is sent.
+
+    let policy = Policy { tcp: TcpUse::Always, padding: Some(128), ..Policy::default() };
+    let mut validator = Validator::new(StubResolver::new(policy, 1)?, root_anchors(), ValidatorConfig::default())?;
+    let mut client = DohClient::new(server, Some("one.one.one.one".into()), DOH_PATH, vec![pin], Policy::default())?;
+    let mut validation = validator.validate(name, qtype, start.elapsed(), unix_now)?;
+    let result = loop {
+        match validation.step(&mut validator, start.elapsed(), unpredictable_id()) {
+            ValStep::Send { message, timeout, .. } => {
+                if let Ok(reply) = client.exchange(&message, timeout) {
+                    validation.receive(&mut validator, start.elapsed(), &reply.message);
+                }   // on an error, `step` again counts the send as unanswered
+            }
+            ValStep::Done(result) => break result,
+        }
+    };
+
+- The exchange adds nothing, padding included: set `padding` in the policy of the validator's stub (RFC 8467), as above.
+  The `Policy` given to the client is not used for queries.
+- Over DoH the query is sent with ID 0 and the reply comes back with the query's ID, nothing else changed. The TTLs
+  are as the server sent them, which is what the signatures are checked against. `Reply::age` is the `Age` of the
+  response in seconds (RFC 8484 section 5.1; 0 over DoT): a program that keeps `Validated::ttl_cap` takes the largest
+  age it saw from it, as the validator does not know it.
+- Over DoT the reply is the first message with the query's ID. `receive` still judges the question, the flags and the
+  server it came from.
+- `ExchangeError::Refused` means the server's key is not the pinned one and nothing was sent; it will not heal by
+  retrying, so stop. `Failed` is a timeout or a bad HTTP response and is what `Indeterminate` is made of.
 
 ## Results
 
@@ -175,7 +209,7 @@ negative answer, Secure or Insecure.
   `validate`.
 - One recursive resolver at a time is asked per send, and a resolver that is down is `Indeterminate`; the validator does
   not choose among resolvers beyond what the stub's policy does.
-- It validates; it does not sign, recurse, store or fetch anchors, or speak DoT or DoH itself (see `dnskit-tls`, and the
-  example's `Doh` for a byte transport).
+- It validates; it does not sign, recurse, store or fetch anchors, or speak DoT or DoH itself (`dnskit-tls` does, by
+  `exchange`).
 - Not published, and the design records that it is not to be relied on for DANE before the hostile-zone and live
   interoperability stage is finished. The live test is a check against today's public zones, not a proof.

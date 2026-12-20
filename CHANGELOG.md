@@ -21,6 +21,9 @@ All notable changes to this project are recorded here. The format follows
   ID put back; TTLs are untouched and the `Age` is in `Reply::age` (RFC 8484 section 5.1), with `Reply::reduce_ttls`
   for what `resolve` does. Failures are an `ExchangeError`. `Pin::observe` connects and returns the pin of the key the
   server proves it holds, for trust on first use at a command line.
+- `dnskit-dnssec`: the `validate` example and the live interoperability test carry the validator over
+  `dnskit_tls::DohClient::exchange`, a dev-dependency, in place of a transport of their own built on `httpkit` and
+  `tlskit`; `docs/dnssec-usage.md` has a section on running the validator over DoT or DoH.
 - `dnskit-dnssec`: `Policy::ignore_sha1_ds_when_stronger`, on by default. RFC 4509 section 3 has validators SHOULD ignore
   SHA-1 DS RRs if SHA-256 DS RRs are present in the DS RRset; the rule was already applied and now it is a setting, so a
   caller that wants a SHA-1 DS to authenticate a key whose own SHA-256 DS is absent (a zone with two KSKs) turns it off.

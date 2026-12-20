@@ -169,6 +169,8 @@ fn run(args: &Args) -> Result<bool, String> {
         } else {
             TcpUse::Always
         },
+        // Over DoH the queries are padded (RFC 8467 4.1) as `dnskit-tls` pads its own.
+        padding: args.doh.is_some().then_some(128),
         ..Policy::default()
     };
     let stub = StubResolver::new(policy, 1).map_err(|e| e.to_string())?;
@@ -181,7 +183,7 @@ fn run(args: &Args) -> Result<bool, String> {
     let mut doh = args
         .doh
         .as_deref()
-        .map(|url| Doh::from_url(url, args.pins.clone()))
+        .map(|url| Doh::from_url(url, &args.pins))
         .transpose()?;
     let unix = args.unix.unwrap_or_else(unix_now);
     let start = Instant::now();
@@ -229,17 +231,16 @@ fn run(args: &Args) -> Result<bool, String> {
         }
     };
     if let Some(doh) = &doh {
-        if let Some(pin) = doh.seen_pin() {
-            let how = if args.pins.is_empty() {
-                "trusted on first use; pass --pin to hold the server to it"
-            } else {
-                "matched"
-            };
-            println!(
-                ";; DoH server key pin {pin} ({how}), {} connection(s)",
-                doh.connections
-            );
-        }
+        let how = if args.pins.is_empty() {
+            "trusted on first use; pass --pin to hold the server to it"
+        } else {
+            "matched"
+        };
+        println!(
+            ";; DoH server key pin {} ({how}), {} connection(s)",
+            doh.seen_pin(),
+            doh.connections()
+        );
     }
     println!(
         ";; {sends} messages sent, {:?} elapsed, validated at Unix time {unix}",

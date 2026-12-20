@@ -30,10 +30,7 @@ version = "0.1.1"
 dependencies = [
  "cryptokit",
  "dnskit",
- "httpkit",
- "tlskit",
- "tlskit-io",
- "tlskit-pki",
+ "dnskit-tls",
 ]
 
 [[package]]

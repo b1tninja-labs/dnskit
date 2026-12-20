@@ -105,6 +105,8 @@ const CASES: &[Case] = &[
 fn validator() -> Validator {
     let policy = Policy {
         tcp: TcpUse::Always,
+        // Over DoH the queries are padded (RFC 8467 4.1) as `dnskit-tls` pads its own.
+        padding: Some(128),
         ..Policy::default()
     };
     let stub = StubResolver::new(policy, 1).expect("a stub resolver");
@@ -140,9 +142,9 @@ fn save(dir: &str, case: &Case, doh: &Doh) {
 #[ignore = "live network"]
 fn real_names_validate_as_they_are_known_to() {
     let url = std::env::var("LIVE_DOH_URL").unwrap_or_else(|_| "https://1.1.1.1/dns-query".into());
-    let pins = std::env::var("LIVE_DOH_PIN").into_iter().collect();
+    let pins: Vec<String> = std::env::var("LIVE_DOH_PIN").into_iter().collect();
     let save_dir = std::env::var("LIVE_SAVE_DIR").ok();
-    let mut doh = Doh::from_url(&url, pins).expect("a DoH URL");
+    let mut doh = Doh::from_url(&url, &pins).expect("a DoH URL");
     doh.record = save_dir.is_some();
     let unix = unix_now();
     println!("validating at Unix time {unix} over {url}");
@@ -180,10 +182,7 @@ fn real_names_validate_as_they_are_known_to() {
         }
         rows.push(row);
     }
-    println!(
-        "{total} queries in all; server key pin {:?}",
-        doh.seen_pin()
-    );
+    println!("{total} queries in all; server key pin {}", doh.seen_pin());
     assert!(
         disagreements.is_empty(),
         "the validator disagrees with what is known about {} of {} names:\n{}",
