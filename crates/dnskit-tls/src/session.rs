@@ -173,6 +173,11 @@ impl Session {
         }
     }
 
+    /// The pin of the key the server showed.
+    pub(crate) fn seen_pin(&self) -> Option<crate::pin::Pin> {
+        self.tls.authenticator().and_then(|a| a.seen.clone())
+    }
+
     /// The protocol the server chose by ALPN. `tlskit` 0.1.0 does not check it against what was offered.
     pub(crate) fn alpn(&self) -> Option<Vec<u8>> {
         self.tls.alpn_protocol()

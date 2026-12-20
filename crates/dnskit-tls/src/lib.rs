@@ -15,7 +15,7 @@ mod dot;
 mod pin;
 mod session;
 
-pub use client::Error;
+pub use client::{Error, ExchangeError, Reply};
 pub use doh::{DOH_PATH, DOH_PORT, DohClient};
 pub use dot::{DotClient, PORT};
 pub use pin::{Pin, Refusal};

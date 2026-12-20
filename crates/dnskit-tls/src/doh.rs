@@ -1,14 +1,14 @@
 //! DNS over HTTPS (RFC 8484): each query a `POST` on an HTTP/1.1 connection, framed by `httpkit`.
 
+use std::borrow::Cow;
 use std::net::{IpAddr, SocketAddr};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dnskit::client::stub::{Answer, Failure, Policy};
 use dnskit::wire::{Name, Type};
 use httpkit::client::{ClientConnection, ClientError, ClientLimits, RequestSpec, Response};
 
-use crate::age;
-use crate::client::{Broken, Client, Error, Protocol};
+use crate::client::{Broken, Client, Error, ExchangeError, Protocol, Reply};
 use crate::pin::Pin;
 use crate::session::Session;
 
@@ -80,8 +80,8 @@ fn age_of(response: &Response) -> u32 {
     })
 }
 
-/// The DNS message of a response, its TTLs reduced by the age (RFC 8484 5.1), or why it is not one.
-fn dns_message(response: Response) -> Result<Vec<u8>, String> {
+/// The DNS message of a response and its age in seconds, or why it is not one.
+fn dns_message(response: Response) -> Result<(Vec<u8>, u32), String> {
     // Only a 2xx response answers the query (RFC 8484 4.2.1), and 200 is the one that carries all of it. A redirect
     // is not followed: the URI is the configured one (RFC 8484 3).
     if response.status != 200 {
@@ -107,11 +107,7 @@ fn dns_message(response: Response) -> Result<Vec<u8>, String> {
         return Err("a content coding that was not asked for".into());
     }
     let age = age_of(&response);
-    let mut message = response.body;
-    if age > 0 {
-        age::reduce_ttls(&mut message, age).ok_or("an aged response that is not a DNS message")?;
-    }
-    Ok(message)
+    Ok((response.body, age))
 }
 
 impl Protocol for Doh {
@@ -120,6 +116,18 @@ impl Protocol for Doh {
     /// Zero, so that equal queries are equal to an HTTP cache (RFC 8484 4.1): HTTP pairs the answer with the query.
     fn query_id(&self) -> Result<u16, Error> {
         Ok(0)
+    }
+
+    fn wire_query<'q>(&self, query: &'q [u8]) -> Cow<'q, [u8]> {
+        let mut query = query.to_vec();
+        if let Some(head) = query.first_chunk_mut() {
+            *head = [0, 0];
+        }
+        Cow::Owned(query)
+    }
+
+    fn pairs_by_id(&self) -> bool {
+        false
     }
 
     fn open(&self, session: &Session) -> Result<ClientConnection, Broken> {
@@ -145,7 +153,7 @@ impl Protocol for Doh {
         http: &mut ClientConnection,
         message: &[u8],
         end: Instant,
-        take: &mut dyn FnMut(&[u8]) -> bool,
+        take: &mut dyn FnMut(&[u8], u32) -> bool,
     ) -> Result<bool, Broken> {
         http.send_request(&RequestSpec {
             method: "POST",
@@ -172,8 +180,8 @@ impl Protocol for Doh {
             }
         };
         let reusable = http.is_reusable();
-        let message = dns_message(response).map_err(Broken::Failed)?;
-        if !take(&message) {
+        let (message, age) = dns_message(response).map_err(Broken::Failed)?;
+        if !take(&message, age) {
             return Err(Broken::Failed(
                 "the response does not answer the query".into(),
             ));
@@ -230,6 +238,28 @@ impl DohClient {
     /// stub's, and [`DohClient::last_error`] says what the transport or HTTP reported.
     pub fn resolve(&mut self, name: Name, qtype: Type) -> Result<Result<Answer, Failure>, Error> {
         self.inner.resolve(name, qtype)
+    }
+
+    /// Post `query`, a whole DNS message the caller made, and return the response to it, within `timeout`. This is
+    /// what a validator needs, which makes its own queries and checks the replies itself. The connection, the pin
+    /// check, the deadline, the checks of the response and the reuse of the connection are those of
+    /// [`DohClient::resolve`]; the query is not padded, so a caller that wants padding (RFC 8467) puts it in.
+    ///
+    /// The one change to the query is its ID, which goes as 0 (RFC 8484 4.1: equal queries are then equal to an HTTP
+    /// cache). HTTP pairs the response with the query, and servers answer with the ID they were sent or another, so
+    /// the reply has the ID of `query` put back: it can be handed straight to a validator. Nothing else in it is
+    /// touched, the TTLs included. A response that an HTTP cache held says so in `Age`, which comes back as
+    /// [`Reply::age`] for the caller to take from the TTLs (RFC 8484 5.1), by [`Reply::reduce_ttls`] or by its own
+    /// means; a validator checks signatures against the TTLs the signer gave, so it should be handed the message as
+    /// it is and subtract the age from the lifetime it keeps the result for.
+    ///
+    /// # Errors
+    ///
+    /// [`ExchangeError::Refused`] when the server is not the pinned one; [`ExchangeError::Failed`] with a query
+    /// shorter than a header, no response in time, or a response that is not an acceptable one (see the crate's
+    /// README).
+    pub fn exchange(&mut self, query: &[u8], timeout: Duration) -> Result<Reply, ExchangeError> {
+        self.inner.exchange(query, timeout)
     }
 
     /// How many connections have been opened.

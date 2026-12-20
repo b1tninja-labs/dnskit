@@ -1,5 +1,6 @@
 //! What the two transports share: one server, the connection kept to it, and the stub resolver that drives both.
 
+use std::borrow::Cow;
 use std::io::ErrorKind;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
@@ -42,6 +43,55 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Why a query sent by the exchange methods got no reply.
+#[derive(Debug)]
+pub enum ExchangeError {
+    /// The server did not authenticate. Nothing was sent to it, and no other way is tried.
+    Refused(Refusal),
+    /// The query is not a DNS message, or no reply came in time, or what came is not acceptable. The text is what the
+    /// transport or HTTP reported; the client's `last_error` holds it too.
+    Failed(String),
+}
+
+impl std::fmt::Display for ExchangeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Refused(refusal) => write!(f, "{refusal}"),
+            Self::Failed(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for ExchangeError {}
+
+/// What a server answered, as it came.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    /// The DNS message, byte for byte as received, except that its ID is the query's. Its TTLs are as the server
+    /// sent them: not reduced by [`Reply::age`].
+    pub message: Vec<u8>,
+    /// The seconds an HTTP cache held the response, from its `Age` field (RFC 8484 5.1); always 0 over TLS.
+    pub age: u32,
+}
+
+impl Reply {
+    /// Take [`Reply::age`] from every TTL in the message, as `DohClient::resolve` does for its answers (RFC 8484 5.1),
+    /// and set it to zero. A reply that is not aged is left alone. `false`, and nothing changed, when the records of
+    /// an aged message cannot be walked.
+    pub fn reduce_ttls(&mut self) -> bool {
+        if self.age == 0 {
+            return true;
+        }
+        let mut reduced = self.message.clone();
+        if crate::age::reduce_ttls(&mut reduced, self.age).is_none() {
+            return false;
+        }
+        self.message = reduced;
+        self.age = 0;
+        true
+    }
+}
+
 /// What went wrong with one send.
 pub(crate) enum Broken {
     /// The server did not authenticate.
@@ -75,6 +125,17 @@ pub(crate) trait Protocol {
     /// The ID of the next query.
     fn query_id(&self) -> Result<u16, Error>;
 
+    /// The query as it goes on the wire when the caller made it: DNS over HTTPS has its ID zeroed (RFC 8484 4.1).
+    fn wire_query<'q>(&self, query: &'q [u8]) -> Cow<'q, [u8]> {
+        Cow::Borrowed(query)
+    }
+
+    /// Whether a reply is the answer to a query by its ID, as over TLS. Over HTTP the response itself says so, and
+    /// its ID is whatever the server made of the zero it was sent.
+    fn pairs_by_id(&self) -> bool {
+        true
+    }
+
     /// Accept a connection whose handshake is complete, before anything is sent on it.
     fn open(&self, session: &Session) -> Result<Self::State, Broken>;
 
@@ -83,14 +144,15 @@ pub(crate) trait Protocol {
         true
     }
 
-    /// Send one query and hand what comes back to `take`. `true` when the connection can carry another.
+    /// Send one query and hand what comes back to `take`, with its age in seconds. `true` when the connection can
+    /// carry another.
     fn converse(
         &self,
         session: &mut Session,
         state: &mut Self::State,
         message: &[u8],
         end: Instant,
-        take: &mut dyn FnMut(&[u8]) -> bool,
+        take: &mut dyn FnMut(&[u8], u32) -> bool,
     ) -> Result<bool, Broken>;
 }
 
@@ -126,7 +188,7 @@ impl<P: Protocol> Link<P> {
         &mut self,
         message: &[u8],
         timeout: Duration,
-        mut take: impl FnMut(&[u8]) -> bool,
+        mut take: impl FnMut(&[u8], u32) -> bool,
     ) -> Result<(), Broken> {
         let end = Instant::now() + timeout.min(LONGEST_WAIT);
         loop {
@@ -231,8 +293,16 @@ impl<P: Protocol> Client<P> {
                     message, timeout, ..
                 } => {
                     let stub = &mut self.stub;
-                    let outcome = self.link.exchange(&message, timeout, |bytes| {
-                        question.receive(stub, started.elapsed(), bytes).is_none()
+                    let outcome = self.link.exchange(&message, timeout, |bytes, age| {
+                        let mut reply = Reply {
+                            message: bytes.to_vec(),
+                            age,
+                        };
+                        // An aged response that cannot be walked is not one to believe.
+                        reply.reduce_ttls()
+                            && question
+                                .receive(stub, started.elapsed(), &reply.message)
+                                .is_none()
                     });
                     match outcome {
                         Ok(()) => {}
@@ -244,6 +314,45 @@ impl<P: Protocol> Client<P> {
                     }
                 }
                 Step::Done(done) => return Ok(done),
+            }
+        }
+    }
+
+    /// Send `query` as it is and return the first reply to it, within `timeout`: the connection, pins, timeout and
+    /// reuse are those of [`Client::resolve`].
+    pub(crate) fn exchange(
+        &mut self,
+        query: &[u8],
+        timeout: Duration,
+    ) -> Result<Reply, ExchangeError> {
+        self.link.last_error = None;
+        let Some(&[first, second]) = query.first_chunk() else {
+            return Err(ExchangeError::Failed(
+                "a query shorter than a DNS header".into(),
+            ));
+        };
+        let id = [first, second];
+        let by_id = self.link.protocol.pairs_by_id();
+        let wire = self.link.protocol.wire_query(query);
+        let mut got = None;
+        let outcome = self.link.exchange(&wire, timeout, |bytes, age| {
+            if by_id && bytes.first_chunk() != Some(&id) {
+                return false;
+            }
+            let mut message = bytes.to_vec();
+            let Some(head) = message.first_chunk_mut() else {
+                return false;
+            };
+            *head = id;
+            got = Some(Reply { message, age });
+            true
+        });
+        match outcome {
+            Ok(()) => got.ok_or_else(|| ExchangeError::Failed("no reply".into())),
+            Err(Broken::Refused(refusal)) => Err(ExchangeError::Refused(refusal)),
+            Err(Broken::Lost(why) | Broken::Failed(why)) => {
+                self.link.last_error = Some(why.clone());
+                Err(ExchangeError::Failed(why))
             }
         }
     }

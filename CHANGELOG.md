@@ -14,6 +14,13 @@ All notable changes to this project are recorded here. The format follows
   data answer whatever its response code. Now NXDOMAIN without the wildcard record is Bogus
   (`InvalidProof::NoWildcardDenial`), while the no data answer for an empty non-terminal below an insecure delegation
   (verified erratum 3441, sections 7.2.3 and 8.5) is still Insecure. The setting off restores the old reading.
+- `dnskit-tls` (not published): `DotClient::exchange` and `DohClient::exchange` send a whole DNS message and return the
+  reply as a `Reply { message, age }`, over the connection, pins, deadline and reuse of `resolve`, for a caller that
+  makes its own queries, such as the DNSSEC validator. Nothing is padded or checked. Over DoT the reply is the first
+  message with the query's ID. Over DoH the query goes with ID 0 (RFC 8484 section 4.1) and the reply has the query's
+  ID put back; TTLs are untouched and the `Age` is in `Reply::age` (RFC 8484 section 5.1), with `Reply::reduce_ttls`
+  for what `resolve` does. Failures are an `ExchangeError`. `Pin::observe` connects and returns the pin of the key the
+  server proves it holds, for trust on first use at a command line.
 - `dnskit-dnssec`: `Policy::ignore_sha1_ds_when_stronger`, on by default. RFC 4509 section 3 has validators SHOULD ignore
   SHA-1 DS RRs if SHA-256 DS RRs are present in the DS RRset; the rule was already applied and now it is a setting, so a
   caller that wants a SHA-1 DS to authenticate a key whose own SHA-256 DS is absent (a zone with two KSKs) turns it off.

@@ -1,10 +1,15 @@
 //! Authenticating a server by the SHA-256 of its public key (RFC 7858 4.2), and by nothing else.
 
 use std::fmt;
+use std::net::SocketAddr;
+use std::time::{Duration, Instant};
 
 use tlskit::auth::{Authenticator, ServerAuth, Verdict};
+use tlskit::tls::Config;
 use tlskit::{Alert, sigverify};
 use tlskit_pki::spki;
+
+use crate::session::Session;
 
 /// A pin: the base64 SHA-256 of a `SubjectPublicKeyInfo`, the text RFC 7469 2.4 and most `DoT` servers publish.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,6 +56,35 @@ impl Pin {
     }
 }
 
+impl Pin {
+    /// Connect to `server`, let it prove that it holds the key it shows, and return the pin of that key. This
+    /// trusts the first key seen: a person at a command line can print it, compare it with what the operator
+    /// publishes and give it to the clients, but a program that pins what it observes protects only against a
+    /// change after that. `server_name` is sent as SNI.
+    ///
+    /// # Errors
+    ///
+    /// A message when no connection is made in `timeout`, the server shows no usable certificate or fails to sign.
+    pub fn observe(
+        server: SocketAddr,
+        server_name: Option<String>,
+        timeout: Duration,
+    ) -> Result<Self, String> {
+        let mut config = Config::builder();
+        config.server_name = server_name;
+        let config = config
+            .build()
+            .map_err(|e| format!("the TLS configuration: {e:?}"))?;
+        let end = Instant::now() + timeout;
+        let session = Session::connect(server, config, Pinned::observing(), end).map_err(
+            |(error, refusal)| refusal.map_or_else(|| format!("{error:?}"), |r| r.to_string()),
+        )?;
+        session
+            .seen_pin()
+            .ok_or_else(|| "the server showed no key".into())
+    }
+}
+
 impl fmt::Display for Pin {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)
@@ -87,6 +121,10 @@ impl fmt::Display for Refusal {
 /// not looked at, which is what a pin means.
 pub(crate) struct Pinned {
     pins: Vec<Pin>,
+    /// Take any key that signs the handshake, and remember its pin: for [`Pin::observe`] only.
+    observing: bool,
+    /// The pin of the last key shown.
+    pub(crate) seen: Option<Pin>,
     pub(crate) refusal: Option<Refusal>,
 }
 
@@ -94,17 +132,27 @@ impl Pinned {
     pub(crate) fn new(pins: Vec<Pin>) -> Self {
         Self {
             pins,
+            observing: false,
+            seen: None,
             refusal: None,
         }
     }
 
-    fn check(&self, auth: &ServerAuth<'_>) -> Result<(), (Refusal, Alert)> {
+    pub(crate) fn observing() -> Self {
+        Self {
+            observing: true,
+            ..Self::new(Vec::new())
+        }
+    }
+
+    fn check(&mut self, auth: &ServerAuth<'_>) -> Result<(), (Refusal, Alert)> {
         let unusable = (Refusal::Certificate, Alert::BadCertificate);
         let leaf = auth.certificates.first().ok_or(unusable.clone())?;
         let pin = Pin::of_certificate(leaf).map_err(|_| unusable.clone())?;
-        if !self.pins.contains(&pin) {
+        if !self.observing && !self.pins.contains(&pin) {
             return Err((Refusal::PinMismatch(pin), Alert::BadCertificate));
         }
+        self.seen = Some(pin);
         let key = spki::public_key_of_certificate(leaf).map_err(|_| unusable)?;
         sigverify::verify(
             auth.scheme,

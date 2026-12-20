@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use dnskit::client::stub::{Failure, Policy};
 use dnskit::stream::{self, Reassembler};
 use dnskit::wire::{Class, EncodeOptions, Message, Name, Rdata, Record, Ttl, Type};
-use dnskit_tls::{DotClient, Error, Pin, Refusal};
+use dnskit_tls::{DotClient, Error, ExchangeError, Pin, Refusal};
 use tlskit::signer::EcdsaSigner;
 use tlskit::tls13_server::{Server, ServerConfig};
 use tlskit_io::clock::MonotonicClock;
@@ -365,4 +365,136 @@ fn dot_takes_timeouts_too_long_for_the_clock() {
             .unwrap()
             .is_ok()
     );
+}
+
+/// One connection that answers each query with the writes `script` makes of it, in TLS records of their own.
+fn serve_writes(script: fn(&[u8]) -> Vec<Vec<u8>>) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for stream in listener.incoming().take(1) {
+            let key::PrivateKey::P256(key) = key::from_pem(KEY).unwrap() else {
+                panic!("a P-256 key");
+            };
+            let config = ServerConfig {
+                certificate_chain: vec![certificate()],
+                ..ServerConfig::default()
+            };
+            let inputs = random::server_inputs(&config.groups).unwrap();
+            let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
+            let mut driver =
+                TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
+            if driver.handshake(WAIT).is_err() {
+                continue;
+            }
+            let mut messages = Reassembler::default();
+            while let Ok(Some(data)) = driver.recv(WAIT) {
+                let mut input = data.as_slice();
+                while let Some(message) = messages.next_message(&mut input).unwrap() {
+                    for write in script(&message) {
+                        thread::sleep(Duration::from_millis(50));
+                        driver.send(&write).unwrap();
+                    }
+                }
+            }
+        }
+    });
+    address
+}
+
+/// A query as a caller that makes its own sends it: an ID it likes and no padding.
+fn query_for(id: u16) -> Vec<u8> {
+    let mut bytes = id.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    bytes.extend_from_slice(b"\x03one\x07example\x04test\x00\x00\x01\x00\x01");
+    bytes
+}
+
+const SOON: Duration = Duration::from_secs(5);
+
+#[test]
+fn dot_exchange_sends_the_query_as_it_is_and_reuses_the_connection() {
+    let (server, queries) = serve(KEY, 1, 2);
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    for id in [0xBEEF, 0x1234] {
+        let query = query_for(id);
+        let reply = client.exchange(&query, SOON).unwrap();
+        assert_eq!(queries.recv_timeout(WAIT).unwrap(), query);
+        assert_eq!(reply.age, 0);
+        assert_eq!(reply.message, self::reply(&query));
+    }
+    assert_eq!(client.connections(), 1);
+}
+
+#[test]
+fn dot_exchange_opens_again_after_the_server_closes() {
+    let (server, _queries) = serve(KEY, 2, 1);
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    for id in [1, 2] {
+        assert!(client.exchange(&query_for(id), SOON).is_ok(), "{id}");
+    }
+    assert_eq!(client.connections(), 2);
+}
+
+#[test]
+fn dot_exchange_passes_over_a_message_with_another_id() {
+    let server = serve_writes(|query| {
+        let mut other = reply(query);
+        other[..2].copy_from_slice(&[0, 9]);
+        *other.last_mut().unwrap() ^= 0xff;
+        // Two messages in one write, the stranger first.
+        vec![
+            [
+                stream::frame(&other).unwrap(),
+                stream::frame(&reply(query)).unwrap(),
+            ]
+            .concat(),
+        ]
+    });
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    let reply = client.exchange(&query_for(0x0102), SOON).unwrap();
+    assert_eq!(reply.message, self::reply(&query_for(0x0102)));
+}
+
+#[test]
+fn dot_exchange_reads_a_reply_that_comes_in_pieces() {
+    let server = serve_writes(|query| {
+        let framed = stream::frame(&reply(query)).unwrap();
+        let (head, tail) = framed.split_at(framed.len() / 2);
+        vec![head[..1].to_vec(), head[1..].to_vec(), tail.to_vec()]
+    });
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    let reply = client.exchange(&query_for(0x0102), SOON).unwrap();
+    assert_eq!(reply.message, self::reply(&query_for(0x0102)));
+}
+
+#[test]
+fn dot_exchange_sends_nothing_to_a_server_with_another_key() {
+    let (server, queries) = serve(KEY, 1, 1);
+    let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    let mut client = client(server, wrong);
+    let refused = client.exchange(&query_for(1), SOON);
+    let real = Pin::of_certificate(&certificate()).unwrap();
+    assert!(
+        matches!(&refused, Err(ExchangeError::Refused(Refusal::PinMismatch(p))) if *p == real),
+        "{refused:?}"
+    );
+    assert!(queries.recv_timeout(Duration::from_millis(500)).is_err());
+}
+
+#[test]
+fn dot_exchange_gives_up_when_the_time_is_up() {
+    let server = serve_writes(|_| Vec::new());
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    let started = Instant::now();
+    let got = client.exchange(&query_for(1), Duration::from_millis(600));
+    let took = started.elapsed();
+    assert!(matches!(got, Err(ExchangeError::Failed(_))), "{got:?}");
+    assert!(took >= Duration::from_millis(500), "took {took:?}");
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    assert_eq!(client.last_error(), Some("Timeout"));
+    assert!(matches!(
+        client.exchange(&[1], SOON),
+        Err(ExchangeError::Failed(_))
+    ));
 }

@@ -38,6 +38,28 @@ Control D, CleanBrowsing and NextDNS answered over HTTP/1.1. Quad9 chose `http/1
 Mullvad chose no protocol and gave no HTTP/1.1 response. The pins were read from those same servers, so this shows that
 the client interoperates, not that any of them was the server it claimed to be.
 
+## Raw messages, for a validator
+
+`DotClient::exchange` and `DohClient::exchange` take a whole DNS message the caller made and give back the reply as it
+came, over the same connection, pins, deadline and reuse as `resolve`. They exist for a validator
+(`dnskit_dnssec::Validator`), which builds its own queries (`ValStep::Send`) and checks the replies itself
+(`Validation::receive`), so `dnskit-tls` does not depend on it:
+
+    let reply = client.exchange(&message, timeout)?;   // Reply { message, age }
+    validation.receive(&mut validator, elapsed, &reply.message);
+
+* Nothing is added to the query, padding included: the validator's stub `Policy` pads (`padding: Some(128)`).
+* Over DoT the reply is the first message with the query's ID; others are passed over.
+* Over DoH the query goes with ID 0 (RFC 8484 section 4.1, so that equal queries are equal to an HTTP cache) and the
+  reply, which HTTP pairs with the query and whose ID is whatever the server made of 0, has the query's ID put back.
+  Nothing else in it is touched.
+* The TTLs are left as the server sent them, because a validator wants the bytes it was signed over. The `Age` of a DoH
+  response (RFC 8484 section 5.1) is in `Reply::age`, 0 over DoT: take it from the lifetime the result is kept for, or
+  call `Reply::reduce_ttls` for what `resolve` does.
+* `Pin::observe(server, sni, timeout)` connects, checks that the server holds the key it shows and returns its pin,
+  for a command line that trusts the first key seen and prints it. A program that pins what it observes is protected
+  only against a change after that.
+
 ## What neither does
 
 * No certificate chain, host name, expiry or revocation check. The pin is the whole trust decision, so it has to be

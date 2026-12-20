@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use dnskit::client::stub::{Answer, Failure, Policy};
 use dnskit::wire::{Class, EncodeOptions, Message, Name, Rcode, Rdata, Record, Soa, Ttl, Type};
-use dnskit_tls::{DOH_PATH, DohClient, Error, Pin, Refusal};
+use dnskit_tls::{DOH_PATH, DohClient, Error, ExchangeError, Pin, Refusal};
 use tlskit::signer::EcdsaSigner;
 use tlskit::tls13_server::{Server, ServerConfig};
 use tlskit_io::clock::MonotonicClock;
@@ -927,4 +927,153 @@ fn doh_refuses_what_it_cannot_send() {
         client_for(None, DOH_PATH, Vec::new()),
         Err(Error::Config(_))
     ));
+}
+
+/// A query for `host`, as a caller that makes its own would send it: the ID it likes, recursion desired, no padding.
+fn query_for(id: u16, host: &str) -> Vec<u8> {
+    let mut bytes = id.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[1, 0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    for label in host.split('.') {
+        bytes.push(u8::try_from(label.len()).unwrap());
+        bytes.extend_from_slice(label.as_bytes());
+    }
+    bytes.extend_from_slice(&[0, 0, 1, 0, 1]);
+    bytes
+}
+
+const SOON: Duration = Duration::from_secs(5);
+
+#[test]
+fn doh_exchange_sends_the_query_with_id_zero_and_gives_the_reply_the_queries_id() {
+    let (server, seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
+    let query = query_for(0xBEEF, "one.example.test");
+    let reply = client(server).exchange(&query, SOON).unwrap();
+    // On the wire the ID is 0 and nothing else is changed: no padding is added either.
+    let wire = seen.recv_timeout(WAIT).unwrap().body;
+    assert_eq!(wire[..2], [0, 0]);
+    assert_eq!(wire[2..], query[2..]);
+    // The server answered with ID 0; the caller gets its own back, and the rest as it was.
+    assert_eq!(reply.age, 0);
+    assert_eq!(reply.message[..2], [0xBE, 0xEF]);
+    assert_eq!(reply.message[2..], answer(&wire, 1)[2..]);
+    // A server that answers with some other ID gets the same.
+    let (server, _seen) = serve(|_, query| {
+        let mut message = answer(query, 1);
+        message[..2].copy_from_slice(&[0x12, 0x34]);
+        Reply::keep(ok(&message))
+    });
+    let reply = client(server).exchange(&query, SOON).unwrap();
+    assert_eq!(reply.message[..2], [0xBE, 0xEF]);
+}
+
+#[test]
+fn doh_exchange_keeps_the_ttls_and_reports_the_age() {
+    let (server, _seen) = serve(|_, query| Reply::keep(ok_with(&["Age: 25"], &answer(query, 1))));
+    let query = query_for(7, "one.example.test");
+    let mut reply = client(server).exchange(&query, SOON).unwrap();
+    assert_eq!(reply.age, 25);
+    let ttl_at = reply.message.len() - 4 - 2 - 4;
+    assert_eq!(reply.message[ttl_at..ttl_at + 4], 60u32.to_be_bytes());
+    assert!(reply.reduce_ttls());
+    assert_eq!(reply.age, 0);
+    assert_eq!(reply.message[ttl_at..ttl_at + 4], 35u32.to_be_bytes());
+}
+
+#[test]
+fn doh_exchange_uses_one_connection_and_opens_another_when_the_server_closed() {
+    let (server, seen) = serve(|number, query| {
+        let bytes = ok(&answer(query, 1));
+        if number == 1 {
+            Reply::then(bytes, Then::Close)
+        } else {
+            Reply::keep(bytes)
+        }
+    });
+    let mut client = client(server);
+    for (n, expected) in [(1, 1), (2, 1), (3, 2)] {
+        let reply = client
+            .exchange(&query_for(n, "one.example.test"), SOON)
+            .unwrap();
+        assert_eq!(reply.message[..2], n.to_be_bytes());
+        assert_eq!(client.connections(), expected, "query {n}");
+    }
+    assert_eq!(seen.try_iter().count(), 3);
+}
+
+#[test]
+fn doh_exchange_sends_nothing_to_a_server_with_another_key() {
+    let (server, seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
+    let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
+    let mut client = DohClient::new(server, None, DOH_PATH, vec![wrong], policy()).unwrap();
+    let refused = client.exchange(&query_for(1, "one.example.test"), SOON);
+    assert!(
+        matches!(&refused, Err(ExchangeError::Refused(Refusal::PinMismatch(p))) if *p == pin()),
+        "{refused:?}"
+    );
+    assert!(seen.recv_timeout(Duration::from_millis(500)).is_err());
+    assert_eq!(client.connections(), 0);
+}
+
+#[test]
+fn doh_exchange_gives_up_when_the_time_is_up() {
+    let (server, _seen) = serve(|_, _| Reply::keep(Vec::new()));
+    let mut client = client(server);
+    let started = Instant::now();
+    let got = client.exchange(
+        &query_for(1, "one.example.test"),
+        Duration::from_millis(600),
+    );
+    let took = started.elapsed();
+    assert!(matches!(got, Err(ExchangeError::Failed(_))), "{got:?}");
+    assert!(took >= Duration::from_millis(500), "took {took:?}");
+    assert!(took < Duration::from_secs(3), "took {took:?}");
+    assert_eq!(client.last_error(), Some("Timeout"));
+}
+
+#[test]
+fn doh_exchange_turns_away_what_resolve_turns_away() {
+    let (server, _seen) = serve(|_, _| Reply::keep(http("503 Busy", &["Content-Length: 0"], b"")));
+    let mut client = client(server);
+    let got = client.exchange(&query_for(1, "one.example.test"), SOON);
+    assert!(
+        matches!(&got, Err(ExchangeError::Failed(w)) if w.contains("503")),
+        "{got:?}"
+    );
+    // Not a DNS message at all: shorter than an ID.
+    let (server, _seen) = serve(|_, _| Reply::keep(ok(&[1])));
+    let got = self::client(server).exchange(&query_for(1, "one.example.test"), SOON);
+    assert!(matches!(got, Err(ExchangeError::Failed(_))), "{got:?}");
+    // And a query that is not a message.
+    let got = self::client(server).exchange(&[1], SOON);
+    assert!(matches!(got, Err(ExchangeError::Failed(_))), "{got:?}");
+}
+
+#[test]
+fn doh_exchange_drops_a_connection_holding_part_of_a_record() {
+    let mut client = client(serve_half_a_record());
+    let one = client
+        .exchange(&query_for(11, "one.example.test"), SOON)
+        .unwrap();
+    assert_eq!(Message::decode(&one.message).unwrap().header.id, 11);
+    thread::sleep(Duration::from_millis(100));
+    let two = client
+        .exchange(&query_for(22, "two.example.test"), SOON)
+        .unwrap();
+    let two = Message::decode(&two.message).unwrap();
+    assert_eq!(two.header.id, 22);
+    assert!(matches!(two.answers[0].rdata, Rdata::A(a) if a.octets()[3] == 2));
+    assert_eq!(client.connections(), 2);
+}
+
+#[test]
+fn pin_observe_gives_the_pin_of_the_key_that_signs_the_handshake() {
+    let (server, _seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
+    let observed = Pin::observe(server, None, SOON);
+    assert_eq!(observed, Ok(pin()));
+    let setup = Setup {
+        key: OTHER_KEY,
+        ..Setup::default()
+    };
+    let (server, _seen) = serve_with(setup, |_, query| Reply::keep(ok(&answer(query, 1))));
+    assert!(Pin::observe(server, None, SOON).is_err());
 }

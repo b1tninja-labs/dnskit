@@ -1,7 +1,7 @@
 //! DNS over TLS (RFC 7858): each message behind its two-octet length.
 
 use std::net::SocketAddr;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dnskit::client::stub::{Answer, Failure, Policy};
 use dnskit::stream::{self, Reassembler};
@@ -10,7 +10,7 @@ use tlskit::tls::Random;
 use tlskit_io::DriveError;
 use tlskit_io::random::OsRandom;
 
-use crate::client::{Broken, Client, Error, Protocol, invalid_data};
+use crate::client::{Broken, Client, Error, ExchangeError, Protocol, Reply, invalid_data};
 use crate::pin::Pin;
 use crate::session::Session;
 
@@ -42,7 +42,7 @@ impl Protocol for Dot {
         messages: &mut Reassembler,
         message: &[u8],
         end: Instant,
-        take: &mut dyn FnMut(&[u8]) -> bool,
+        take: &mut dyn FnMut(&[u8], u32) -> bool,
     ) -> Result<bool, Broken> {
         let framed = stream::frame(message).map_err(|_| invalid_data())?;
         session.send(&framed, end)?;
@@ -52,7 +52,7 @@ impl Protocol for Dot {
             let mut accepted = false;
             loop {
                 match messages.next_message(&mut input) {
-                    Ok(Some(message)) => accepted = accepted || take(&message),
+                    Ok(Some(message)) => accepted = accepted || take(&message, 0),
                     Ok(None) => break,
                     // The answer came first: it stands, and only the connection is lost.
                     Err(_) if accepted => return Ok(false),
@@ -97,6 +97,23 @@ impl DotClient {
     /// stub's, and [`DotClient::last_error`] says what the transport reported.
     pub fn resolve(&mut self, name: Name, qtype: Type) -> Result<Result<Answer, Failure>, Error> {
         self.inner.resolve(name, qtype)
+    }
+
+    /// Send `query`, a whole DNS message the caller made, and return the reply to it, within `timeout`. Nothing is
+    /// added, padded or changed: the bytes go behind their length as they are, so a caller that wants padding
+    /// (RFC 8467) puts it in the query. This is what a validator needs, which makes its own queries and checks the
+    /// replies itself. The connection, the pin check, the deadline and the reuse of the connection are those of
+    /// [`DotClient::resolve`].
+    ///
+    /// A message that has the ID of the query is the reply (RFC 7858 3.3 allows replies out of order); any other is
+    /// passed over. The reply is not checked further.
+    ///
+    /// # Errors
+    ///
+    /// [`ExchangeError::Refused`] when the server is not the pinned one; [`ExchangeError::Failed`] with a query
+    /// shorter than a header, no reply in time, or a connection that failed twice or sent what is not framed.
+    pub fn exchange(&mut self, query: &[u8], timeout: Duration) -> Result<Reply, ExchangeError> {
+        self.inner.exchange(query, timeout)
     }
 
     /// How many connections have been opened.
