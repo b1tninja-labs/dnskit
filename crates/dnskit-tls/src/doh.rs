@@ -253,9 +253,8 @@ impl DohClient {
     /// means; a validator checks signatures against the TTLs the signer gave, so it should be handed the message as
     /// it is and subtract the age from the lifetime it keeps the result for.
     ///
-    /// Only that the body is at least a header long is checked here, not that it is a DNS message, a reply to this
-    /// question or even a reply: a caller must hand it to the validator's `Validation::receive`, which checks the ID,
-    /// the flags and the question, and never use it as an answer by itself.
+    /// A response that does not have QR set, or does not repeat the one question of the query (the name with ASCII
+    /// case folded), is refused as one that is not acceptable.
     ///
     /// # Errors
     ///

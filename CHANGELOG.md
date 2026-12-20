@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `docs/dnssec-usage.md`: the DANE section reads the TLSA table per candidate base domain (RFC 7672 section 2.2.3: the
+  unexpanded name is tried when the expanded one yields no Secure TLSA RRset; DANE does not apply only when no candidate
+  does) and lists the preconditions and inherent limits: non-empty anchors, the clock, replay, Opt-Out, source checks
+  and the UDP spoofing cost of a remembered Bogus.
 - `dnskit-dnssec`: `DenialConfig::name_error_needs_wildcard_proof` (on by default), `prove_denial_for_response` and
   `ValidatorConfig::denial`. RFC 5155 section 8.4 has a validator of a name error verify the NSEC3 that covers the
   wildcard at the closest encloser; under an Opt-Out span the validator took a response without it as an Insecure no
@@ -100,6 +104,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- `dnskit-dnssec` docs: the Opt-Out rule for a name error (`name_error_needs_wildcard_proof`) is chosen by the
+  unauthenticated response code, so it conforms an honest NXDOMAIN to RFC 5155 section 8.4 and stops no active
+  resolver, which can answer NOERROR for the erratum 3441 reading (Insecure, never Secure). `VerifiedDenial::rcode_hint`
+  is no longer described as never the basis of a decision. The default stays.
+- `dnskit-dnssec`: `Validated::ttl_cap` of an Insecure answer is also bounded by the proof that makes it Insecure (the
+  DS answers on the way down from the anchor), not only by the TTLs of the unsigned records, which the resolver chooses.
+  An unsigned `www` under a signed parent with a record TTL of 4000000 had a cap of 4000000.
 - `dnskit-dnssec` docs: `docs/dnssec-design.md` said an NSEC3 count above the local limit whose proof holds is Insecure;
   the code is Insecure only while the proof fits the hash budget (16384 SHA-1 calls), so a name error is Bogus from 5461
   iterations (three names at 5462 calls each) and a wildcard answer from 16384. The text and `DenialConfig::hash_budget`
@@ -141,6 +152,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-tls`: `exchange` takes as the reply only a message that has the query's ID, has QR set and repeats the query's
+  one question (name compared with case folded), over DoT and DoH, so a pinned server cannot have the query echoed back
+  or a reply to another question taken.
+- `dnskit-tls`: a DoT connection is kept for the next query only when the reassembler holds no part of a frame and
+  nothing is waiting on the socket (as DoH already did); a query too long to frame is refused before the kept
+  connection is taken, so it no longer costs a healthy one.
 - `dnskit-dnssec`: the verification cost of a signed CNAME chain was quadratic in its length. `advance` walks the
   chain again after every response and each link's RRset was verified, and charged against `max_verifications`, once
   for every link after it, so 6 links were Bogus (`Limit(Verifications)`) at the default 32 and the documented 8 were

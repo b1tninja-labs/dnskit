@@ -6,7 +6,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use dnskit::client::stub::{Answer, Failure, Policy, Step, StubResolver, TcpUse};
-use dnskit::wire::{Name, Type};
+use dnskit::wire::{Header, Name, Type};
 use tlskit::tls::{self, Config};
 use tlskit_io::DriveError;
 
@@ -139,6 +139,11 @@ pub(crate) trait Protocol {
     /// Accept a connection whose handshake is complete, before anything is sent on it.
     fn open(&self, session: &Session) -> Result<Self::State, Broken>;
 
+    /// Whether the query can be sent by this protocol at all, checked before any connection is taken or opened.
+    fn check(&self, _message: &[u8]) -> Result<(), Broken> {
+        Ok(())
+    }
+
     /// Whether a connection kept from the last query may carry the next.
     fn usable(&self, _session: &mut Session) -> bool {
         true
@@ -190,6 +195,8 @@ impl<P: Protocol> Link<P> {
         timeout: Duration,
         mut take: impl FnMut(&[u8], u32) -> bool,
     ) -> Result<(), Broken> {
+        // Before the connection is taken: a query that cannot be sent must not cost the healthy one kept.
+        self.protocol.check(message)?;
         let end = Instant::now() + timeout.min(LONGEST_WAIT);
         loop {
             if Instant::now() >= end {
@@ -223,6 +230,28 @@ impl<P: Protocol> Link<P> {
             }
         }
     }
+}
+
+/// The one question of a message, as its name and the octets of its type and class, when there is exactly one and it
+/// can be read.
+fn question_of(message: &[u8]) -> Option<(Name, [u8; 4])> {
+    let (_, counts) = Header::decode(message).ok()?;
+    if counts.qd != 1 {
+        return None;
+    }
+    let (name, at) = Name::decode(message, 12, message.len()).ok()?;
+    let tail = message.get(at..at.checked_add(4)?)?;
+    Some((name, tail.try_into().ok()?))
+}
+
+/// Whether `message` is a response to the question `asked` (none when the query had no single readable question, in
+/// which case only the QR bit is judged). The name is compared with ASCII case folded. Nothing else is looked at: the
+/// validator that makes the query judges the rest.
+fn answers(message: &[u8], asked: Option<&(Name, [u8; 4])>) -> bool {
+    let Ok((header, _)) = Header::decode(message) else {
+        return false;
+    };
+    header.qr && asked.is_none_or(|q| question_of(message).as_ref() == Some(q))
 }
 
 /// A stub resolver that reaches one server by the protocol `P`.
@@ -332,11 +361,15 @@ impl<P: Protocol> Client<P> {
             ));
         };
         let id = [first, second];
+        let asked = question_of(query);
         let by_id = self.link.protocol.pairs_by_id();
         let wire = self.link.protocol.wire_query(query);
         let mut got = None;
         let outcome = self.link.exchange(&wire, timeout, |bytes, age| {
             if by_id && bytes.first_chunk() != Some(&id) {
+                return false;
+            }
+            if !answers(bytes, asked.as_ref()) {
                 return false;
             }
             let mut message = bytes.to_vec();

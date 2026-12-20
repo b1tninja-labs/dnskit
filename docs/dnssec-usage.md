@@ -31,7 +31,7 @@ it needs the network and the answers move:
 `Validator::new` refuses a stub policy that never uses TCP (`ValidatorError::NoTcp`: a signed answer is often too big
 for UDP and a truncated one cannot be checked) and one without EDNS (`NoEdns`: DO travels in the OPT record). The
 validator sets DO and CD on its own queries, so a resolver's verdict never hides data and its AD bit is never trusted.
-The resolver must be recursive, and it can be an untrusted one: it can withhold an answer, and it cannot forge one.
+The resolver must be recursive, and it can be an untrusted one: it can withhold an answer, and it cannot forge one, but it can replay one (see "Preconditions and inherent limits" under DANE).
 
 **Anchors.** `root_anchors()` is IANA's pair of root key signing key DS records, dated by `ROOT_ANCHORS_RETRIEVED`
 and checked again at each release. They are replaceable, not updated: there is no RFC 5011 rollover, so a program that
@@ -149,28 +149,54 @@ and the design says not to rely on the validator for DANE before its stage 5 is 
 Preconditions of the caller:
 
 - Trust anchors that are not empty. A `TrustAnchors` with nothing in it makes every answer Insecure, which for DANE is
-  "no DANE here": use `root_anchors()` or the anchors of the zone you mean to trust, and check them at start-up.
+  "no DANE here": use `root_anchors()` or the anchors of the zone you mean to trust, and `assert!(!anchors.is_empty())`
+  at start-up.
 - A correct Unix clock: it decides every signature's validity. A clock that is wrong makes good signatures Bogus or
   expired ones good. Pass the monotonic time and the Unix time of the same instant.
 - Bogus, Indeterminate and any other `Err` are lookup errors, temporary failures, never "no such name" and never a
   downgrade to the unvalidated answer (RFC 7672 sections 2.1.1 and 2.2).
 - Keep an answer for `ttl_cap` seconds, not for the records' TTLs, and give an Insecure answer a short, clamped TTL of
-  your own as well: its cap says how long the proof of its insecurity lasts, which is not how long the data may be used.
+  your own as well: its cap bounds how long the answer may be kept, which is not how long the data may be used.
 - Never read `Validated::response`: it is the resolver's raw message and nothing in it is authenticated.
 - ANY is not proof of completeness: a Secure answer to ANY says every RRset it lists validates, not that no other
   RRset exists.
 - `AnswerKind::YxDomain` can be Secure (a DNAME that would make the name too long, proved by the DNAME). Treat it as an
   error for a lookup of an address or TLSA record: there is no such name to connect to.
 - Test `kind`, not whether `records` is empty (see Results).
+- Compare names case-insensitively: `final_name` and the owners in `records` keep the case the resolver sent.
+- Check the source address and port of every message yourself: `Validation::receive` takes no peer, so it cannot tell
+  a reply from the server that was asked from a spoofed one that carries the right ID and question. Use
+  `TcpUse::Always` or an authenticated transport (`dnskit-tls`), where the connection is the check.
 
-What to do with a result for the TLSA records of a name (RFC 7672 section 2.2):
+Inherent limits. These are not bugs awaiting a fix; a DANE deployment has to live with them:
 
-| Result | Action |
+- Replay. A resolver cannot forge signed data, but it can replay it: a validly signed answer, and a validly signed
+  NSEC or NSEC3 denial, is accepted until its RRSIG expires, so a TLSA record that was removed, or a denial that was
+  later superseded, can be shown again for as long as the signature lives. Short signature lifetimes at the zone are the
+  only defence.
+- Opt-Out. A name that does not exist under an Opt-Out NSEC3 span, and an answer synthesised from a wildcard under one,
+  is Insecure (RFC 5155 sections 6 and 8.4): the zone has not signed a proof about it. A deployment that relies on a
+  wildcard TLSA or address record in an Opt-Out zone can be downgraded to "DANE does not apply" by whoever sits between
+  the validator and the zone's data. Publish explicit records for names that carry DANE.
+- Who sends the bytes. A single Bogus answer is final for its question and is remembered for `failure_first` (5
+  seconds), doubling to `failure_max` (300 seconds, the ceiling of RFC 9520 section 3.2). A UDP spoofer who guesses the
+  ID and the port can pin a name Bogus for a while, which for DANE is a delay of delivery and not a downgrade.
+  Mitigation: TCP, DoT or DoH (`TcpUse::Always`, `dnskit-tls`).
+
+What to do with a result for the TLSA records of a name (RFC 7672 section 2.2). The table reads per candidate TLSA base
+domain: with no alias the only candidate is the server's name; behind a CNAME or DNAME alias with a Secure expansion
+there are two, the fully expanded name first and the unexpanded one second (2.2.3). Each is prefixed with
+`_<port>._tcp` and looked up as a TLSA question. Intermediate names of the CNAME expansion are never candidates, even
+when Secure (2.2.3). The first candidate that yields a Secure TLSA RRset is the TLSA base domain. When the expanded
+name yields no TLSA records or only Insecure ones, the unexpanded name MUST be tried (2.2.3, 2.2.2).
+
+| Result for one candidate | Action |
 |---|---|
-| Secure, `Positive` | Usable records: TLS is mandatory and the server must authenticate by them. Only unusable records: TLS is mandatory, authentication is not (2.2). |
-| Secure, `NoData` or `NxDomain` | Authenticated denial of the TLSA records: DANE does not apply; pre-DANE opportunistic TLS (2.2, 2.1.1). |
-| Insecure, whatever the `kind` | DANE does not apply; opportunistic TLS, cleartext allowed (2.2, 2.1.1). |
-| Bogus, Indeterminate, any `Err`, `YxDomain` | Lookup error: the server is unreachable for now; fall back to the next server or delay delivery (2.2, 2.1.1). |
+| Secure, `Positive` | Usable records: this candidate is the TLSA base domain, TLS is mandatory and the server must authenticate by them. Only unusable records: TLS is mandatory, authentication is not (2.2, 2.2.3). |
+| Secure, `NoData` or `NxDomain` | No TLSA records at this candidate: try the next candidate. |
+| Insecure, whatever the `kind` | No Secure TLSA records at this candidate: try the next candidate. |
+| Bogus, Indeterminate, any `Err`, `YxDomain` | Lookup error, for any candidate: the server is unreachable for now; fall back to the next server or delay delivery (2.2, 2.1.1). Do not go on to the next candidate. |
+| No candidate yielded a Secure TLSA RRset | DANE does not apply to this server: pre-DANE opportunistic TLS, cleartext allowed (2.2.3, 2.1.1). |
 
 What to do with a result for an address lookup (A or AAAA) of a server name, which comes before the TLSA lookup
 (RFC 7672 sections 2.2.2 and 2.1.3):

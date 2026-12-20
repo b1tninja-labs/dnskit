@@ -369,10 +369,15 @@ fn dot_takes_timeouts_too_long_for_the_clock() {
 
 /// One connection that answers each query with the writes `script` makes of it, in TLS records of their own.
 fn serve_writes(script: fn(&[u8]) -> Vec<Vec<u8>>) -> SocketAddr {
+    serve_writes_on(script, 1)
+}
+
+/// [`serve_writes`] for `connections` connections one after another.
+fn serve_writes_on(script: fn(&[u8]) -> Vec<Vec<u8>>, connections: usize) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     thread::spawn(move || {
-        for stream in listener.incoming().take(1) {
+        for stream in listener.incoming().take(connections) {
             let key::PrivateKey::P256(key) = key::from_pem(KEY).unwrap() else {
                 panic!("a P-256 key");
             };
@@ -497,4 +502,99 @@ fn dot_exchange_gives_up_when_the_time_is_up() {
         client.exchange(&[1], SOON),
         Err(ExchangeError::Failed(_))
     ));
+}
+
+#[test]
+fn dot_exchange_drops_a_connection_that_holds_part_of_a_frame() {
+    // The reply, and the first octets of a frame that never finishes, in one write.
+    let server = serve_writes_on(
+        |query| vec![[stream::frame(&reply(query)).unwrap(), vec![0, 64, 0xAA]].concat()],
+        2,
+    );
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    for id in [1, 2] {
+        let query = query_for(id);
+        let got = client.exchange(&query, SOON).unwrap();
+        assert_eq!(got.message, reply(&query), "{id}");
+    }
+    assert_eq!(client.connections(), 2);
+}
+
+/// A query for `one.example.test` as `query_for` makes it, answered by `script`'s one write.
+fn exchange_with(script: fn(&[u8]) -> Vec<Vec<u8>>, timeout: Duration) -> Result<Vec<u8>, String> {
+    let server = serve_writes(script);
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    client
+        .exchange(&query_for(0x0102), timeout)
+        .map(|r| r.message)
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn dot_exchange_does_not_take_the_query_echoed_back() {
+    let got = exchange_with(
+        |query| vec![stream::frame(query).unwrap()],
+        Duration::from_millis(600),
+    );
+    assert!(got.is_err(), "{got:?}");
+}
+
+#[test]
+fn dot_exchange_does_not_take_a_reply_to_another_question() {
+    let got = exchange_with(
+        |query| {
+            let mut other = reply(query);
+            // `one` becomes `two`: the same ID, a response, and another name.
+            other[13..16].copy_from_slice(b"two");
+            vec![stream::frame(&other).unwrap()]
+        },
+        Duration::from_millis(600),
+    );
+    assert!(got.is_err(), "{got:?}");
+    let got = exchange_with(
+        |query| {
+            let mut other = reply(query);
+            // The type A becomes AAAA.
+            let at = 12 + 1 + 3 + 1 + 7 + 1 + 4 + 1;
+            other[at + 1] = 28;
+            vec![stream::frame(&other).unwrap()]
+        },
+        Duration::from_millis(600),
+    );
+    assert!(got.is_err(), "{got:?}");
+}
+
+#[test]
+fn dot_exchange_takes_the_reply_after_a_wrong_one_and_folds_case() {
+    let got = exchange_with(
+        |query| {
+            let mut mixed = reply(query);
+            mixed[13..16].copy_from_slice(b"ONE");
+            vec![
+                [
+                    stream::frame(query).unwrap(),
+                    stream::frame(&mixed).unwrap(),
+                ]
+                .concat(),
+            ]
+        },
+        SOON,
+    )
+    .unwrap();
+    assert_eq!(&got[13..16], b"ONE");
+}
+
+#[test]
+fn dot_exchange_keeps_the_connection_when_the_query_is_too_long_to_frame() {
+    let (server, _queries) = serve(KEY, 1, 2);
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    assert!(client.exchange(&query_for(1), SOON).is_ok());
+    let mut long = query_for(2);
+    long.resize(70_000, 0);
+    assert!(matches!(
+        client.exchange(&long, SOON),
+        Err(ExchangeError::Failed(_))
+    ));
+    assert!(client.exchange(&query_for(3), SOON).is_ok());
+    assert_eq!(client.connections(), 1);
 }

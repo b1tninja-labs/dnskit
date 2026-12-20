@@ -47,7 +47,9 @@ pub(crate) struct VerifiedDenial {
     /// The zone that issued the proof: its keys verified every record below, and the SOA owner (when the response had
     /// one) is this name.
     pub zone: Name,
-    /// The response code, which is not authenticated (RFC 9824 8): a hint, never the basis of a decision.
+    /// The response code, which is not authenticated (RFC 9824 8). It decides one thing, and only between Bogus and
+    /// Insecure: whether an NSEC3 name error under an Opt-Out span must show the wildcard record (RFC 5155 8.4). An
+    /// active resolver can choose it, so it is never what makes an answer Secure.
     pub rcode_hint: Rcode,
     /// The NSEC records that verified.
     pub nsec: Vec<VerifiedNsec>,

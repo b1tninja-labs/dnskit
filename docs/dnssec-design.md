@@ -134,6 +134,11 @@ An NSEC3 name error under an Opt-Out span still has to show the record for the w
 signature covers: NXDOMAIN without the wildcard record is Bogus, any other code is Insecure no data, never Secure.
 `DenialConfig::name_error_needs_wildcard_proof` (default on) turns the strict reading off.
 
+What the rule buys is conformance with section 8.4 for an honest NXDOMAIN response that omits the wildcard record. It
+does not stop an active resolver: the rule is selected by the unauthenticated response code, so a resolver that answers
+NOERROR for a nonexistent name gets the erratum 3441 reading, an Insecure no data answer, whatever the setting. The
+outcome is never Secure either way, and the default stays on.
+
 ## Results
 
 `Ok` carries the answer and `Secure` or `Insecure(reason)`. `Err` is `Bogus(reason)`, with no records, or
