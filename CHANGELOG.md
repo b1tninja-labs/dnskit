@@ -110,6 +110,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-dnssec`: the verification cost of a signed CNAME chain was quadratic in its length. `advance` walks the
+  chain again after every response and each link's RRset was verified, and charged against `max_verifications`, once
+  for every link after it, so 6 links were Bogus (`Limit(Verifications)`) at the default 32 and the documented 8 were
+  out of reach. The verdict on an RRset is now kept for the validation (by owner, type and response), so the cost is the
+  keys above the chain plus one verification per link (7, 8, 10, 12 and 14 for 1, 2, 4, 6 and 8 links in one zone, from
+  8, 11, 20, 33 and 50). The budget is unchanged: every distinct RRset is still charged.
 - `dnskit-dnssec`: with a trust anchor below the root, a signer or proof zone above the deepest anchor at or above the
   name no longer downgrades forged data to Insecure. A signature, an SOA or an NSEC proof from `com.` over a name under
   an anchored `cloudflare.com.` is `BogusReason::SignerNotEnclosing` (RFC 4035 5.3.1), for answers, negative answers and

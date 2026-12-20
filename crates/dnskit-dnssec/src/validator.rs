@@ -406,6 +406,7 @@ impl Validator {
             active: remembered.is_none().then_some(Active { key, res: first }),
             zone_memo: BTreeMap::new(),
             ds_memo: BTreeMap::new(),
+            set_memo: BTreeMap::new(),
             done: remembered
                 .map(|r| Err(ValidationError::Bogus(BogusReason::Remembered(Box::new(r))))),
         })
@@ -434,6 +435,7 @@ impl From<BogusReason> for Stop {
 type Step<T> = Result<T, Stop>;
 
 /// A checked RRset: how secure it is and how long that holds.
+#[derive(Debug, Clone)]
 struct SetOutcome {
     security: Security,
     ttl: u32,
@@ -454,6 +456,11 @@ pub struct Validation {
     /// The status of each zone looked at, and the seconds it may be kept.
     zone_memo: BTreeMap<Name, (ZoneStatus, u32)>,
     ds_memo: BTreeMap<Name, DsOutcome>,
+    /// The verdict on each RRset already checked, by owner, type and the response it came from (the address of the
+    /// `Arc`, which the entry keeps alive, so the address is never another response's). `advance` runs the whole
+    /// walk again after every response, so without this each link of a CNAME chain would be verified, and charged,
+    /// once for every link after it.
+    set_memo: BTreeMap<(Name, u16, usize), (Arc<Response>, SetOutcome)>,
     done: Option<Result<Validated, ValidationError>>,
 }
 
@@ -987,8 +994,28 @@ impl Validation {
         }
     }
 
-    /// The RRset `rtype` at `owner` in the answer section of `resp`.
+    /// The RRset `rtype` at `owner` in the answer section of `resp`, checked once per validation: a verdict already
+    /// reached is returned again and its signature checks are not charged again. Only a verdict is kept, not a
+    /// request for a response or a failure, which end or continue the walk and are met again as they were.
     fn validate_set(
+        &mut self,
+        v: &mut Validator,
+        resp: &Arc<Response>,
+        owner: &Name,
+        rtype: Type,
+    ) -> Step<SetOutcome> {
+        let key = (owner.clone(), rtype.0, Arc::as_ptr(resp) as usize);
+        if let Some((_, outcome)) = self.set_memo.get(&key) {
+            return Ok(outcome.clone());
+        }
+        let outcome = self.check_set(v, resp, owner, rtype)?;
+        self.set_memo
+            .insert(key, (Arc::clone(resp), outcome.clone()));
+        Ok(outcome)
+    }
+
+    /// The RRset `rtype` at `owner` in the answer section of `resp`, checked.
+    fn check_set(
         &mut self,
         v: &mut Validator,
         resp: &Response,
