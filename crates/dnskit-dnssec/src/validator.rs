@@ -1481,57 +1481,80 @@ impl Validation {
         if set.is_empty() {
             return self.ds_absent(v, name, &resp);
         }
-        let signer = rrsigs_over(&msg.answers, name, types::DS)
-            .into_iter()
-            .map(|s| s.signer)
-            .find(|s| {
-                names::below(name, s) && !above_anchor(&v.anchors, &scope_of(name, types::DS), s)
-            });
-        let Some(parent) = signer else {
-            return Err(BogusReason::DnssecStripped { name: name.clone() }.into());
-        };
-        match self.zone_status(v, &parent)? {
-            ZoneStatus::Secure(zone) => {
-                let now = self.unix();
-                let ver = verify_charged(
-                    &mut self.budget,
-                    &set,
-                    &msg.answers,
-                    &zone.keys,
-                    now,
-                    &v.config.policy,
-                )
-                .map_err(|f| {
-                    f.into_reason(|error| BogusReason::DsInvalid {
-                        zone: name.clone(),
-                        error,
-                    })
-                })?;
-                if ver.wildcard_expanded {
-                    return Err(BogusReason::WildcardWithoutProof.into());
-                }
-                // Identical records are one (RFC 4034 6.3); a set of more distinct ones than the limit is hostile.
-                let mut ds: Vec<Ds> = Vec::new();
-                for d in set.iter().filter_map(|r| Ds::from_rdata(&r.rdata).ok()) {
-                    if !ds.contains(&d) {
-                        ds.push(d);
-                    }
-                }
-                if ds.len() > v.config.policy.limits.max_ds {
-                    return Err(BogusReason::Limit(LimitKind::Rrset).into());
-                }
-                Ok(DsOutcome::Has {
-                    ds,
-                    ttl: ver.ttl_cap.min(zone.ttl_cap),
-                })
+        // Every signer that could be the parent is tried, as `check_set` does: one RRSIG naming another enclosing name,
+        // put in front of the genuine one, must not decide the outcome (RFC 4035 5.3.3, any valid RRSIG is enough).
+        let mut parents: Vec<Name> = Vec::new();
+        for s in rrsigs_over(&msg.answers, name, types::DS) {
+            if names::below(name, &s.signer)
+                && !above_anchor(&v.anchors, &scope_of(name, types::DS), &s.signer)
+                && !parents.contains(&s.signer)
+            {
+                parents.push(s.signer);
             }
-            ZoneStatus::Insecure(reason) => Ok(DsOutcome::Insecure {
-                reason,
-                ttl: self.zone_left(&parent),
-            }),
-            ZoneStatus::Bogus(b) => Err(b.into()),
-            ZoneStatus::Indeterminate(i) => Err(Stop::Fail(ValidationError::Indeterminate(i))),
         }
+        if parents.is_empty() {
+            return Err(BogusReason::DnssecStripped { name: name.clone() }.into());
+        }
+        let mut bad: Option<BogusReason> = None;
+        let mut insecure: Option<DsOutcome> = None;
+        for parent in parents {
+            match self.zone_status(v, &parent)? {
+                ZoneStatus::Secure(zone) => {
+                    let now = self.unix();
+                    let ver = match verify_charged(
+                        &mut self.budget,
+                        &set,
+                        &msg.answers,
+                        &zone.keys,
+                        now,
+                        &v.config.policy,
+                    ) {
+                        Ok(ver) => ver,
+                        Err(f) => {
+                            bad.get_or_insert(f.into_reason(|error| BogusReason::DsInvalid {
+                                zone: name.clone(),
+                                error,
+                            }));
+                            continue;
+                        }
+                    };
+                    if ver.wildcard_expanded {
+                        return Err(BogusReason::WildcardWithoutProof.into());
+                    }
+                    // Identical records are one (RFC 4034 6.3); a set of more distinct ones than the limit is hostile.
+                    let mut ds: Vec<Ds> = Vec::new();
+                    for d in set.iter().filter_map(|r| Ds::from_rdata(&r.rdata).ok()) {
+                        if !ds.contains(&d) {
+                            ds.push(d);
+                        }
+                    }
+                    if ds.len() > v.config.policy.limits.max_ds {
+                        return Err(BogusReason::Limit(LimitKind::Rrset).into());
+                    }
+                    return Ok(DsOutcome::Has {
+                        ds,
+                        ttl: ver.ttl_cap.min(zone.ttl_cap),
+                    });
+                }
+                ZoneStatus::Insecure(reason) => {
+                    insecure.get_or_insert(DsOutcome::Insecure {
+                        reason,
+                        ttl: self.zone_left(&parent),
+                    });
+                }
+                ZoneStatus::Bogus(b) => {
+                    bad.get_or_insert(b);
+                }
+                ZoneStatus::Indeterminate(i) => {
+                    return Err(Stop::Fail(ValidationError::Indeterminate(i)));
+                }
+            }
+        }
+        if let Some(b) = bad {
+            return Err(b.into());
+        }
+        // Not reached with no signer left: `parents` was not empty and each ended in one of the arms above.
+        insecure.ok_or_else(|| BogusReason::DnssecStripped { name: name.clone() }.into())
     }
 
     /// A DS response with no DS in it: what the proof says about a delegation at `name`.
