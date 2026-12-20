@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dnskit-dnssec` tests: RSA signatures made with `cryptokit` and then tampered with (`tests/rsa_tamper.rs`), and the
+  audit's cases pinned (`tests/signed_audit.rs`): wildcard owners and the RRSIG Labels field, the NSEC3 iteration
+  count where a proof turns Insecure (above 50) and refused (above what the hash budget pays for), Opt-Out through the
+  validator, anchors at the root and at a child, and a Unix clock that goes back over cached keys.
 - `client::stub::StubResolver::resolve_raw` starts a `RawResolution`, a sibling of `Resolution` for a caller that
   validates DNSSEC itself: DO and CD in every query, no CNAME followed, and the accepted `Response` (RRSIG and authority
   records included, TTLs uncapped) handed over as a `RawAnswer` instead of an `Answer`. It shares the stub's servers,
