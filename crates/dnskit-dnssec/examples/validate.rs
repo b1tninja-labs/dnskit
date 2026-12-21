@@ -265,7 +265,9 @@ fn report(result: &Result<Validated, ValidationError>, age: u32) -> bool {
                 live_support::retention(v.ttl_cap, age)
             );
             for record in &v.records {
-                println!("{} {} {:?}", record.name, record.ttl.get(), record.rdata);
+                // The TTL the server gave less the `Age` of the reply, as the retention above is.
+                let ttl = record.ttl.get().saturating_sub(age);
+                println!("{} {} {:?}", record.name, ttl, record.rdata);
             }
             true
         }

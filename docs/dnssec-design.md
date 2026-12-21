@@ -120,7 +120,21 @@ than the budget; a wildcard answer hashes one name and is Insecure up to 16383, 
 as it is. RFC 5155 section 10.3 caps a count at 2500 even for a 4096-bit key, and RFC 9276 section 3.2 recommends
 treating anything above 0 as insecure or failing it, so a zone in the range 5461 to 16383 is outside what either RFC
 allows, and a budget that grew with the count would hand the work factor to whoever signs the zone, which is what it
-is there to stop. A caller who wants a different edge changes `hash_budget` and `max_nsec3_iterations` together.
+is there to stop. A caller who wants a different edge changes `hash_budget` and `max_nsec3_iterations` together
+(`docs/dnssec-usage.md`, "Operational limits that fail closed").
+
+Two consequences of "only a proof that holds is Insecure" are worth stating. A direct DS question over
+`max_nsec3_iterations` is answered by what the proof says: no DS at a name that is no delegation, and a name error, are
+Secure (RFC 5155 sections 8.6 and 8.9), and only a delegation without a DS is `Insecure(Nsec3Iterations)`. And an honest
+wildcard answer in a zone over the limit is Insecure (`foo.wild.ex A` at 51 iterations), since the proof that no closer
+name exists is not taken as one, so a wildcard TLSA or address record there switches DANE off, as under an Opt-Out span.
+
+A CNAME in the answer to a DS question is judged in the parent's scope, as the DS is: the name is where the DS would be,
+on the parent side of a cut, and a CNAME cannot sit beside the NS of a cut (RFC 2181 section 10.1). Unsigned, it is Bogus;
+judged in the child's scope it would have walked down to the proven-absent DS of an insecure delegation and made the
+answer Insecure with the CNAME's content (`tests/signed_ds_cname.rs`). When an RRset has RRSIGs from several enclosing
+signers, every signer is tried (at most `max_rrsigs`), the first that verifies decides, and a signer whose zone cannot be
+established is a failure among the others, not the verdict (RFC 4035 section 5.3.3; `tests/signed_ds_signers.rs`).
 
 Signer scope is a known limit. RFC 4035 section 5.3.1 says the Signer's Name of an RRSIG is the zone that contains the
 RRset. The validator accepts any enclosing zone that is Secure and whose keys verify the signature, so a parent that signs a

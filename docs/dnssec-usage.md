@@ -114,8 +114,10 @@ authenticated by the pin of its public key, or nothing is sent.
   age it saw from it, as the validator does not know it (RFC 8484 5.1 asks a DoH client to account for `Age`; the `validate`
   example does, through `live_support::retention`).
 - Over DoT the reply is the first message with the query's ID, and over DoH any response body of a header's length or
-  more. `exchange` checks no more than that, not QR, the question or that it is DNS: only `receive` does, so never use
-  the bytes of a reply except through `Validation::receive`. It judges the question, the flags and the server it came from.
+  more; the frame of a DoT reply and the body of a DoH one are not otherwise interpreted. `exchange` checks QR and the
+  one question of the query (the name with ASCII case folded) and passes over or refuses what fails either, but not the
+  flags, the answer or the server it came from: `receive` does, so never use the bytes of a reply except through
+  `Validation::receive`.
 - `ExchangeError::Refused` means the server's key is not the pinned one and nothing was sent; it will not heal by
   retrying, so stop. `Failed` is a timeout or a bad HTTP response and is what `Indeterminate` is made of.
 
@@ -178,6 +180,11 @@ Inherent limits. These are not bugs awaiting a fix; a DANE deployment has to liv
   is Insecure (RFC 5155 sections 6 and 8.4): the zone has not signed a proof about it. A deployment that relies on a
   wildcard TLSA or address record in an Opt-Out zone can be downgraded to "DANE does not apply" by whoever sits between
   the validator and the zone's data. Publish explicit records for names that carry DANE.
+- Wildcards over the NSEC3 iteration limit. In a zone whose NSEC3 count is above `max_nsec3_iterations` an honest
+  wildcard answer is Insecure (`foo.wild.ex A` at 51 iterations is `Insecure(Nsec3Iterations)`), because the proof that
+  no closer name exists is not accepted at that count. So a wildcard TLSA or address record in such a zone switches
+  DANE off, with no attacker involved, as an Opt-Out span does. Publish explicit records there too, or have the zone
+  lower its count (RFC 9276 section 3.1 recommends 0).
 - Who sends the bytes. A single Bogus answer is final for its question and is remembered for `failure_first` (5
   seconds), doubling to `failure_max` (300 seconds, the ceiling of RFC 9520 section 3.2). A UDP spoofer who guesses the
   ID and the port can pin a name Bogus for a while, which for DANE is a delay of delivery and not a downgrade.
@@ -216,6 +223,23 @@ CNAME RRset at the name; when the name is under a DNAME it returns the DNAME and
 section 3.2) with the security of those two, and does not go on into the target's zone. At a name with no alias it is a
 negative answer, Secure or Insecure.
 
+## Operational limits that fail closed
+
+Two edges of the NSEC3 handling are Bogus, not Insecure, because the validator cannot tell an honest zone from an
+attacker with a signed record of an ancestor once the work it would have to do exceeds `DenialConfig::hash_budget`
+(16384 SHA-1 invocations per proof, `ValidatorConfig::denial`):
+
+- From 5461 to 16383 iterations an honest NXDOMAIN is Bogus (`HashBudget`, SERVFAIL as RFC 9276 section 3.2 allows): a
+  name error hashes at least three names, each costing the count plus one.
+- From 16384 iterations a single hash is over the budget, and a genuine insecure delegation (the absence of a DS) is
+  Bogus too.
+
+Such zones are outside what the RFCs allow: RFC 5155 section 10.3 caps a count at 2500 even for a 4096-bit key and
+RFC 9276 section 3.2 recommends 0. The budget stays as it is, since one that grew with the count would hand the work to
+whoever signs the zone. A caller who must resolve such a zone raises `hash_budget` and `max_nsec3_iterations` together
+(`DenialConfig { hash_budget, max_nsec3_iterations, .. }` in `ValidatorConfig::denial`), accepting that one hostile
+response can cost that many hashes, and sizing `Limits` for it.
+
 ## Limits and what is not supported
 
 - A DNAME is validated like any RRset in its zone and the CNAME made from it is checked against it (RFC 6672); the
@@ -230,7 +254,12 @@ negative answer, Secure or Insecure.
 - Signature algorithms: 8, 10, 13, 14, 15 and 16 verify as `cryptokit` allows; 5 and 7 only with `allow_sha1_signatures`;
   1, 3, 6 and 12 never; the others are unsupported, which makes a zone signed only with them Insecure, as RFC 6840
   section 5.2 says. DS digests 2 and 4, and 1 only where there is no SHA-256 or SHA-384 DS (or always, with `ignore_sha1_ds_when_stronger` off). The authority is `Policy::algorithm_status`.
-- NSEC3 iterations above the local limit make the name Insecure (after the signature checked), not Bogus.
+- NSEC3 iterations above the local limit (`max_nsec3_iterations`, 50) make an answer Insecure (after the signatures
+  checked), not Bogus, when the proof is one that the zone's own count weakens: a name error or no data answer for a
+  name in the zone, a delegation without a DS, a wildcard expansion. A direct DS question is the exception: a proof that
+  the name is no delegation (a no data answer or a name error) holds at any count and is Secure, as RFC 5155
+  sections 8.6 and 8.9 have it; only a delegation without a DS (a matching record with the NS bit) is
+  `Insecure(Nsec3Iterations)`. Data without signatures below a name that is no delegation is Bogus at any count.
 - Per validation: 64 queries, 32 signature verifications, 2 keys per tag, 8 RRSIGs per RRset, 16 DNSKEYs, 8 DS records
   (identical ones count once), 256 records per RRset, 8 CNAME links. Reaching one is Bogus with its `Limit` reason.
 - Only class IN. NXNAME is refused as a query type. A question the stub answers by itself (a local name) is an error from

@@ -20,7 +20,8 @@ All notable changes to this project are recorded here. The format follows
   (verified erratum 3441, sections 7.2.3 and 8.5) is still Insecure. The setting off restores the old reading.
 - `dnskit-tls` (not published): `DotClient::exchange` and `DohClient::exchange` send a whole DNS message and return the
   reply as a `Reply { message, age }`, over the connection, pins, deadline and reuse of `resolve`, for a caller that
-  makes its own queries, such as the DNSSEC validator. Nothing is padded or checked. Over DoT the reply is the first
+  makes its own queries, such as the DNSSEC validator. Nothing is padded; a reply that lacks QR or does not repeat
+  the one question is passed over (DoT) or refused (DoH). Over DoT the reply is the first
   message with the query's ID. Over DoH the query goes with ID 0 (RFC 8484 section 4.1) and the reply has the query's
   ID put back; TTLs are untouched and the `Age` is in `Reply::age` (RFC 8484 section 5.1), with `Reply::reduce_ttls`
   for what `resolve` does. Failures are an `ExchangeError`. `Pin::observe` connects and returns the pin of the key the
@@ -152,6 +153,17 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-dnssec`: a CNAME in the answer to a DS question is judged in the parent's scope. An unsigned CNAME at the
+  question name of a DS question, put in front of the signed proof of an insecure delegation, was judged in the child's
+  scope and turned a Secure no data answer into an Insecure one holding the CNAME (and a forged DS or a CNAME target's
+  name error with it); it is Bogus now (RFC 4035 section 5.2, RFC 2181 section 10.1).
+- `dnskit-dnssec`: every enclosing signer of an RRset or DS is tried, at most `max_rrsigs` of them, and a fake RRSIG
+  naming an enclosing name whose zone cannot be established no longer decides the verdict ahead of the genuine one.
+- `docs/dnssec-usage.md` and `docs/dnssec-design.md`: what a direct DS question does over `max_nsec3_iterations`
+  (Secure unless it is a delegation without a DS), that an honest wildcard answer in such a zone is Insecure and so
+  switches DANE off, that `exchange` checks QR and the question, and a section "Operational limits that fail closed"
+  (NXDOMAIN at 5461 to 16383 NSEC3 iterations and insecure delegations from 16384 are Bogus under the hash budget, and
+  how to raise it). The `validate` example prints record TTLs less the `Age`, as it does the retention.
 - `dnskit-tls`: `exchange` takes as the reply only a message that has the query's ID, has QR set and repeats the query's
   one question (name compared with case folded), over DoT and DoH, so a pinned server cannot have the query echoed back
   or a reply to another question taken.
