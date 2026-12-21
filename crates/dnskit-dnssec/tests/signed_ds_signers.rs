@@ -45,3 +45,70 @@ fn an_rrsig_with_another_enclosing_signer_in_front_does_not_decide_a_ds() {
         assert_eq!(got.security, Security::Secure);
     }
 }
+
+/// How the lookup of the fake signer's zone goes wrong.
+#[derive(Clone, Copy, Debug)]
+enum Spoil {
+    /// Nothing answers the DS question for `b.ex`.
+    Unanswered,
+    /// The answer to it has nothing in it.
+    Stripped,
+}
+
+fn spoil_b(net: &mut common::net::Net, how: Spoil) {
+    match how {
+        Spoil::Unanswered => net.remove("b.ex", types::DS),
+        Spoil::Stripped => {
+            let mut m = message(net, "b.ex", types::DS);
+            m.answers.clear();
+            m.authority.clear();
+            net.put(&m);
+        }
+    }
+}
+
+#[test]
+fn a_fake_signer_whose_zone_cannot_be_looked_up_does_not_decide_a_ds() {
+    for how in [Spoil::Unanswered, Spoil::Stripped] {
+        for chain in [Chain::Nsec, Chain::nsec3(0, &[])] {
+            let (mut net, mut v) = delegated(chain);
+            let mut m = message(&net, "a.b.ex", types::DS);
+            let genuine = m
+                .answers
+                .iter()
+                .find(|r| r.rtype() == types::RRSIG)
+                .cloned()
+                .expect("the DS has a signature");
+            let mut fake = Rrsig::from_rdata(&genuine.rdata).unwrap();
+            fake.signer = name("b.ex");
+            m.answers.insert(0, rrsig_record("a.b.ex", 3600, &fake));
+            net.put(&m);
+            spoil_b(&mut net, how);
+            let got = ask(&mut net, &mut v, "www.a.b.ex", Type::A, SIGN_NOW)
+                .unwrap_or_else(|e| panic!("{how:?}: the genuine signature is still there: {e}"));
+            assert_eq!(got.security, Security::Secure, "{how:?}");
+        }
+    }
+}
+
+#[test]
+fn a_fake_signer_whose_zone_cannot_be_looked_up_does_not_decide_an_rrset() {
+    for how in [Spoil::Unanswered, Spoil::Stripped] {
+        let (mut net, mut v) = delegated(Chain::Nsec);
+        let mut m = message(&net, "www.a.b.ex", Type::A);
+        let genuine = m
+            .answers
+            .iter()
+            .find(|r| r.rtype() == types::RRSIG)
+            .cloned()
+            .expect("the A has a signature");
+        let mut fake = Rrsig::from_rdata(&genuine.rdata).unwrap();
+        fake.signer = name("b.ex");
+        m.answers.insert(0, rrsig_record("www.a.b.ex", 3600, &fake));
+        net.put(&m);
+        spoil_b(&mut net, how);
+        let got = ask(&mut net, &mut v, "www.a.b.ex", Type::A, SIGN_NOW)
+            .unwrap_or_else(|e| panic!("{how:?}: the genuine signature is still there: {e}"));
+        assert_eq!(got.security, Security::Secure, "{how:?}");
+    }
+}

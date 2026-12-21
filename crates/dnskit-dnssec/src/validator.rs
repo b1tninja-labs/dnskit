@@ -1050,7 +1050,7 @@ impl Validation {
 
     /// The distinct signers of the RRSIGs over `rtype` at `owner` that could speak for it, and whether there was an
     /// RRSIG at all. A signer must enclose the owner (strictly, for what the parent holds: RFC 4035 5.2) and lie at or
-    /// below the deepest anchor above it.
+    /// below the deepest anchor above it. No more than `max_rrsigs` are kept: each costs a lookup of its zone.
     fn enclosing_signers(
         &self,
         v: &Validator,
@@ -1070,6 +1070,7 @@ impl Validation {
                 names::at_or_below(owner, &sig.signer)
             };
             if encloses
+                && signers.len() < v.config.policy.limits.max_rrsigs
                 && !above_anchor(&v.anchors, &scope, &sig.signer)
                 && !signers.contains(&sig.signer)
             {
@@ -1107,8 +1108,19 @@ impl Validation {
         let now = self.unix();
         let mut bad: Option<BogusReason> = None;
         let mut insecure: Option<InsecureReason> = None;
+        let mut failed: Option<ValidationError> = None;
         for signer in signers {
-            match self.zone_status(v, &signer)? {
+            // A signer whose zone cannot be established is one failure among the signers, not the verdict: another
+            // may still verify (RFC 4035 5.3.3, any valid RRSIG is enough). Only a request for a response goes up.
+            let status = match self.zone_status(v, &signer) {
+                Ok(status) => status,
+                Err(Stop::Fail(e)) => {
+                    failed.get_or_insert(e);
+                    continue;
+                }
+                Err(need) => return Err(need),
+            };
+            match status {
                 ZoneStatus::Secure(zone) => {
                     match verify_charged(
                         &mut self.budget,
@@ -1153,12 +1165,15 @@ impl Validation {
                     bad.get_or_insert(b);
                 }
                 ZoneStatus::Indeterminate(i) => {
-                    return Err(Stop::Fail(ValidationError::Indeterminate(i)));
+                    failed.get_or_insert(ValidationError::Indeterminate(i));
                 }
             }
         }
         if let Some(b) = bad {
             return Err(b.into());
+        }
+        if let Some(e) = failed {
+            return Err(Stop::Fail(e));
         }
         // Each signer above ended in a return, `bad` or `insecure`, and `signers` was not empty, so one of them is set.
         // Were that to change, nothing is known about the data and Insecure would be a guess: it is Bogus.
@@ -1538,6 +1553,7 @@ impl Validation {
         let mut parents: Vec<Name> = Vec::new();
         for s in rrsigs_over(&msg.answers, name, types::DS) {
             if names::below(name, &s.signer)
+                && parents.len() < v.config.policy.limits.max_rrsigs
                 && !above_anchor(&v.anchors, &scope_of(name, types::DS), &s.signer)
                 && !parents.contains(&s.signer)
             {
@@ -1549,8 +1565,18 @@ impl Validation {
         }
         let mut bad: Option<BogusReason> = None;
         let mut insecure: Option<DsOutcome> = None;
+        let mut failed: Option<ValidationError> = None;
         for parent in parents {
-            match self.zone_status(v, &parent)? {
+            // As in `check_set`: a signer whose zone cannot be established is one failure, not the verdict.
+            let status = match self.zone_status(v, &parent) {
+                Ok(status) => status,
+                Err(Stop::Fail(e)) => {
+                    failed.get_or_insert(e);
+                    continue;
+                }
+                Err(need) => return Err(need),
+            };
+            match status {
                 ZoneStatus::Secure(zone) => {
                     let now = self.unix();
                     let ver = match verify_charged(
@@ -1598,12 +1624,15 @@ impl Validation {
                     bad.get_or_insert(b);
                 }
                 ZoneStatus::Indeterminate(i) => {
-                    return Err(Stop::Fail(ValidationError::Indeterminate(i)));
+                    failed.get_or_insert(ValidationError::Indeterminate(i));
                 }
             }
         }
         if let Some(b) = bad {
             return Err(b.into());
+        }
+        if let Some(e) = failed {
+            return Err(Stop::Fail(e));
         }
         // Not reached with no signer left: `parents` was not empty and each ended in one of the arms above.
         insecure.ok_or_else(|| BogusReason::DnssecStripped { name: name.clone() }.into())
