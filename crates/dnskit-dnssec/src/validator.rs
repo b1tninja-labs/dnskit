@@ -1030,24 +1030,41 @@ impl Validation {
         Ok(outcome)
     }
 
-    /// The RRset `rtype` at `owner` in the answer section of `resp`, checked.
-    fn check_set(
-        &mut self,
-        v: &mut Validator,
-        resp: &Response,
+    /// Whether an RRset of `rtype` in an answer to this question is held by the parent of its owner: a DS is, and so
+    /// is a CNAME answering a DS question, since the name is then where the DS would be, on the parent side of a cut,
+    /// and a CNAME cannot sit beside the NS of a cut (RFC 4035 5.2, RFC 2181 10.1). Judged in the child's scope an
+    /// unsigned CNAME would be Insecure under a delegation with no DS, which turned a Secure no data answer into an
+    /// Insecure one with the CNAME's content.
+    fn held_by_parent(&self, rtype: Type) -> bool {
+        rtype == types::DS || (rtype == Type::CNAME && self.qtype == types::DS)
+    }
+
+    /// The type that decides the scope of `rtype`: see [`Self::held_by_parent`].
+    fn scope_type(&self, rtype: Type) -> Type {
+        if self.held_by_parent(rtype) {
+            types::DS
+        } else {
+            rtype
+        }
+    }
+
+    /// The distinct signers of the RRSIGs over `rtype` at `owner` that could speak for it, and whether there was an
+    /// RRSIG at all. A signer must enclose the owner (strictly, for what the parent holds: RFC 4035 5.2) and lie at or
+    /// below the deepest anchor above it.
+    fn enclosing_signers(
+        &self,
+        v: &Validator,
+        answers: &[Record],
         owner: &Name,
         rtype: Type,
-    ) -> Step<SetOutcome> {
-        let answers = &resp.message.answers;
-        let set = rrset_of(answers, owner, rtype);
-        let min_ttl = set.iter().map(|r| r.ttl.get()).min().unwrap_or(0);
+    ) -> (Vec<Name>, bool) {
         let mut signers: Vec<Name> = Vec::new();
         let mut signed = false;
-        let scope = scope_of(owner, rtype);
+        let held_by_parent = self.held_by_parent(rtype);
+        let scope = scope_of(owner, self.scope_type(rtype));
         for sig in rrsigs_over(answers, owner, rtype) {
             signed = true;
-            // A DS is in the parent of the zone it describes: its signer is strictly above the owner (RFC 4035 5.2).
-            let encloses = if rtype == types::DS {
+            let encloses = if held_by_parent {
                 names::below(owner, &sig.signer)
             } else {
                 names::at_or_below(owner, &sig.signer)
@@ -1059,6 +1076,21 @@ impl Validation {
                 signers.push(sig.signer);
             }
         }
+        (signers, signed)
+    }
+
+    /// The RRset `rtype` at `owner` in the answer section of `resp`, checked.
+    fn check_set(
+        &mut self,
+        v: &mut Validator,
+        resp: &Response,
+        owner: &Name,
+        rtype: Type,
+    ) -> Step<SetOutcome> {
+        let answers = &resp.message.answers;
+        let set = rrset_of(answers, owner, rtype);
+        let min_ttl = set.iter().map(|r| r.ttl.get()).min().unwrap_or(0);
+        let (signers, signed) = self.enclosing_signers(v, answers, owner, rtype);
         if signers.is_empty() {
             if signed {
                 return Err(BogusReason::SignerNotEnclosing {
@@ -1066,7 +1098,7 @@ impl Validation {
                 }
                 .into());
             }
-            let (reason, proof_ttl) = self.walk_down(v, owner, rtype)?;
+            let (reason, proof_ttl) = self.walk_down(v, owner, self.scope_type(rtype))?;
             return Ok(SetOutcome {
                 security: Security::Insecure(reason),
                 ttl: min_ttl.min(proof_ttl),
