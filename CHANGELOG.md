@@ -165,7 +165,7 @@ All notable changes to this project are recorded here. The format follows
 - `docs/dnssec-usage.md` and `docs/dnssec-design.md`: what a direct DS question does over `max_nsec3_iterations`
   (Secure unless it is a delegation without a DS), that an honest wildcard answer in such a zone is Insecure and so
   switches DANE off, that `exchange` checks QR and the question, and a section "Operational limits that fail closed"
-  (NXDOMAIN at 5461 to 16383 NSEC3 iterations and insecure delegations from 16384 are Bogus under the hash budget, and
+  (NXDOMAIN from 5461 NSEC3 iterations and every denial below the apex from 16384 are Bogus under the hash budget, and
   how to raise it). The `validate` example prints record TTLs less the `Age`, as it does the retention.
 - `dnskit-tls`: `exchange` takes as the reply only a message that has the query's ID, has QR set and repeats the query's
   one question (name compared with case folded), over DoT and DoH, so a pinned server cannot have the query echoed back
