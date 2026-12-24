@@ -162,7 +162,10 @@ pub struct Validated {
     pub qtype: Type,
     /// The name the chain of CNAME links ended at: `qname` when there are none.
     pub final_name: Name,
-    /// What the answer is.
+    /// What the answer is. For a Secure answer it is proved. For an Insecure negative answer that no proof decides (an
+    /// unsigned zone, a zone with no usable DS, NSEC3 iterations over the limit) `NoData` or `NxDomain` follows the
+    /// response code, which nothing authenticates: the records of a zone over the limit are checked and prove one of the
+    /// two, and the other can be reported. Do not act on the difference in an Insecure answer.
     pub kind: AnswerKind,
     /// Whether it is authenticated: the weakest link of the chain.
     pub security: Security,

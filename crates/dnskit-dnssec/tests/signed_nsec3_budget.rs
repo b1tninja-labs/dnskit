@@ -5,9 +5,9 @@
 mod common;
 
 use common::net::validator;
-use common::signer::{Alg, Chain, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask};
-use dnskit::wire::Type;
-use dnskit_dnssec::{InsecureReason, Security, ValidationError, types};
+use common::signer::{Alg, Chain, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, message};
+use dnskit::wire::{Rcode, Type};
+use dnskit_dnssec::{AnswerKind, InsecureReason, Security, ValidationError, types};
 
 fn world(iterations: u16) -> World {
     let plain = ZoneBuilder::unsigned("plain.ex")
@@ -79,6 +79,29 @@ fn from_5461_the_denials_that_hash_three_names_are_bogus() {
                 "{iterations} {qname} {qtype:?}"
             );
         }
+    }
+}
+
+/// `Validated::kind` says so: over the limit the response code decides between no data and a name error.
+#[test]
+fn the_kind_of_an_over_limit_negative_answer_follows_the_response_code() {
+    let w = world(51);
+    let cases = [
+        ("www.ex", Type::AAAA, Rcode::NXDOMAIN, AnswerKind::NxDomain),
+        ("nx.ex", Type::A, Rcode::NOERROR, AnswerKind::NoData),
+    ];
+    for (qname, qtype, rcode, kind) in cases {
+        let mut net = w.net(&["nx.ex"]);
+        let mut m = message(&net, qname, qtype);
+        m.header.rcode = rcode;
+        net.put(&m);
+        let mut v = validator(anchor_dnskey(w.zone("ex")));
+        let got = ask(&mut net, &mut v, qname, qtype, SIGN_NOW).unwrap();
+        assert_eq!(
+            (got.kind, got.security),
+            (kind, Security::Insecure(InsecureReason::Nsec3Iterations)),
+            "{qname}"
+        );
     }
 }
 
