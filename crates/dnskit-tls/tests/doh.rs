@@ -1104,3 +1104,64 @@ fn doh_exchange_does_not_take_an_echo_or_a_reply_to_another_question() {
     });
     assert!(client(server).exchange(&query, SOON).is_ok());
 }
+
+/// A response header alone, ID 0, with the given RCODE and no question.
+fn bare(rcode: u8) -> [u8; 12] {
+    [0, 0, 0x81, 0x80 | rcode, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// What a test server answers with.
+type Answerer = fn(usize, &[u8]) -> Reply;
+
+#[test]
+fn doh_exchange_takes_an_error_that_has_no_question() {
+    let query = query_for(5, "one.example.test");
+    let cases: [(u8, Answerer); 5] = [
+        (1, |_, _| Reply::keep(ok(&bare(1)))),
+        (2, |_, _| Reply::keep(ok(&bare(2)))),
+        (3, |_, _| Reply::keep(ok(&bare(3)))),
+        (4, |_, _| Reply::keep(ok(&bare(4)))),
+        (5, |_, _| Reply::keep(ok(&bare(5)))),
+    ];
+    for (rcode, make) in cases {
+        let (server, _seen) = serve(make);
+        let got = client(server).exchange(&query, SOON).unwrap();
+        assert_eq!(got.message[..2], [0, 5], "{rcode}");
+        assert_eq!(got.message[3] & 0x0f, rcode);
+    }
+    // NOERROR with no question is refused, and so is an error with QR clear.
+    let (server, _seen) = serve(|_, _| Reply::keep(ok(&bare(0))));
+    assert!(client(server).exchange(&query, SOON).is_err());
+    let (server, _seen) = serve(|_, _| {
+        let mut message = bare(5);
+        message[2] = 0x01;
+        Reply::keep(ok(&message))
+    });
+    assert!(client(server).exchange(&query, SOON).is_err());
+}
+
+#[test]
+fn doh_exchange_sends_no_query_that_is_not_a_dns_message_long() {
+    let (server, seen) = serve(|_, _| Reply::keep(ok(&bare(0))));
+    let mut client = client(server);
+    let header = [1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for length in [0, 1, 2, 11] {
+        let got = client.exchange(&header[..length], SOON);
+        assert!(
+            matches!(&got, Err(ExchangeError::Failed(why)) if why.contains("shorter")),
+            "{length}: {got:?}"
+        );
+    }
+    let mut long = query_for(2, "one.example.test");
+    long.resize(65_536, 0);
+    let got = client.exchange(&long, SOON);
+    assert!(
+        matches!(&got, Err(ExchangeError::Failed(why)) if why.contains("longer")),
+        "{got:?}"
+    );
+    assert_eq!(client.connections(), 0);
+    assert!(seen.try_recv().is_err());
+    // Twelve octets are a header, and go.
+    assert!(client.exchange(&header, SOON).is_ok());
+    assert_eq!(seen.recv_timeout(WAIT).unwrap().body.len(), 12);
+}

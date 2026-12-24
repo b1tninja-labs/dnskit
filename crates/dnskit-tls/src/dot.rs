@@ -120,15 +120,17 @@ impl DotClient {
     /// [`DotClient::resolve`].
     ///
     /// A message that has the ID of the query, has QR set and repeats its one question (the name with ASCII case
-    /// folded) is the reply (RFC 7858 3.3 allows replies out of order); any other is passed over, so a server cannot
-    /// have the query echoed back or a reply to another question taken. The reply is not checked further. A
+    /// folded) is the reply (RFC 7858 3.3 allows replies out of order); so is one with no question section and an RCODE
+    /// other than NOERROR, an error from a server that sends none back. Any other is passed over, so a server cannot
+    /// have the query echoed back or a reply to another question taken. When the query has no single readable question,
+    /// only the ID and QR are judged. The reply is not checked further: read its RCODE before its records. A
     /// connection left holding part of a frame, or with anything unread, is not kept for the next query, and a query
-    /// too long to frame is refused before the connection kept is touched.
+    /// shorter than a header or longer than 65535 octets is refused before the connection kept is touched.
     ///
     /// # Errors
     ///
     /// [`ExchangeError::Refused`] when the server is not the pinned one; [`ExchangeError::Failed`] with a query
-    /// shorter than a header, no reply in time, or a connection that failed twice or sent what is not framed.
+    /// shorter than a header or longer than 65535 octets, no reply in time, or a connection that failed twice or sent what is not framed.
     pub fn exchange(&mut self, query: &[u8], timeout: Duration) -> Result<Reply, ExchangeError> {
         self.inner.exchange(query, timeout)
     }

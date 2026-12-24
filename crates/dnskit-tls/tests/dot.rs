@@ -598,3 +598,61 @@ fn dot_exchange_keeps_the_connection_when_the_query_is_too_long_to_frame() {
     assert!(client.exchange(&query_for(3), SOON).is_ok());
     assert_eq!(client.connections(), 1);
 }
+
+/// A header alone: the ID of `query_for(0x0102)`, a response or not, the given RCODE and no question.
+fn bare(flags: u8, rcode: u8) -> Vec<u8> {
+    vec![1, 2, flags, 0x80 | rcode, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+#[test]
+fn dot_exchange_takes_an_error_that_has_no_question() {
+    // FORMERR, SERVFAIL, NXDOMAIN, NOTIMP and REFUSED (RFC 7858 3.3 matches a question only when there is one).
+    for rcode in [1, 2, 3, 4, 5] {
+        let server = serve_writes(|query| {
+            // The RCODE asked for is carried in the ID the query was given.
+            let mut answer = bare(0x81, query[1]);
+            answer[..2].copy_from_slice(&query[..2]);
+            vec![stream::frame(&answer).unwrap()]
+        });
+        let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+        let got = client.exchange(&query_for(rcode), SOON).unwrap();
+        assert_eq!(u16::from(got.message[3] & 0x0f), rcode, "{rcode}");
+        assert_eq!(got.message[..2], rcode.to_be_bytes());
+    }
+}
+
+#[test]
+fn dot_exchange_does_not_take_a_reply_without_a_question_that_is_no_error() {
+    for script in [
+        // NOERROR says something about a question, so it has to repeat it.
+        (|_| vec![stream::frame(&bare(0x81, 0)).unwrap()]) as fn(&[u8]) -> Vec<Vec<u8>>,
+        // An error with QR clear is not a response.
+        |_| vec![stream::frame(&bare(0x01, 5)).unwrap()],
+        // An error for another ID is not ours.
+        |_| {
+            let mut other = bare(0x81, 5);
+            other[0] = 9;
+            vec![stream::frame(&other).unwrap()]
+        },
+    ] {
+        let got = exchange_with(script, Duration::from_millis(600));
+        assert!(got.is_err(), "{got:?}");
+    }
+}
+
+#[test]
+fn dot_exchange_sends_no_query_shorter_than_a_header() {
+    let server = serve_writes(|_| vec![stream::frame(&bare(0x81, 0)).unwrap()]);
+    let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
+    let header = [1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    for length in [0, 1, 2, 11] {
+        let got = client.exchange(&header[..length], SOON);
+        assert!(
+            matches!(&got, Err(ExchangeError::Failed(why)) if why.contains("shorter")),
+            "{length}: {got:?}"
+        );
+    }
+    assert_eq!(client.connections(), 0);
+    // Twelve octets are a header, and go.
+    assert!(client.exchange(&header, SOON).is_ok());
+}

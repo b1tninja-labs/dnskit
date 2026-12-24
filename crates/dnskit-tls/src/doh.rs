@@ -254,12 +254,14 @@ impl DohClient {
     /// it is and subtract the age from the lifetime it keeps the result for.
     ///
     /// A response that does not have QR set, or does not repeat the one question of the query (the name with ASCII
-    /// case folded), is refused as one that is not acceptable.
+    /// case folded), is refused as one that is not acceptable. One with no question section and an RCODE other than
+    /// NOERROR is taken, as an error from a server that sends none back: read the RCODE before the records. When the
+    /// query has no single readable question, only QR is judged.
     ///
     /// # Errors
     ///
     /// [`ExchangeError::Refused`] when the server is not the pinned one; [`ExchangeError::Failed`] with a query
-    /// shorter than a header, no response in time, or a response that is not an acceptable one (see the crate's
+    /// shorter than a header or longer than 65535 octets, no response in time, or a response that is not an acceptable one (see the crate's
     /// README).
     pub fn exchange(&mut self, query: &[u8], timeout: Duration) -> Result<Reply, ExchangeError> {
         self.inner.exchange(query, timeout)

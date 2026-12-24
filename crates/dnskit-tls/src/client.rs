@@ -6,12 +6,15 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use dnskit::client::stub::{Answer, Failure, Policy, Step, StubResolver, TcpUse};
-use dnskit::wire::{Header, Name, Type};
+use dnskit::wire::{Header, Name, Rcode, Type};
 use tlskit::tls::{self, Config};
 use tlskit_io::DriveError;
 
 use crate::pin::{Pin, Pinned, Refusal};
 use crate::session::Session;
+
+/// The octets of a DNS message header (RFC 1035 4.1.1).
+const HEADER: usize = 12;
 
 /// The block queries are padded to (RFC 8467 4.1).
 const PADDING: u16 = 128;
@@ -245,13 +248,23 @@ fn question_of(message: &[u8]) -> Option<(Name, [u8; 4])> {
 }
 
 /// Whether `message` is a response to the question `asked` (none when the query had no single readable question, in
-/// which case only the QR bit is judged). The name is compared with ASCII case folded. Nothing else is looked at: the
-/// validator that makes the query judges the rest.
+/// which case only the QR bit is judged). The name is compared with ASCII case folded.
+///
+/// A response with no question section and an RCODE other than NOERROR is one too: a server that refuses or cannot
+/// read a query may send no question back, and RFC 7858 3.3 has the question matched "if the response contains a
+/// Question Section". It says only that the query failed, over a connection to the pinned server with the ID matched
+/// (TLS) or in the response to the request (HTTP), and the caller's own matching (RFC 5452 9.1) takes no data from it.
+///
+/// Nothing else is looked at: the validator that makes the query judges the rest.
 fn answers(message: &[u8], asked: Option<&(Name, [u8; 4])>) -> bool {
-    let Ok((header, _)) = Header::decode(message) else {
+    let Ok((header, counts)) = Header::decode(message) else {
         return false;
     };
-    header.qr && asked.is_none_or(|q| question_of(message).as_ref() == Some(q))
+    header.qr
+        && asked.is_none_or(|q| {
+            question_of(message).as_ref() == Some(q)
+                || (counts.qd == 0 && header.rcode != Rcode::NOERROR)
+        })
 }
 
 /// A stub resolver that reaches one server by the protocol `P`.
@@ -355,10 +368,16 @@ impl<P: Protocol> Client<P> {
         timeout: Duration,
     ) -> Result<Reply, ExchangeError> {
         self.link.last_error = None;
-        let Some(&[first, second]) = query.first_chunk() else {
-            return Err(ExchangeError::Failed(
-                "a query shorter than a DNS header".into(),
-            ));
+        // Judged here for both transports, before any connection is taken or opened.
+        let long = query.len() > usize::from(u16::MAX);
+        let Some(&[first, second, ..]) = query.first_chunk::<HEADER>().filter(|_| !long) else {
+            let why = if long {
+                "a query longer than a DNS message can be"
+            } else {
+                "a query shorter than a DNS header"
+            };
+            self.link.last_error = Some(why.into());
+            return Err(ExchangeError::Failed(why.into()));
         };
         let id = [first, second];
         let asked = question_of(query);

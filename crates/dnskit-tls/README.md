@@ -48,11 +48,18 @@ came, over the same connection, pins, deadline and reuse as `resolve`. They exis
     let reply = client.exchange(&message, timeout)?;   // Reply { message, age }
     validation.receive(&mut validator, elapsed, &reply.message);
 
-* Nothing is added to the query, padding included: the validator's stub `Policy` pads (`padding: Some(128)`).
-* Over DoT the reply is the first message with the query's ID; others are passed over.
+* Nothing is added to the query, padding included: the validator's stub `Policy` pads (`padding: Some(128)`). A query
+  shorter than a header (12 octets) or longer than 65535 octets is refused and nothing is sent.
+* A reply has QR set and repeats the query's one question (the name with ASCII case folded). One with no question
+  section is taken only with an RCODE other than NOERROR: a server that refuses or cannot read a query may send none
+  back (RFC 7858 section 3.3 has the question matched when the response contains one). Read the RCODE before the
+  records; `Validation::receive` ignores such a reply, so a lookup that gets nothing else is Indeterminate. When the
+  query has no single readable question, only QR is judged.
+* Over DoT the reply is the first message that has the query's ID and passes that test; others are passed over until
+  the time is up.
 * Over DoH the query goes with ID 0 (RFC 8484 section 4.1, so that equal queries are equal to an HTTP cache) and the
   reply, which HTTP pairs with the query and whose ID is whatever the server made of 0, has the query's ID put back.
-  Nothing else in it is touched.
+  Nothing else in it is touched. A response that does not pass the test above is an error at once.
 * The TTLs are left as the server sent them, because a validator wants the bytes it was signed over. The `Age` of a DoH
   response (RFC 8484 section 5.1) is in `Reply::age`, 0 over DoT: take it from the lifetime the result is kept for, or
   call `Reply::reduce_ttls` for what `resolve` does.

@@ -21,7 +21,8 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit-tls` (not published): `DotClient::exchange` and `DohClient::exchange` send a whole DNS message and return the
   reply as a `Reply { message, age }`, over the connection, pins, deadline and reuse of `resolve`, for a caller that
   makes its own queries, such as the DNSSEC validator. Nothing is padded; a reply that lacks QR or does not repeat
-  the one question is passed over (DoT) or refused (DoH). Over DoT the reply is the first
+  the one question is passed over (DoT) or refused (DoH), except an error (RCODE other than NOERROR) with no question
+  section. Over DoT the reply is the first
   message with the query's ID. Over DoH the query goes with ID 0 (RFC 8484 section 4.1) and the reply has the query's
   ID put back; TTLs are untouched and the `Age` is in `Reply::age` (RFC 8484 section 5.1), with `Reply::reduce_ttls`
   for what `resolve` does. Failures are an `ExchangeError`. `Pin::observe` connects and returns the pin of the key the
@@ -153,6 +154,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-tls`: `exchange` takes an error reply with no question section (REFUSED, SERVFAIL, FORMERR and the like),
+  where DoT waited out the timeout and DoH reported that the response did not answer the query; and both transports
+  refuse, before connecting, a query shorter than a header or longer than 65535 octets (DoH sent both).
 - `dnskit-dnssec`: the `ttl_cap` of an Insecure answer, NODATA or name error from a signed zone with no usable DS (an
   island of security, or only unsupported algorithms) is bounded by the DS RRset or the proof of its absence at the
   parent; it took the unverified TTLs of the response alone.
