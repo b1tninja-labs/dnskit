@@ -153,6 +153,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-dnssec`: the `ttl_cap` of an Insecure answer, NODATA or name error from a signed zone with no usable DS (an
+  island of security, or only unsupported algorithms) is bounded by the DS RRset or the proof of its absence at the
+  parent; it took the unverified TTLs of the response alone.
 - `dnskit-dnssec`: a CNAME in the answer to a DS question is judged in the parent's scope. An unsigned CNAME at the
   question name of a DS question, put in front of the signed proof of an insecure delegation, was judged in the child's
   scope and turned a Secure no data answer into an Insecure one holding the CNAME (and a forged DS or a CNAME target's

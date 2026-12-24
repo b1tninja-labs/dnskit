@@ -1107,7 +1107,7 @@ impl Validation {
         }
         let now = self.unix();
         let mut bad: Option<BogusReason> = None;
-        let mut insecure: Option<InsecureReason> = None;
+        let mut insecure: Option<(InsecureReason, u32)> = None;
         let mut failed: Option<ValidationError> = None;
         for signer in signers {
             // A signer whose zone cannot be established is one failure among the signers, not the verdict: another
@@ -1159,7 +1159,7 @@ impl Validation {
                     }
                 }
                 ZoneStatus::Insecure(r) => {
-                    insecure.get_or_insert(r);
+                    insecure.get_or_insert((r, self.zone_left(&signer)));
                 }
                 ZoneStatus::Bogus(b) => {
                     bad.get_or_insert(b);
@@ -1177,7 +1177,7 @@ impl Validation {
         }
         // Each signer above ended in a return, `bad` or `insecure`, and `signers` was not empty, so one of them is set.
         // Were that to change, nothing is known about the data and Insecure would be a guess: it is Bogus.
-        let Some(reason) = insecure else {
+        let Some((reason, proof_ttl)) = insecure else {
             debug_assert!(false, "a signer that is neither Secure, Insecure nor Bogus");
             return Err(BogusReason::SignerNotEnclosing {
                 owner: owner.clone(),
@@ -1186,7 +1186,7 @@ impl Validation {
         };
         Ok(SetOutcome {
             security: Security::Insecure(reason),
-            ttl: min_ttl,
+            ttl: min_ttl.min(proof_ttl),
         })
     }
 
@@ -1376,7 +1376,8 @@ impl Validation {
                 weaker(security, Security::Insecure(r)),
                 records,
                 resp,
-                ttl.min(negative_ttl(authority)),
+                // Nothing in the response was verified: the proof that the zone is Insecure bounds it too.
+                ttl.min(negative_ttl(authority)).min(self.zone_left(&zone)),
             )),
             ZoneStatus::Bogus(b) => Err(b.into()),
             ZoneStatus::Indeterminate(i) => Err(Stop::Fail(ValidationError::Indeterminate(i))),
