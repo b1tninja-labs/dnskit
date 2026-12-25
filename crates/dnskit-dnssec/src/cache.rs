@@ -236,6 +236,26 @@ mod tests {
         assert_eq!(c.get(&n("a"), secs(10), 900), None);
     }
 
+    /// An entry stored at monotonic zero and Unix time 1000 for a hundred seconds.
+    fn held() -> (TtlCache<u8>, Name) {
+        let mut c = TtlCache::new(4);
+        let k = n("ex.");
+        c.insert(k.clone(), 1, 100, secs(0), 1000, secs(1000));
+        (c, k)
+    }
+
+    #[test]
+    fn what_is_left_is_the_lesser_of_the_two_clocks() {
+        let (c, k) = held();
+        assert_eq!(c.get(&k, secs(10), 1080), Some((&1, 20)));
+    }
+
+    #[test]
+    fn an_entry_is_gone_at_its_unix_expiry_not_after_it() {
+        let (c, k) = held();
+        assert_eq!(c.get(&k, secs(10), 1100), None);
+    }
+
     #[test]
     fn an_entry_stored_at_a_later_monotonic_time_is_expired() {
         let mut c = TtlCache::new(4);

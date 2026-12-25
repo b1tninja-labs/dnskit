@@ -69,3 +69,23 @@ fn the_original_ttl_of_the_signature_bounds_every_record() {
     assert_eq!(a.len(), 1);
     assert_eq!(a[0].ttl.get(), 300);
 }
+
+#[test]
+fn a_wildcard_answer_is_capped_by_its_proof() {
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .ttl(3600)
+        .a("*.ex", [192, 0, 2, 1])
+        .build();
+    let w = World::new().with(ex);
+    let mut net = w.net(&["w.ex"]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    // The proof's records arrive with a shorter TTL than the data's.
+    let mut m = message(&net, "w.ex", Type::A);
+    for r in &mut m.authority {
+        r.ttl = Ttl::from_wire(60);
+    }
+    net.put(&m);
+    let got = ask(&mut net, &mut v, "w.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    assert!(got.ttl_cap <= 60, "{}", got.ttl_cap);
+}

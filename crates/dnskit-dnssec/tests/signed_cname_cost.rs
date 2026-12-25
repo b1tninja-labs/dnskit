@@ -6,9 +6,10 @@
 mod common;
 
 use common::net::{validator, validator_with};
-use common::signer::{Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask};
-use dnskit::wire::Type;
-use dnskit_dnssec::{BogusReason, LimitKind, Security, ValidationError, ValidatorConfig};
+use common::signer::{Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, message};
+use common::{name, record};
+use dnskit::wire::{Rdata, Type};
+use dnskit_dnssec::{BogusReason, LimitKind, Security, ValidationError, ValidatorConfig, types};
 
 /// `root` > `net` > `ex.net`, with `links` CNAMEs `c0` -> `c1` -> ... -> `www`, all in `ex.net`.
 fn one_zone(links: usize) -> World {
@@ -145,4 +146,27 @@ fn the_verification_budget_still_binds_a_chain() {
         run(&w, "c0.ex.net", need).unwrap().security,
         Security::Secure
     );
+}
+
+#[test]
+fn a_verdict_reached_for_one_response_is_not_reused_for_the_records_of_another() {
+    let sub = ZoneBuilder::new("sub.ex", Alg::EcdsaP256, 2)
+        .a("host.sub.ex", [192, 0, 2, 7])
+        .build();
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .cname("www.ex", "host.sub.ex")
+        .a("evil.ex", [6, 6, 6, 6])
+        .delegate(&sub)
+        .build();
+    let w = World::new().with(ex).with(sub);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    // A later response, sorting before the first, carries an unsigned CNAME for the same owner.
+    let mut m = message(&net, "sub.ex", types::DNSKEY);
+    m.answers
+        .push(record("www.ex", 3600, Rdata::Cname(name("evil.ex"))));
+    net.put(&m);
+    let r = ask(&mut net, &mut v, "www.ex", Type::A, SIGN_NOW);
+    // Taken for the later response, the first verdict would make the unsigned CNAME to `evil.ex` Secure.
+    assert!(matches!(r, Err(ValidationError::Bogus(_))), "{r:?}");
 }

@@ -833,3 +833,26 @@ fn the_order_of_records_that_disagree_on_opt_out_does_not_decide_the_verdict() {
         );
     }
 }
+
+#[test]
+fn a_ds_proof_that_cannot_be_hashed_is_refused_even_at_the_apex() {
+    let recs = pick3(&rfc5155_zone(0), &["0p9m"]);
+    let mut config = cfg();
+    config.max_nsec3_iterations = 0;
+    config.hash_budget = 5;
+    assert_eq!(
+        prove_no_ds(&n("example."), &n("example."), &recs, &config),
+        Denial::Invalid(InvalidProof::HashBudget)
+    );
+}
+
+#[test]
+fn the_order_of_two_records_for_one_name_does_not_decide_the_verdict() {
+    // ns1.example has an A record; a second signed record for the same hash says it has none.
+    let one = pick3(&rfc5155_zone(0), &["2t7b"]);
+    let other = edit3(&one, "2t7b", |r| r.rdata.types = bitmap(&[MX]));
+    let verdict = |records: Vec<DenialRecord>| deny("example.", "ns1.example.", A, &records);
+    let ab = verdict([one.clone(), other.clone()].concat());
+    let ba = verdict([other, one].concat());
+    assert_eq!(ab, ba);
+}

@@ -123,3 +123,73 @@ fn a_signed_zone_with_no_usable_ds_is_capped_by_the_proof_at_its_parent() {
         }
     }
 }
+
+/// The cap on a name that does not exist below `ex` (TTL 600), in a child whose SOA MINIMUM is 30 and TTL 100000.
+fn name_error_cap(ex: ZoneBuilder, sub: ZoneBuilder, asked: &str, delegate: bool) -> u32 {
+    let sub = sub.ttl(100_000).soa_minimum(30).build();
+    let ex = if delegate {
+        ex.delegate(&sub)
+    } else {
+        ex.delegate_insecure("sub.ex")
+    }
+    .build();
+    let w = World::new().with(ex).with(sub);
+    let mut net = w.net(&[asked]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    ask(&mut net, &mut v, asked, Type::A, SIGN_NOW)
+        .unwrap()
+        .ttl_cap
+}
+
+#[test]
+fn an_unsigned_negative_answer_is_capped_by_the_soa_minimum() {
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1).ttl(600);
+    let ttl = name_error_cap(ex, ZoneBuilder::unsigned("plain.ex"), "nx.plain.ex", true);
+    assert!(ttl <= 30, "{ttl}");
+}
+
+#[test]
+fn a_negative_answer_of_an_insecure_signed_zone_is_capped_by_the_soa_minimum() {
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1).ttl(600);
+    let sub = ZoneBuilder::new("sub.ex", Alg::EcdsaP256, 2);
+    let ttl = name_error_cap(ex, sub, "nx.sub.ex", false);
+    assert!(ttl <= 30, "{ttl}");
+}
+
+/// `ex` (TTL 60) delegates `mid.ex` without a DS, and `mid.ex` delegates `low.mid.ex` with or without one. The cap on
+/// an address of `low.mid.ex`.
+fn below_insecure(low_has_ds: bool) -> u32 {
+    let low = ZoneBuilder::new("low.mid.ex", Alg::EcdsaP256, 3)
+        .ttl(100_000)
+        .a("www.low.mid.ex", [192, 0, 2, 9])
+        .build();
+    let mid = ZoneBuilder::new("mid.ex", Alg::EcdsaP256, 2).ttl(100_000);
+    let mid = if low_has_ds {
+        mid.delegate(&low)
+    } else {
+        mid.delegate_insecure("low.mid.ex")
+    }
+    .build();
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .ttl(60)
+        .delegate_insecure("mid.ex")
+        .build();
+    let w = World::new().with(ex).with(mid).with(low);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    let got = ask(&mut net, &mut v, "www.low.mid.ex", Type::A, SIGN_NOW).unwrap();
+    assert!(matches!(got.security, Security::Insecure(_)));
+    got.ttl_cap
+}
+
+#[test]
+fn a_ds_under_an_insecure_zone_lasts_as_long_as_what_made_it_insecure() {
+    let ttl = below_insecure(true);
+    assert!(ttl <= 60, "{ttl}");
+}
+
+#[test]
+fn a_missing_ds_under_an_insecure_zone_lasts_as_long_as_what_made_it_insecure() {
+    let ttl = below_insecure(false);
+    assert!(ttl <= 60, "{ttl}");
+}

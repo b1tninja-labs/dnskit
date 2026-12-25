@@ -656,3 +656,48 @@ fn dot_exchange_sends_no_query_shorter_than_a_header() {
     // Twelve octets are a header, and go.
     assert!(client.exchange(&header, SOON).is_ok());
 }
+
+#[test]
+fn dot_exchange_sends_no_query_down_a_stream_with_broken_framing() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, seen) = mpsc::channel();
+    thread::spawn(move || {
+        for (number, stream) in listener.incoming().take(2).enumerate() {
+            let sender = sender.clone();
+            thread::spawn(move || {
+                let key::PrivateKey::P256(key) = key::from_pem(KEY).unwrap() else {
+                    panic!("a P-256 key");
+                };
+                let config = ServerConfig {
+                    certificate_chain: vec![certificate()],
+                    ..ServerConfig::default()
+                };
+                let inputs = random::server_inputs(&config.groups).unwrap();
+                let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
+                let mut driver =
+                    TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
+                if driver.handshake(WAIT).is_err() {
+                    return;
+                }
+                let mut messages = Reassembler::default();
+                while let Ok(Some(data)) = driver.recv(WAIT) {
+                    let mut input = data.as_slice();
+                    while let Some(message) = messages.next_message(&mut input).unwrap() {
+                        sender.send(number).unwrap();
+                        let mut out = stream::frame(&reply(&message)).unwrap();
+                        if number == 0 {
+                            out.extend_from_slice(&[0, 0]);
+                        }
+                        let _ = driver.send(&out);
+                    }
+                }
+            });
+        }
+    });
+    let mut client = client(address, Pin::of_certificate(&certificate()).unwrap());
+    client.exchange(&query_for(1), SOON).unwrap();
+    client.exchange(&query_for(2), SOON).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    assert_eq!(seen.try_iter().collect::<Vec<_>>(), [0, 1]);
+}

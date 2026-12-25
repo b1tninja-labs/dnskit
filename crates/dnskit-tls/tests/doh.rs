@@ -1178,3 +1178,57 @@ fn doh_exchange_sends_no_query_that_is_not_a_dns_message_long() {
     assert!(client.exchange(&header, SOON).is_ok());
     assert_eq!(seen.recv_timeout(WAIT).unwrap().body.len(), 12);
 }
+
+#[test]
+fn doh_exchange_sends_a_query_of_65535_octets() {
+    let (server, _seen) = serve(|_, query| {
+        let mut message = answer(&query_for(0, "one.example.test"), 1);
+        message[..2].copy_from_slice(&query[..2]);
+        Reply::keep(ok(&message))
+    });
+    let mut query = query_for(7, "one.example.test");
+    query.resize(65_535, 0);
+    let got = client(server).exchange(&query, SOON);
+    assert!(got.is_ok(), "{got:?}");
+}
+
+#[test]
+fn doh_exchange_keeps_why_it_refused_a_query_as_the_last_error() {
+    let mut client = client("127.0.0.1:9".parse().unwrap());
+    assert!(client.exchange(&[0; 3], SOON).is_err());
+    assert!(client.last_error().is_some_and(|e| e.contains("shorter")));
+}
+
+#[test]
+fn doh_exchange_does_not_take_an_error_with_another_question_or_two() {
+    for (label, edit) in [
+        (
+            "another question",
+            (|m: &mut Vec<u8>| {
+                m[13..16].copy_from_slice(b"two");
+                m[3] |= 2;
+            }) as fn(&mut Vec<u8>),
+        ),
+        ("two questions", |m: &mut Vec<u8>| m[5] = 2),
+    ] {
+        let (server, _seen) = serve(move |_, query| {
+            let mut message = answer(query, 1);
+            edit(&mut message);
+            Reply::keep(ok(&message))
+        });
+        let got = client(server).exchange(&query_for(7, "one.example.test"), SOON);
+        assert!(got.is_err(), "{label}: {got:?}");
+    }
+}
+
+#[test]
+fn a_reply_with_no_age_is_left_alone_and_one_that_cannot_be_aged_keeps_its_age() {
+    let mut reply = dnskit_tls::Reply {
+        message: vec![0; 3],
+        age: 0,
+    };
+    assert!(reply.reduce_ttls());
+    reply.age = 5;
+    assert!(!reply.reduce_ttls());
+    assert_eq!((reply.message, reply.age), (vec![0; 3], 5));
+}

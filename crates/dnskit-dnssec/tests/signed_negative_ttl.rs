@@ -48,3 +48,19 @@ fn a_secure_negative_answer_is_capped_by_the_soa_ttl_when_that_is_less() {
         assert_eq!(got.ttl_cap, 100);
     }
 }
+
+#[test]
+fn a_secure_negative_answer_is_capped_by_the_life_of_its_proof() {
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .ttl(3600)
+        .soa_minimum(3600)
+        .data_validity(SIGN_NOW - 86_400, SIGN_NOW + 100)
+        .a("www.ex", [192, 0, 2, 1])
+        .build();
+    let w = World::new().with(ex);
+    let mut net = w.net(&["nx.ex"]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    let got = ask(&mut net, &mut v, "nx.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(got.security, Security::Secure);
+    assert!(got.ttl_cap <= 100, "{}", got.ttl_cap);
+}

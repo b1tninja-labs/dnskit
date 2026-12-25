@@ -59,3 +59,25 @@ fn a_unix_time_near_the_top_of_the_range_does_not_overflow() {
         "{got:?}"
     );
 }
+
+#[test]
+fn a_part_of_a_second_spent_validating_counts_as_a_second() {
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .ttl(3600)
+        .a("www.ex", [192, 0, 2, 1])
+        .build();
+    let w = World::new().with(ex);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    let mut val = v
+        .validate(name("www.ex"), Type::A, secs(0), u64::from(SIGN_NOW))
+        .unwrap();
+    let (r, end) = net.run_paced(
+        &mut v,
+        &mut val,
+        secs(0),
+        std::time::Duration::from_millis(100),
+    );
+    assert!(end > secs(0) && end < secs(1), "{end:?}");
+    assert_eq!(r.unwrap().ttl_cap, 3599);
+}

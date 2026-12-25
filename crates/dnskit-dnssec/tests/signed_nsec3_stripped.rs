@@ -143,3 +143,21 @@ fn a_count_that_cannot_be_hashed_at_all_still_fails_closed() {
         );
     }
 }
+
+#[test]
+fn a_stripped_wildcard_expansion_is_bogus_over_the_iteration_limit() {
+    for iterations in [10, 100] {
+        let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+            .chain(Chain::nsec3(iterations, &[1]))
+            .a("*.ex", [192, 0, 2, 1])
+            .build();
+        let w = World::new().with(ex);
+        let mut net = w.net(&["w.ex"]);
+        let mut v = validator(anchor_dnskey(w.zone("ex")));
+        let mut m = message(&net, "w.ex", Type::A);
+        m.answers.retain(|r| r.rtype() != types::RRSIG);
+        net.put(&m);
+        let r = ask(&mut net, &mut v, "w.ex", Type::A, SIGN_NOW);
+        assert!(is_bogus(&r), "{iterations}: {r:?}");
+    }
+}

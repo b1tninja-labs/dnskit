@@ -7,13 +7,13 @@ mod common;
 use common::name;
 use common::net::{Net, validator};
 use common::signer::{
-    Alg, SIGN_NOW, SignOpts, World, ZoneBuilder, anchor_dnskey, ask, edit_rrsigs, message,
+    Alg, SIGN_NOW, SignOpts, World, Zone, ZoneBuilder, anchor_dnskey, ask, edit_rrsigs, message,
     replace_rrsig,
 };
 use dnskit::wire::{Record, Type};
 use dnskit_dnssec::{
-    AnswerKind, BogusReason, Policy, Rrsig, Security, SignatureProblem, ValidationError, Validator,
-    types, verify_rrset,
+    AnswerKind, BogusReason, Policy, Rrsig, Security, SignatureProblem, TrustAnchors,
+    ValidationError, Validator, types, verify_rrset,
 };
 
 fn world() -> World {
@@ -195,4 +195,80 @@ fn verify_rrset_refuses_a_ds_signed_by_its_own_owner() {
     let err =
         verify_rrset(&set, &[sig], &keys, u64::from(SIGN_NOW), &Policy::default()).unwrap_err();
     assert_eq!(err.problems(), vec![&SignatureProblem::SignerNotEnclosing]);
+}
+
+fn ecdsa(apex: &str, seed: u64) -> ZoneBuilder {
+    ZoneBuilder::new(apex, Alg::EcdsaP256, seed)
+}
+
+#[test]
+fn a_ds_signed_by_its_own_zone_is_bogus_on_the_way_down_the_chain() {
+    let sub = ecdsa("sub.ex", 2).a("www.sub.ex", [192, 0, 2, 9]).build();
+    let ex = ecdsa("ex", 1).delegate(&sub).build();
+    let w = World::new().with(ex).with(sub);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    let mut m = message(&net, "sub.ex", types::DS);
+    edit_rrsigs(&mut m.answers, types::DS, |s| s.signer = name("sub.ex"));
+    net.put(&m);
+    let r = ask(&mut net, &mut v, "www.sub.ex", Type::A, SIGN_NOW);
+    assert!(matches!(r, Err(ValidationError::Bogus(_))), "{r:?}");
+}
+
+#[test]
+fn a_ds_signer_above_the_anchor_cannot_make_the_child_insecure() {
+    let leaf = ecdsa("leaf.sub.ex", 3)
+        .a("www.leaf.sub.ex", [192, 0, 2, 9])
+        .build();
+    let sub = ecdsa("sub.ex", 2).delegate(&leaf).build();
+    let ex = ecdsa("ex", 1).delegate(&sub).build();
+    let w = World::new().with(ex).with(sub).with(leaf);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("sub.ex")));
+    let mut m = message(&net, "leaf.sub.ex", types::DS);
+    edit_rrsigs(&mut m.answers, types::DS, |s| {
+        s.signer = name("ex");
+        s.signature = vec![0; s.signature.len()];
+    });
+    net.put(&m);
+    let r = ask(&mut net, &mut v, "www.leaf.sub.ex", Type::A, SIGN_NOW);
+    assert!(matches!(r, Err(ValidationError::Bogus(_))), "{r:?}");
+}
+
+/// `sub.ex` is anchored by itself while `ex` delegates it without a DS; with `wrong_key` the child anchor is stale.
+fn anchored_island(wrong_key: bool) -> (World, TrustAnchors) {
+    let sub = ecdsa("sub.ex", 2).a("www.sub.ex", [192, 0, 2, 9]).build();
+    let ex = ecdsa("ex", 1).delegate_insecure("sub.ex").build();
+    let other = ecdsa("sub.ex", 77).build();
+    let mut anchors = anchor_dnskey(&ex);
+    let key: &Zone = if wrong_key { &other } else { &sub };
+    anchors.push_dnskey(name("sub.ex"), key.ksk_dnskey());
+    (World::new().with(ex).with(sub), anchors)
+}
+
+#[test]
+fn the_parents_no_ds_answer_for_an_anchored_child_is_secure() {
+    let (w, anchors) = anchored_island(false);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchors);
+    let got = ask(&mut net, &mut v, "sub.ex", types::DS, SIGN_NOW).unwrap();
+    assert_eq!(
+        (got.kind, got.security),
+        (AnswerKind::NoData, Security::Secure)
+    );
+}
+
+#[test]
+fn a_stale_anchor_below_an_insecure_delegation_is_reported_as_the_anchor_failure() {
+    let (w, anchors) = anchored_island(true);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchors);
+    let r = ask(&mut net, &mut v, "www.sub.ex", Type::A, SIGN_NOW);
+    assert!(
+        matches!(
+            r,
+            Err(ValidationError::Bogus(BogusReason::DnskeyUntrusted { .. }))
+        ),
+        "{r:?}"
+    );
 }

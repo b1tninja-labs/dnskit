@@ -209,3 +209,89 @@ fn an_insecure_zone_is_kept_no_longer_than_the_proof_that_made_it_so() {
     .unwrap();
     assert_eq!(got.security, Security::Secure);
 }
+
+/// [`at`] with the two clocks moved together, `after` seconds past the start.
+fn after(
+    net: &mut Net,
+    v: &mut Validator,
+    qname: &str,
+    qtype: Type,
+    after: u32,
+) -> Result<dnskit_dnssec::Validated, ValidationError> {
+    at(net, v, qname, qtype, u64::from(after), SIGN_NOW + after)
+}
+
+#[test]
+fn a_cached_zone_gives_only_the_time_it_has_left() {
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .ttl(3600)
+        .key_validity(SIGN_NOW - 86_400, SIGN_NOW + 600)
+        .a("www.ex", [192, 0, 2, 1])
+        .a("two.ex", [192, 0, 2, 2])
+        .build();
+    let w = World::new().with(ex);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    assert_eq!(
+        after(&mut net, &mut v, "www.ex", Type::A, 0)
+            .unwrap()
+            .ttl_cap,
+        600
+    );
+    let ttl = after(&mut net, &mut v, "two.ex", Type::A, 500)
+        .unwrap()
+        .ttl_cap;
+    assert!(ttl <= 100, "{ttl}");
+}
+
+#[test]
+fn a_cached_insecure_delegation_gives_only_the_time_it_has_left() {
+    let sub = ZoneBuilder::unsigned("plain.ex")
+        .ttl(100_000)
+        .a("www.plain.ex", [192, 0, 2, 1])
+        .a("two.plain.ex", [192, 0, 2, 2])
+        .build();
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .ttl(600)
+        .delegate(&sub)
+        .build();
+    let w = World::new().with(ex).with(sub);
+    let mut net = w.net(&[]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    after(&mut net, &mut v, "www.plain.ex", Type::A, 0).unwrap();
+    let ttl = after(&mut net, &mut v, "two.plain.ex", Type::A, 500)
+        .unwrap()
+        .ttl_cap;
+    assert!(ttl <= 100, "{ttl}");
+}
+
+#[test]
+fn a_cached_empty_non_terminal_gives_only_the_time_it_has_left() {
+    let sub = ZoneBuilder::unsigned("a.b.ex")
+        .ttl(100_000)
+        .a("www.a.b.ex", [192, 0, 2, 1])
+        .build();
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .ttl(600)
+        .a("x.b.ex", [192, 0, 2, 3])
+        .delegate(&sub)
+        .build();
+    let w = World::new().with(ex).with(sub);
+    let mut net = w.net(&["b.ex"]);
+    let mut v = validator(anchor_dnskey(w.zone("ex")));
+    let mut m = message(&net, "x.b.ex", Type::A);
+    m.answers
+        .retain(|r| r.rtype() != dnskit_dnssec::types::RRSIG);
+    net.put(&m);
+    // The proof that `b.ex` is no delegation lives 200 s, less than anything above it.
+    let mut m = message(&net, "b.ex", dnskit_dnssec::types::DS);
+    for r in &mut m.authority {
+        r.ttl = dnskit::wire::Ttl::from_wire(200);
+    }
+    net.put(&m);
+    assert!(after(&mut net, &mut v, "x.b.ex", Type::A, 0).is_err());
+    let ttl = after(&mut net, &mut v, "www.a.b.ex", Type::A, 100)
+        .unwrap()
+        .ttl_cap;
+    assert!(ttl <= 100, "{ttl}");
+}
