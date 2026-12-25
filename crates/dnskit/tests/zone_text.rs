@@ -212,6 +212,15 @@ fn crlf_and_missing_final_newline() {
     assert!(parse(t.as_bytes()).is_ok());
 }
 
+#[test]
+fn a_leading_byte_order_mark_is_skipped() {
+    let t = "\u{feff}$ORIGIN z.test.\n$TTL 60\n@ SOA n h 1 2 3 4 5\n";
+    assert_eq!(parse(t.as_bytes()).unwrap().origin(), &n("z.test"));
+    // Only at the start of the text: a second one, or one on a later line, is an octet like any other.
+    assert!(parse(format!("\u{feff}{t}").as_bytes()).is_err());
+    assert!(parse(t.replace("$TTL", "\u{feff}$TTL").as_bytes()).is_err());
+}
+
 fn err(t: &str) -> (usize, TextErrorKind) {
     let e = parse(t.as_bytes()).expect_err(t);
     (e.line, e.kind)

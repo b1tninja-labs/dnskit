@@ -6,6 +6,7 @@
 //!
 //! # The subset
 //!
+//! * A UTF-8 byte order mark at the very start of the text is skipped.
 //! * Entries: blank lines and comments (`;`), `$ORIGIN`, `$TTL` and resource records. `$ORIGIN` is RFC 1035 5.1;
 //!   `$TTL` is not in RFC 1035 and comes from RFC 2308 4.
 //! * Owner: a name (relative, absolute, or `@` for the current origin), or blank (a record line that starts with a
@@ -233,6 +234,8 @@ fn load(text: &[u8], origin: Option<Name>) -> Result<Zone, TextError> {
     let mut entry: Option<Entry> = None;
     let mut depth = 0usize;
     let mut line_no = 0usize;
+    // An editor may write a byte order mark first; it is not part of the first line.
+    let text = text.strip_prefix(b"\xef\xbb\xbf").unwrap_or(text);
     for raw_line in text.split(|&b| b == b'\n') {
         line_no += 1;
         let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);

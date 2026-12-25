@@ -159,6 +159,7 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- Zone text that starts with a UTF-8 byte order mark loads; it was refused as `line 1: NoOrigin`.
 - `dnskit-tls`: `Pin::observe` refuses a `name:port` server name, as the clients do; it sent no SNI and could report the
   pin of another certificate.
 - `dnskit-tls`: `exchange` takes an error reply with no question section (REFUSED, SERVFAIL, FORMERR and the like),
