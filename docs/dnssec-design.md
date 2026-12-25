@@ -71,7 +71,8 @@ expiry compare with serial arithmetic (RFC 4034 section 3.1.5). No clock-skew al
 
 ## Algorithms
 
-The IANA registry is the authority (RFC 9904).
+The IANA registry is the authority (RFC 9904); `crates/dnskit-dnssec/tests/iana_registry.rs` checks the numbers against
+IANA's files where they are present.
 
 | Numbers | Plan |
 |---|---|
