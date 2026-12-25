@@ -2,17 +2,29 @@
 //!
 //! Two parts, as in `dnskit`'s own `tests/iana_registry.rs`:
 //!
-//! * always-on tests that pin every number the crate writes down;
+//! * always-on tests that pin the registry numbers, digest lengths and built-in anchors that can be seen from outside the
+//!   crate. Numbers behind private constants are pinned by unit tests beside them (DNAME, NXNAME and the meta types in
+//!   `src/denial/mod.rs`, DNAME and NXNAME in `src/validator.rs`); the two fixed by an RFC rather than a registry are
+//!   pinned by behaviour (DNSKEY protocol 3 in `tests/keys.rs` and `tests/tamper.rs`, the NSEC3 flags bound in
+//!   `tests/denial_nsec3.rs`);
 //! * registry tests that scan the XML files (std only) and check the same numbers: `dns-sec-alg-numbers.xml`,
 //!   `ds-rr-types.xml`, `dnskey-flags.xml`, `dnssec-nsec3-parameters.xml`, `dns-parameters.xml` and, for the built-in
 //!   anchors, `root-anchors.xml`. Each is SKIPPED, with a message and a passing result, when the file is absent from the
 //!   default directory (CI machines). `DNSKIT_IANA_DIR` points at another directory, and every file asked for there
-//!   must be readable, except `root-anchors.xml`, which is skipped when absent either way.
+//!   must be readable, except `root-anchors.xml`, which is skipped when absent either way. A passing run therefore does
+//!   not show that a file was read: run with `--nocapture` and look for `SKIPPED`. Without `root-anchors.xml` the built-in
+//!   anchors are not compared with IANA's current list, only with the copy pinned here and the root keys captured when
+//!   they were taken (`tests/anchors.rs`).
+//!
+//! The release workflow does not run these: `dnskit-dnssec` is not published (`publish = false`), so a release ships
+//! none of these numbers.
 
 use std::fmt::Write as _;
 
+use dnskit::wire::Name;
+use dnskit_dnssec::denial::{SHA1, SHA1_LEN, nsec3_hash};
 use dnskit_dnssec::{
-    Algorithm, AlgorithmStatus, DigestType, Dnskey, Nsec3, Policy, root_anchors, types,
+    Algorithm, AlgorithmStatus, DigestType, Dnskey, Ds, Nsec3, Policy, root_anchors, types,
 };
 
 const DEFAULT_DIR: &str = r"D:\reference\iana";
@@ -87,6 +99,67 @@ fn the_numbers_the_crate_writes_down_are_pinned() {
         (0x0100, 0x0080, 0x0001)
     );
     assert_eq!(Nsec3::OPT_OUT, 0x01);
+    // The only NSEC3 hash algorithm there is (RFC 5155 section 11).
+    assert_eq!((SHA1, SHA1_LEN), (1, 20));
+    let hashes: Vec<u8> = (0..=255)
+        .filter(|&n| nsec3_hash(&Name::root(), n, 0, &[]).is_some())
+        .collect();
+    assert_eq!(hashes, [1]);
+}
+
+/// The digest lengths of RFC 4034 5.1.4, RFC 4509 2 and RFC 6605 6.2: a DS of one of these types has no other length.
+#[test]
+fn digest_lengths_are_pinned() {
+    for (n, len) in [(1, 20), (2, 32), (4, 48)] {
+        assert_eq!(DigestType::from_number(n).map(DigestType::len), Some(len));
+        for sent in [len - 1, len, len + 1] {
+            // Key tag 1, algorithm 8, the digest type and `sent` octets of digest.
+            let mut rdata = vec![0, 1, 8, n];
+            rdata.resize(4 + sent, 0);
+            assert_eq!(
+                Ds::from_bytes(&rdata).is_ok(),
+                sent == len,
+                "type {n}, {sent} octets"
+            );
+        }
+    }
+}
+
+/// Key tag, algorithm, digest type and digest (upper-case hex) of each built-in anchor, sorted.
+fn built_in_anchors() -> Vec<(u16, u8, u8, String)> {
+    let mut ours: Vec<(u16, u8, u8, String)> = root_anchors()
+        .as_slice()
+        .iter()
+        .map(|a| match a {
+            dnskit_dnssec::TrustAnchor::Ds { ds, .. } => {
+                (ds.key_tag, ds.algorithm, ds.digest_type, hex(&ds.digest))
+            }
+            other => panic!("built-in anchors are DS records: {other:?}"),
+        })
+        .collect();
+    ours.sort();
+    ours
+}
+
+/// A second copy of the built-in anchors, so that a change to them is made on purpose and in two places.
+#[test]
+fn the_built_in_anchors_are_pinned() {
+    let pinned = [
+        (
+            20326,
+            8,
+            2,
+            "E06D44B80B8F1D39A95C0B0D7C65D08458E880409BBC683457104237C7F8EC8D",
+        ),
+        (
+            38696,
+            8,
+            2,
+            "683D2D0ACB8C9B712A1948B27F741219298D0A450D612C483AF444A4C0FB2B16",
+        ),
+    ]
+    .map(|(tag, algorithm, digest_type, digest)| (tag, algorithm, digest_type, digest.to_owned()));
+    assert_eq!(built_in_anchors(), pinned);
 }
 
 /// The text of the file, or `None` after saying why the check is skipped.
@@ -96,7 +169,10 @@ fn registry(file: &str, optional: bool) -> Option<String> {
     match std::fs::read_to_string(&path) {
         Ok(text) => Some(text),
         Err(e) if optional || chosen.is_none() => {
-            eprintln!("SKIPPED {file}: {} ({e})", path.display());
+            eprintln!(
+                "SKIPPED {file}: not checked against IANA, this test passes without it: {} ({e})",
+                path.display()
+            );
             None
         }
         Err(e) => panic!("{}: {e}", path.display()),
@@ -235,7 +311,7 @@ fn iana_flags_and_nsec3_parameters() {
         let hashes = records(&xml, "dnssec-nsec3-parameters-3");
         assert_eq!(
             tag(row(&hashes, "description", "SHA-1"), "value"),
-            Some("1")
+            Some(SHA1.to_string().as_str())
         );
     }
 }
@@ -246,7 +322,11 @@ fn iana_record_types() {
         return;
     };
     let rows = records(&xml, "dns-parameters-4");
-    for (name, value) in record_types() {
+    // DNAME and NXNAME are private constants of the crate; unit tests pin them to the same numbers.
+    for (name, value) in record_types()
+        .into_iter()
+        .chain([("DNAME", 39), ("NXNAME", 128)])
+    {
         assert_eq!(
             tag(row(&rows, "type", name), "value"),
             Some(value.to_string().as_str()),
@@ -295,16 +375,5 @@ fn iana_root_anchors() {
         })
         .collect();
     current.sort();
-    let mut ours: Vec<(u16, u8, u8, String)> = root_anchors()
-        .as_slice()
-        .iter()
-        .map(|a| match a {
-            dnskit_dnssec::TrustAnchor::Ds { ds, .. } => {
-                (ds.key_tag, ds.algorithm, ds.digest_type, hex(&ds.digest))
-            }
-            other => panic!("built-in anchors are DS records: {other:?}"),
-        })
-        .collect();
-    ours.sort();
-    assert_eq!(ours, current);
+    assert_eq!(built_in_anchors(), current);
 }

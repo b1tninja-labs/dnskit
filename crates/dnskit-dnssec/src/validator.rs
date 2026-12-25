@@ -1743,3 +1743,14 @@ impl Validation {
         Err(BogusReason::UnsignedInSecureZone { zone }.into())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{DNAME, NXNAME, Type};
+
+    /// IANA `dns-parameters-4`.
+    #[test]
+    fn iana_type_numbers_written_here_are_pinned() {
+        assert_eq!((DNAME, NXNAME), (Type(39), Type(128)));
+    }
+}

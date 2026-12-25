@@ -3,8 +3,9 @@
 //! They come from IANA's `root-anchors.xml` (RFC 9718), fetched over HTTPS from `data.iana.org` on the date below, and
 //! each digest was recomputed from the root DNSKEY RRset captured on that date through two resolvers, which must hold
 //! the key (`tests/anchors.rs` does the second check). Only the keys IANA lists as valid on that date are here: key tag
-//! 19036, valid until 2019-01-11, is not. A release must check them again against IANA's file; a caller who knows
-//! better replaces them with [`crate::TrustAnchors::new`] and its own.
+//! 19036, valid until 2019-01-11, is not. A release must check them again against IANA's file, and nothing does that by
+//! itself: `tests/iana_registry.rs` compares them only when `root-anchors.xml` has been put in the directory it reads, and
+//! passes without it. A caller who knows better replaces them with [`crate::TrustAnchors::new`] and its own.
 
 use dnskit::wire::Name;
 

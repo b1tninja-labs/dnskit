@@ -66,7 +66,13 @@ pub(crate) fn reduce_ttls(message: &mut [u8], age: u32) -> Option<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::reduce_ttls;
+    use super::{OPT, SOA, reduce_ttls};
+
+    /// IANA `dns-parameters-4`.
+    #[test]
+    fn iana_type_numbers_written_here_are_pinned() {
+        assert_eq!((SOA, OPT), (6, 41));
+    }
 
     /// One question, one answer with a compressed owner, and an OPT.
     fn message() -> Vec<u8> {

@@ -664,3 +664,17 @@ fn name_verdict(map: &TypeBitmap, qtype: Type, at_apex: bool) -> Denial {
         ProofKind::NoData
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{DNAME, NXNAME, Type, deniable};
+
+    /// IANA `dns-parameters-4`: 39 DNAME, 41 OPT, 46 RRSIG, 47 NSEC, 128 NXNAME, 249 TKEY, 250 TSIG, 251 IXFR,
+    /// 252 AXFR, 253 MAILB, 254 MAILA. 0 is reserved; 255 is ANY, which a proof can speak about.
+    #[test]
+    fn iana_type_numbers_written_here_are_pinned() {
+        assert_eq!((DNAME, NXNAME), (Type(39), Type(128)));
+        let refused: Vec<u16> = (0..=u16::MAX).filter(|&t| !deniable(Type(t))).collect();
+        assert_eq!(refused, [0, 41, 46, 47, 128, 249, 250, 251, 252, 253, 254]);
+    }
+}

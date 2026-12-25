@@ -6,7 +6,9 @@ use dnskit::wire::{Rdata, Type};
 use dnskit_dnssec::canonical_rdata;
 
 /// The canonical form names types by bare number: each one here, with its mnemonic from `dns-parameters-4`, has the
-/// names in its RDATA lowercased (which types those are is RFC 4034 6.2 and RFC 6840 5.1, not the registry).
+/// names in its RDATA lowercased, and no other type does. Which types those are is not the registry's matter: RFC 3597
+/// section 7 closes the list at the types published before it (its verified erratum 1063 points to the fuller list of
+/// RFC 4034 section 6.2, which adds RRSIG and NSEC), and RFC 6840 section 5.1 takes NSEC and HINFO back out of it.
 #[test]
 fn canonical_form_type_numbers_match_the_registry_snapshot() {
     // (mnemonic, number, octets before the names, names, octets after them)
@@ -50,15 +52,28 @@ fn canonical_form_type_numbers_match_the_registry_snapshot() {
         other => panic!("{other:?}"),
     };
     let rrsig = ("RRSIG", 46, &[0; 18][..], 1, 1);
-    for (name, number, prefix, names, tail) in rows.into_iter().chain([rrsig]) {
+    let all: Vec<_> = rows.into_iter().chain([rrsig]).collect();
+    for &(name, number, prefix, names, tail) in &all {
         let got = canonical_rdata(&rdata(number, prefix, b'A', names, tail))
             .unwrap_or_else(|e| panic!("{name}: {e:?}"));
         let want = bytes(&rdata(number, prefix, b'a', names, tail));
         assert_eq!(got, want, "{name}");
     }
-    // Types outside the list keep their octets, NSEC among them.
-    for (name, number) in [("TXT", 16), ("NSEC", 47), ("SVCB", 64)] {
-        let input = rdata(number, &[], b'A', 1, 1);
-        assert_eq!(canonical_rdata(&input).unwrap(), bytes(&input), "{name}");
+    // Every other type keeps its octets, whatever they are. One octet 0xff fits no layout with a name in it (too long a
+    // label, too short a prefix or fixed field), so the types that refuse it are exactly those the form reads names in.
+    // OPT has no canonical form at all.
+    let mut listed: Vec<u16> = all.iter().map(|row| row.1).collect();
+    listed.sort_unstable();
+    let mut read = Vec::new();
+    for number in (0..=u16::MAX).filter(|&n| n != 41) {
+        let probe = Rdata::Unknown {
+            rtype: Type(number),
+            data: vec![0xff],
+        };
+        match canonical_rdata(&probe) {
+            Ok(got) => assert_eq!(got, [0xff], "type {number}"),
+            Err(_) => read.push(number),
+        }
     }
+    assert_eq!(read, listed);
 }
