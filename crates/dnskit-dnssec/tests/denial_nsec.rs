@@ -583,3 +583,49 @@ fn case_does_not_matter() {
         Denial::Proven(ProofKind::NxDomain)
     );
 }
+
+/// What `records` give in this order and reversed.
+fn both_orders<T>(
+    records: &[dnskit_dnssec::denial::DenialRecord],
+    ask: impl Fn(&[dnskit_dnssec::denial::DenialRecord]) -> T,
+) -> (T, T) {
+    let mut reversed = records.to_vec();
+    reversed.reverse();
+    (ask(records), ask(&reversed))
+}
+
+#[test]
+fn the_order_of_two_overlapping_chains_does_not_decide_the_verdict() {
+    // A record from before `ab.example.` and `x.b.example.` were added, still within its signature's validity, beside
+    // one from after: both are genuinely signed, at different owners, and both cover `b.example.`. One says the name does
+    // not exist, the other that it is an empty non-terminal.
+    let records = [
+        nsec("example.", "a.example.", &[NS, SOA, RRSIG, NSEC, DNSKEY]),
+        nsec("a.example.", "c.example.", &[A, RRSIG, NSEC]),
+        nsec("ab.example.", "x.b.example.", &[A, RRSIG, NSEC]),
+    ];
+    let (one, two) = both_orders(&records, |r| deny("example.", "b.example.", A, r));
+    assert_eq!(one, two);
+    let (one, two) = both_orders(&records, |r| {
+        prove_wildcard_answer(&n("example."), &n("b.example."), 1, r, &cfg())
+    });
+    assert_eq!(one, two);
+}
+
+#[test]
+fn the_order_of_two_records_at_one_owner_does_not_decide_the_verdict() {
+    // Only the zone's own signer can make an NSEC RRset of two records, since one signature covers the set.
+    let records = [
+        nsec("a.example.", "c.example.", &[A, RRSIG, NSEC]),
+        nsec("a.example.", "c.example.", &[HINFO, RRSIG, NSEC]),
+    ];
+    let (one, two) = both_orders(&records, |r| deny("example.", "a.example.", A, r));
+    assert_eq!(one, two);
+    let records = [
+        nsec("a.example.", "c.example.", &[A, RRSIG, NSEC]),
+        nsec("a.example.", "x.b.example.", &[A, RRSIG, NSEC]),
+        nsec("example.", "a.example.", &[NS, SOA, RRSIG, NSEC, DNSKEY]),
+    ];
+    let (one, two) = both_orders(&records, |r| deny("example.", "b.example.", A, r));
+    assert_eq!(one, two);
+}

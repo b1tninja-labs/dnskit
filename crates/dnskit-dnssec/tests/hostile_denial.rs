@@ -514,9 +514,9 @@ fn contradiction(
         return None;
     };
     let live = counting(zone, records);
-    // Two records at one owner that say different things are not an RRset: the validator verifies the records of an
-    // owner as one set under one signature, so no response can hold such a pair, and what a function does with one is
-    // not a claim the oracle can make.
+    // Two records at one owner that say different things are no chain: the validator verifies the records of an owner as
+    // one set under one signature, so only the zone's signer can make a response hold such a pair, and what a function
+    // proves from one is not a claim the oracle can make.
     let mut seen: Vec<(&Name, Vec<u8>)> = Vec::new();
     for r in &live {
         let (owner, rdata) = match r {
@@ -601,12 +601,7 @@ fn kind_word(d: Denial) -> String {
     }
 }
 
-fn iteration(
-    i: usize,
-    seed: u64,
-    cases: &[Case],
-    strict: bool,
-) -> (Vec<String>, Vec<String>, Duration, usize) {
+fn iteration(i: usize, seed: u64, cases: &[Case]) -> (Vec<String>, Vec<String>, Duration, usize) {
     let case = &cases[i % cases.len()];
     let mut rng = Rng::new(seed.wrapping_add((i as u64).wrapping_mul(0x9E37_79B9)));
     let mut records = case.records.clone();
@@ -684,28 +679,15 @@ fn iteration(
             ));
         }
     }
-    // The order of the records does not matter.
-    // Records that were only repeated, dropped or reordered still make a chain that does not overlap itself, and what a
-    // chain proves does not depend on the order it arrived in. Once a field is edited a chain can overlap itself (a stale
-    // NSEC next to a current one is the real case), two records cover the name, and the first is the one used; that is
-    // `the_order_of_covering_records_does_not_decide_opt_out`, and `DNSKIT_FUZZ_STRICT` checks it everywhere.
-    let consistent = log.iter().all(|l| {
-        l.starts_with("duplicate")
-            || l.starts_with("remove")
-            || l == "shuffle"
-            || l.starts_with("ask")
-    });
-    if records.len() > 1 && (strict || consistent) {
+    // The order of the records does not matter, whether they make one chain or an edit has made two that overlap.
+    if records.len() > 1 {
         let mut shuffled = records.clone();
         for k in (1..shuffled.len()).rev() {
             let j = rng.below(k + 1);
             shuffled.swap(k, j);
         }
         let c = timed(&|| prove_denial(&case.zone, &qname, qtype, &shuffled, &cfg));
-        // Known: two covering records that disagree on Opt-Out give Proven or OptOut by their order (see
-        // `the_order_of_covering_records_does_not_decide_opt_out`); left out of the default run unless strict.
-        let opt_out_pair = matches!((a, c), (Denial::Proven(x), Denial::OptOut(y)) | (Denial::OptOut(x), Denial::Proven(y)) if x == y);
-        if c != a && (strict || !opt_out_pair) {
+        if c != a {
             problems.push(format!(
                 "the order of the records changes the result: {a:?} and {c:?}"
             ));
@@ -758,7 +740,6 @@ fn hostile_records_never_prove_what_they_contradict() {
     let total = hostile::iterations(4000);
     let seed = hostile::base_seed(0x00DE_17A1);
     let only = hostile::only_iteration();
-    let strict = std::env::var("DNSKIT_FUZZ_STRICT").is_ok();
     let stats = Mutex::new(Stats::default());
     let threads = if only.is_some() {
         1
@@ -773,8 +754,7 @@ fn hostile_records_never_prove_what_they_contradict() {
                 let mut i = w;
                 while i < total {
                     if only.is_none_or(|o| o == i) {
-                        let outcome =
-                            catch_unwind(AssertUnwindSafe(|| iteration(i, seed, cases, strict)));
+                        let outcome = catch_unwind(AssertUnwindSafe(|| iteration(i, seed, cases)));
                         let mut st = stats.lock().unwrap();
                         st.iterations += 1;
                         let name = cases[i % cases.len()].name;
@@ -1068,9 +1048,7 @@ fn maximum_size_names_in_an_nsec_chain_are_bounded_work() {
 
 #[test]
 fn the_order_of_covering_records_does_not_decide_opt_out() {
-    // Both records cover the next closer name; one has the Opt-Out flag. The first covering record is the one used, so the
-    // same records are Secure or Insecure by the order they came in. The conservative reading is the weaker verdict
-    // whichever comes first.
+    // Both records cover the next closer name; one has the Opt-Out flag. Whichever comes first, the verdict is the same.
     let plain = rfc5155_zone(0);
     let opt = rfc5155_zone(1);
     let zone = n("example.");

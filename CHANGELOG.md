@@ -169,6 +169,10 @@ All notable changes to this project are recorded here. The format follows
 - Zone text that starts with a UTF-8 byte order mark loads; it was refused as `line 1: NoOrigin`.
 - `dnskit-tls`: `Pin::observe` refuses a `name:port` server name, as the clients do; it sent no SNI and could report the
   pin of another certificate.
+- `dnskit-dnssec`: what NSEC records prove no longer depends on the order they arrive in. Of two records that match or
+  cover a name, such as a stale one replayed beside a current one, the first in a fixed order (owner, next name, type
+  bits) is used, as already for NSEC3, instead of the first in the response. The fixed order does not prefer the current
+  record.
 - `dnskit-tls`: `exchange` takes an error reply with no question section (REFUSED, SERVFAIL, FORMERR and the like),
   where DoT waited out the timeout and DoH reported that the response did not answer the query; and both transports
   refuse, before connecting, a query shorter than a header or longer than 65535 octets (DoH sent both).

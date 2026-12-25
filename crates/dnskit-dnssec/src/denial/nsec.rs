@@ -35,6 +35,10 @@ fn is_ancestor_delegation(zone: &Name, r: &NsecRecord) -> bool {
     t.contains(Type::NS) && !t.contains(Type::SOA) && r.owner != *zone
 }
 
+fn type_numbers(r: &NsecRecord) -> Vec<u16> {
+    r.rdata.types.types().iter().map(|t| t.0).collect()
+}
+
 /// The records that can take part in a proof in `zone`, and whether any was set aside for its Labels field.
 fn usable<'a>(ctx: &Context<'_>, recs: &[&'a NsecRecord]) -> (Vec<&'a NsecRecord>, bool) {
     let mut out = Vec::new();
@@ -54,6 +58,14 @@ fn usable<'a>(ctx: &Context<'_>, recs: &[&'a NsecRecord]) -> (Vec<&'a NsecRecord
         }
         out.push(r);
     }
+    // The verdict must not depend on the order the records came in: of two that match or cover a name, a stale one
+    // beside a current one, the first in a fixed order (owner, next name, type bits) is used and not the first of the
+    // response.
+    out.sort_by(|a, b| {
+        canonical_name_cmp(&a.owner, &b.owner)
+            .then_with(|| canonical_name_cmp(&a.rdata.next, &b.rdata.next))
+            .then_with(|| type_numbers(a).cmp(&type_numbers(b)))
+    });
     (out, dropped_labels)
 }
 

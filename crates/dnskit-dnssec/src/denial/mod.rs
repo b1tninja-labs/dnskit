@@ -47,9 +47,10 @@
 //!   the response code, the one thing it takes from it, and refuses the name error with
 //!   [`InvalidProof::NoWildcardDenial`] unless [`DenialConfig::name_error_needs_wildcard_proof`] is off. [`prove_denial`]
 //!   is given no code and takes the erratum's reading. For type DS sections 8.6 and 8.9 need no wildcard record.
-//! - Records that overlap (two chains over the same names) do not make the verdict depend on their order: the records
-//!   are put in a fixed order before any is chosen, and of several that cover a name the one with the Opt-Out flag is
-//!   taken, the weaker claim. RFC 5155 section 8.2 says nothing of flags that differ.
+//! - Records that overlap (two chains over the same names) do not make the verdict depend on their order: NSEC and
+//!   NSEC3 records are put in a fixed order before any is chosen, and of several NSEC3 records that cover a name the one
+//!   with the Opt-Out flag is taken, the weaker claim. RFC 5155 section 8.2 says nothing of flags that differ. The fixed
+//!   order does not prefer a current record to a stale one, which nothing in the records tells apart.
 //! - NSEC3 iterations above [`DenialConfig::max_nsec3_iterations`] make a proof that holds [`Denial::IterationsTooHigh`],
 //!   not a refusal: RFC 9276 section 3.2 allows an insecure answer, and section 4 asks that this limit also be the
 //!   SERVFAIL limit, which it is not here (`docs/rfc-map.md`, "Departure from RFC 9276"). The proof is still checked within the hash budget, so that an unrelated record of the zone cannot
