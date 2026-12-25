@@ -44,7 +44,7 @@ pub struct Args {
     #[allow(dead_code)] // only dnskit-doh reads it
     pub path: Option<String>,
     kind: Type,
-    names: Vec<String>,
+    names: Vec<(String, Name)>,
 }
 
 fn qtype(s: &str) -> Result<Type, String> {
@@ -85,6 +85,13 @@ fn parse(port: u16, takes_path: bool) -> Result<Args, String> {
     if names.is_empty() {
         return Err("a name is needed".into());
     }
+    let names = names
+        .iter()
+        .map(|text| match Name::from_presentation(text) {
+            Ok(name) => Ok((text.clone(), name)),
+            Err(e) => Err(format!("{text}: {e}")),
+        })
+        .collect::<Result<_, _>>()?;
     let server = server
         .parse()
         .or_else(|_| server.parse::<IpAddr>().map(|ip| SocketAddr::new(ip, port)))
@@ -95,15 +102,17 @@ fn parse(port: u16, takes_path: bool) -> Result<Args, String> {
         sni,
         path,
         kind,
-        names: names.to_vec(),
+        names,
     })
 }
 
-fn lookup(client: &mut impl Resolver, names: &[String], kind: Type) -> Result<(), String> {
+fn lookup(client: &mut impl Resolver, names: &[(String, Name)], kind: Type) -> Result<(), String> {
     let mut failed = false;
-    for text in names {
-        let name = Name::from_presentation(text).map_err(|e| format!("{text}: {e}"))?;
-        match client.resolve(name, kind).map_err(|e| e.to_string())? {
+    for (text, name) in names {
+        match client
+            .resolve(name.clone(), kind)
+            .map_err(|e| e.to_string())?
+        {
             Ok(answer) => {
                 println!(
                     ";; {text}: {:?}, AD={}",
@@ -136,14 +145,22 @@ pub fn run<R: Resolver>(
     takes_path: bool,
     client: impl FnOnce(&Args) -> Result<R, Error>,
 ) -> ExitCode {
-    let done = parse(port, takes_path).and_then(|args| {
-        let mut client = client(&args).map_err(|e| e.to_string())?;
-        lookup(&mut client, &args.names, args.kind)
+    // The usage text goes with what is wrong on the command line, not with a lookup that failed.
+    let made = parse(port, takes_path).and_then(|args| match client(&args) {
+        Ok(client) => Ok((args, client)),
+        Err(e) => Err(e.to_string()),
     });
-    match done {
-        Ok(()) => ExitCode::SUCCESS,
+    let (args, mut client) = match made {
+        Ok(made) => made,
         Err(message) => {
             eprintln!("{message}\n{usage}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match lookup(&mut client, &args.names, args.kind) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
             ExitCode::FAILURE
         }
     }

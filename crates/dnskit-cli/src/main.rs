@@ -104,8 +104,13 @@ fn dispatch(args: &[String], stdin: &mut dyn Read) -> Result<String, CliError> {
     let Some((cmd, rest)) = args.split_first() else {
         return Err(CliError::Usage("no command given".into()));
     };
+    let asks_help = rest
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--help" || a == "-h");
     match cmd.as_str() {
         "--help" | "-h" | "help" => Ok(HELP.to_string()),
+        "decode" | "encode-query" | "answer" if asks_help => Ok(HELP.to_string()),
         "--version" | "-V" => Ok(format!("dnskit {}\n", env!("CARGO_PKG_VERSION"))),
         "decode" => decode(rest, stdin),
         "encode-query" => encode::run(rest),
@@ -116,7 +121,6 @@ fn dispatch(args: &[String], stdin: &mut dyn Read) -> Result<String, CliError> {
 
 fn decode(rest: &[String], stdin: &mut dyn Read) -> Result<String, CliError> {
     match rest {
-        [a] if a == "--help" || a == "-h" => Ok(HELP.to_string()),
         [src] => {
             let bytes = input::read_source(src, stdin)?;
             render::decode_report(&bytes)
@@ -159,6 +163,23 @@ mod tests {
         let (code, out, _) = run_str(&["--version"], b"");
         assert_eq!(code, 0);
         assert!(out.starts_with(&format!("dnskit {}", env!("CARGO_PKG_VERSION"))));
+    }
+
+    #[test]
+    fn the_readme_lists_every_type_mnemonic() {
+        let readme = include_str!("../README.md").replace("\r\n", "\n");
+        let list = readme
+            .split("\n\n")
+            .find(|p| p.starts_with("The mnemonics are"))
+            .expect("a paragraph listing the mnemonics");
+        for t in (0..=255u16).map(dnskit::wire::Type) {
+            let Some(mnemonic) = t.mnemonic() else {
+                continue;
+            };
+            let typed = if mnemonic == "*" { "ANY" } else { mnemonic };
+            assert_eq!(encode::parse_type(typed), Ok(t));
+            assert!(list.contains(&format!("`{typed}`")), "{typed}");
+        }
     }
 
     #[test]

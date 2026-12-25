@@ -159,6 +159,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `--help` works on every `dnskit` subcommand, and the README lists the type mnemonics. `examples/resolve` exits non-zero\
+  when a lookup fails, and `dnskit-dot` and `dnskit-doh` print their usage for command-line errors only.
 - `dnskit` CLI: record lines read back as zone text. Types the zone format has no text for print as `TYPEnnn \\# ...` with\
   their mnemonic in a comment, and the zone loader takes a TLSA with no association data in that generic form.
 - A zone load error reads as a sentence (`zone: z.test. SOA: there is no SOA record at the zone origin`) where it was a

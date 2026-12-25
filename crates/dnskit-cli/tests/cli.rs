@@ -50,6 +50,24 @@ fn help_and_version() {
 }
 
 #[test]
+fn every_subcommand_takes_help() {
+    for args in [
+        &["decode", "--help"][..],
+        &["encode-query", "--help"],
+        &["encode-query", "www.test", "A", "-h"],
+        &["answer", "-h"],
+        &["answer", "--zone", "none.zone", "--help"],
+    ] {
+        let o = dnskit(args, None);
+        assert_eq!(o.status.code(), Some(0), "{args:?}: {}", text(&o.stderr));
+        assert!(text(&o.stdout).contains("USAGE"), "{args:?}");
+    }
+    // After `--` it is a name, not an option.
+    let o = dnskit(&["encode-query", "--", "--help", "A"], None);
+    assert!(!text(&o.stdout).contains("USAGE"));
+}
+
+#[test]
 fn encode_then_decode_round_trip() {
     let o = dnskit(
         &["encode-query", "www.test", "A", "--rd", "--id", "0x1234"],

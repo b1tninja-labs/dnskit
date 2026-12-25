@@ -38,11 +38,15 @@ standard input. It prints the header, flags, counts, the EDNS OPT record, and ev
 text for prints in the RFC 3597 form (`TYPE13 \# 3 010203`), with its mnemonic and any names in a comment, so that the
 record lines read back as zone text. A TTL with the top bit set is printed raw and marked `(high-bit)`.
 
-`encode-query` prints the query as hex. `<type>` is a mnemonic (`A`, `AAAA`, `MX`), `TYPEnnn` or a number. `--rd` sets
+`encode-query` prints the query as hex. `<type>` is a mnemonic, `TYPEnnn` or a number. `--rd` sets
 the recursion-desired flag (it is clear otherwise), `--id` sets the message ID (default 0, because this tool never picks
 one at random), `--edns SIZE` adds an OPT record stating that UDP payload size (512 to 65535, DO clear), and `--tcp`
 puts the two-octet length prefix in front (RFC 1035 4.2.2). Names are plain dotted names; a backslash is an ordinary
 byte.
+
+The mnemonics are `A`, `NS`, `MD`, `MF`, `CNAME`, `SOA`, `MB`, `MG`, `MR`, `NULL`, `WKS`, `PTR`, `HINFO`, `MINFO`,
+`MX`, `TXT`, `AAAA`, `SRV`, `OPT`, `TLSA`, `TSIG`, `IXFR`, `AXFR`, `MAILB`, `MAILA` and `ANY`, in either case. Any other
+type is given by number or as `TYPEnnn`.
 
 ## Hostile input
 

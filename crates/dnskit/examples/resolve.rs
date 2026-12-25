@@ -71,8 +71,7 @@ fn number(value: Option<String>, flag: &str) -> Result<u32, String> {
         .ok_or_else(|| format!("{flag} needs a number"))
 }
 
-fn args() -> Result<Args, String> {
-    let mut words = std::env::args().skip(1);
+fn args(mut words: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut positional = Vec::new();
     let mut policy = Policy::default();
     let mut repeat = 1;
@@ -202,7 +201,9 @@ fn exchange(
     Err(ErrorKind::TimedOut.into())
 }
 
-fn run(args: Args) -> Result<(), String> {
+/// Look the name up and print what happens. `Ok(false)` when a lookup failed; an error is one in the arguments.
+fn run(args: Args) -> Result<bool, String> {
+    let mut answered = true;
     let start = Instant::now();
     let mut stub = StubResolver::new(args.policy, args.servers.len()).map_err(|e| e.to_string())?;
     for departure in stub.policy().departures() {
@@ -264,20 +265,27 @@ fn run(args: Args) -> Result<(), String> {
                 }
                 Step::Done(Err(failure)) => {
                     println!(";; failed: {failure:?}");
+                    answered = false;
                     break;
                 }
             }
         }
     }
-    Ok(())
+    Ok(answered)
+}
+
+/// The whole program, given the words after its name; the result is the exit status.
+pub(crate) fn run_words(words: impl Iterator<Item = String>) -> u8 {
+    match args(words).and_then(run) {
+        Ok(true) => 0,
+        Ok(false) => 1,
+        Err(message) => {
+            eprintln!("{message}\n{USAGE}");
+            1
+        }
+    }
 }
 
 fn main() -> ExitCode {
-    match args().and_then(run) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{message}\n{USAGE}");
-            ExitCode::FAILURE
-        }
-    }
+    ExitCode::from(run_words(std::env::args().skip(1)))
 }
