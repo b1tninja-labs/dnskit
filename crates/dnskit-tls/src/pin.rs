@@ -9,7 +9,7 @@ use tlskit::tls::Config;
 use tlskit::{Alert, sigverify};
 use tlskit_pki::spki;
 
-use crate::client::LONGEST_WAIT;
+use crate::client::{LONGEST_WAIT, check_server_name};
 use crate::session::Session;
 
 /// A pin: the base64 SHA-256 of a `SubjectPublicKeyInfo`, the text RFC 7469 2.4 and most `DoT` servers publish.
@@ -65,12 +65,14 @@ impl Pin {
     ///
     /// # Errors
     ///
-    /// A message when no connection is made in `timeout` (a day at most), the server shows no usable certificate or fails to sign.
+    /// A message when `server_name` is neither a host name nor an address (a `name:port`, say), when no connection is
+    /// made in `timeout` (a day at most), or when the server shows no usable certificate or fails to sign.
     pub fn observe(
         server: SocketAddr,
         server_name: Option<String>,
         timeout: Duration,
     ) -> Result<Self, String> {
+        check_server_name(server_name.as_deref())?;
         let mut config = Config::builder();
         config.server_name = server_name;
         let config = config

@@ -267,6 +267,17 @@ fn answers(message: &[u8], asked: Option<&(Name, [u8; 4])>) -> bool {
         })
 }
 
+/// Refuse a server name that is neither a host name nor an address. TLS takes a name with a colon for an address and
+/// sends no SNI, so a port in it would pass unnoticed.
+pub(crate) fn check_server_name(name: Option<&str>) -> Result<(), String> {
+    match name {
+        Some(name) if name.contains(':') && name.parse::<IpAddr>().is_err() => Err(format!(
+            "the server name {name:?} is neither a host name nor an address"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// A stub resolver that reaches one server by the protocol `P`.
 pub(crate) struct Client<P: Protocol> {
     stub: StubResolver,
@@ -286,14 +297,7 @@ impl<P: Protocol> Client<P> {
         if pins.is_empty() {
             return Err(Error::Config("at least one pin is needed".into()));
         }
-        // TLS takes a name with a colon for an address and sends no SNI, so a port here would pass unnoticed.
-        if let Some(name) = &server_name {
-            if name.contains(':') && name.parse::<IpAddr>().is_err() {
-                return Err(Error::Config(format!(
-                    "the server name {name:?} is neither a host name nor an address"
-                )));
-            }
-        }
+        check_server_name(server_name.as_deref()).map_err(Error::Config)?;
         let mut config = Config::builder();
         config.server_name = server_name;
         config.alpn = alpn.iter().map(|p| p.to_vec()).collect();

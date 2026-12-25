@@ -1079,6 +1079,19 @@ fn pin_observe_gives_the_pin_of_the_key_that_signs_the_handshake() {
 }
 
 #[test]
+fn pin_observe_refuses_a_server_name_with_a_port() {
+    // TLS would take it for an address, send no SNI and so perhaps be shown another certificate's key.
+    let (server, _seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
+    let observed = Pin::observe(server, Some("dns.example:443".into()), SOON);
+    assert!(
+        matches!(&observed, Err(why) if why.contains("neither a host name nor an address")),
+        "{observed:?}"
+    );
+    // An IPv6 address has colons and is a name TLS knows what to do with.
+    assert_eq!(Pin::observe(server, Some("::1".into()), SOON), Ok(pin()));
+}
+
+#[test]
 fn pin_observe_does_not_panic_on_a_timeout_the_clock_cannot_add() {
     // `Instant::now() + Duration::MAX` overflows; the wait is bounded as `exchange` bounds it.
     let (server, _seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));

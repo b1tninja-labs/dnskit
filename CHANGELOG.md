@@ -159,6 +159,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-tls`: `Pin::observe` refuses a `name:port` server name, as the clients do; it sent no SNI and could report the
+  pin of another certificate.
 - `dnskit-tls`: `exchange` takes an error reply with no question section (REFUSED, SERVFAIL, FORMERR and the like),
   where DoT waited out the timeout and DoH reported that the response did not answer the query; and both transports
   refuse, before connecting, a query shorter than a header or longer than 65535 octets (DoH sent both).
