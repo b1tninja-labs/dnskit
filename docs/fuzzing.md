@@ -1,7 +1,7 @@
 # Fuzzing
 
 dnskit has no dependency, so it carries no `cargo fuzz` / `libfuzzer-sys` target (the crate would be a third-party
-dependency). Two things stand in for it.
+dependency). Std-only tests and a harness stand in for it.
 
 ## What runs in every `cargo test`
 
@@ -16,6 +16,46 @@ Deterministic, seeded mutation corpora, std only (xorshift64*, no clock, no `ran
   2000 mutants of it, and asserts that a deliberate failure (`--selftest-panic`) exits non-zero.
 
 A failure in these is reproducible from the seed and the printed index.
+
+## The saved corpus
+
+Files committed beside the tests and replayed by every `cargo test`. Each records its verdict, so a change in what the
+library says about a saved input fails the run, as does a panic or a broken invariant.
+
+- `crates/dnskit/tests/corpus/{wire,stream,responder,client,zone-text}/<verdict>--<n>.bin`, replayed by
+  `tests/fuzz_replay.rs` through the invariants of `examples/fuzz_stdin.rs` below (`responder` over UDP and TCP). Zone
+  text that loads is also served by a responder and asked about its own names.
+- `crates/dnskit-dnssec/tests/corpus/*.case`, replayed by `tests/hostile_fuzz.rs`: responses mutated from the captured
+  ones, the scenario they replace a response in, and the verdict (`Secure`, `Insecure <reason>`, `Bogus <reason>`,
+  `Indeterminate <reason>`). The replay also applies the oracle of the fuzzer and runs every DNSSEC RDATA parser over
+  the responses.
+
+A verdict that changed on purpose is recorded by writing the corpus again. Remove the old files first, and read the
+differences before committing them: the generator records whatever the library says now.
+
+    DNSKIT_FUZZ_SAVE=$PWD/crates/dnskit/tests/corpus cargo test --release -p dnskit --test fuzz_replay regenerate_corpus -- --ignored
+    DNSKIT_FUZZ_SAVE=$PWD/crates/dnskit-dnssec/tests/corpus cargo test --release -p dnskit-dnssec --test hostile_fuzz regenerate_corpus -- --ignored
+
+An input that once crashed is added by hand under its verdict after the fix.
+
+## The long run
+
+On demand only; no CI job runs it. Overflow checks and debug assertions are switched on so that an optimised build still
+reports them. `DNSKIT_FUZZ_THREADS` defaults to at most 8 and `DNSKIT_FUZZ_SEED` picks the run.
+
+    export CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true
+
+    # codec, stream, responder, client and zone text: mutants of the saved corpus for DNSKIT_FUZZ_SECS
+    DNSKIT_FUZZ_SECS=1500 DNSKIT_FUZZ_OUT=/path/outside/the/repo \
+        cargo test --release -p dnskit --test fuzz_replay long_seeded_run -- --ignored --nocapture
+
+    # the validator: mutated responses, judged against the unmutated answer
+    DNSKIT_FUZZ_SECS=1500 cargo test --release -p dnskit-dnssec --test hostile_fuzz mutated -- --nocapture
+
+The first writes an input that panics, or that runs for more than 30 seconds, to `DNSKIT_FUZZ_OUT` and fails; replay one
+with the harness (`fuzz_stdin MODE FILE`). Which inputs a run reaches depends on how fast each thread goes, so the saved
+file, not the seed, is what reproduces a failure. The second is reproducible by iteration: it prints the seed, and
+`DNSKIT_FUZZ_ONLY=<n>` replays one iteration (a validation that hangs for 60 seconds is named the same way).
 
 ## The external-fuzzer harness: `examples/fuzz_stdin.rs`
 

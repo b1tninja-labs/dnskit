@@ -1,0 +1,9 @@
+$ORIGIN c.test.
+$TTL 60
+@ NS ns
+ns A 192.0.2.3
+ CH a CNAME b
+b CNAME a
+c CNAME ns
+*.d CNAME c
+e CNAME x.d

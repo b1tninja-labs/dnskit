@@ -1,0 +1,17 @@
+$ORIGIN lab.test.
+$TTL 3600
+@ IN SOA ns hostmaster ( 2026120501 7200 900 1209600 300 )
+@ NS ns
+ns A 192.0.2.53
+a-only A 192.0.2.10
+multi 120 A 192.0.2.11
+multi 120 A 192.0.2.12
+multi 120 A 192.0.2.13
+v6 AAAA 2001:db8::1
+alias 600 CNAME a-only
+alias2 600 CNAME alias
+loop1 60 CNAME loop2
+l¿ıp2 60 CNAME loop1
+gone 60 CNAME nothing-here
+away 60 CNAME www.elsewhere.test.
+ma

@@ -1,0 +1,9 @@
+$ORIGIN c.test.
+$TTL 60
+@ SOA ns h 1 2 3 4 5
+@ NS ns
+ns A 192.0.2.1
+b  TYPE41 CNAME a
+c CNAME ns
+*.d CNAME c
+e CNAME x.d

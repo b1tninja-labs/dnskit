@@ -1,0 +1,4 @@
+$ORIGIN  CLASS1 x.test.
+$TTL 60
+@ NS ns
+ns A 192.0.2.1

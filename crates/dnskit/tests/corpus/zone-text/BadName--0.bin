@@ -1,0 +1,3 @@
+$ORIGIN x.test.
+$TTL 60
+@ SOA ns .0.2.1

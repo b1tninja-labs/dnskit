@@ -1,0 +1,7 @@
+$ORIGIN bad.test.
+$TTL 60
+@ SOA ns h ( 1 2 3 4 5
+@ SOA ns h ( 1 2 3 4 5
+@ SOA ns h ( 1 2 3 4 5
+@ SOA ns h ( 1 2 3 4 5
+@ SOA ns h ( 1 2 3 4 5

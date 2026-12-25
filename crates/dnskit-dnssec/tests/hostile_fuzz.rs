@@ -7,8 +7,11 @@
 //! unless the answer is what the unmutated Secure answer was. See `tests/common/hostile.rs` for the oracle.
 //!
 //! The default run is a few hundred iterations. `DNSKIT_FUZZ_ITERS=50000 cargo test --release --test hostile_fuzz`
-//! is a real pass. `DNSKIT_FUZZ_SEED` changes the run, and `DNSKIT_FUZZ_ONLY=<n>` replays iteration `n` with its mutations
-//! printed.
+//! is a real pass; `DNSKIT_FUZZ_SECS` ends it after that long instead of at the count. `DNSKIT_FUZZ_SEED` changes the run,
+//! and `DNSKIT_FUZZ_ONLY=<n>` replays iteration `n` with its mutations printed.
+//!
+//! `tests/corpus` holds mutated responses that were saved with their verdicts; `the_saved_corpus_replays` runs them in
+//! every `cargo test`, and `regenerate_corpus` (ignored) writes them again. See `docs/fuzzing.md`.
 
 #![allow(
     clippy::too_many_lines,
@@ -21,14 +24,21 @@ mod common;
 mod hostile;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use common::capture::{CAPTURE_TIME, keys_of};
 use common::name;
-use dnskit::wire::{Rdata, Type};
-use dnskit_dnssec::{TrustAnchors, Validated, ValidationError, root_anchors};
+use dnskit::wire::{Message, Rdata, Type};
+use dnskit_dnssec::{
+    Dnskey, Ds, Nsec, Nsec3, Nsec3Param, Rrsig, TrustAnchors, Validated, ValidationError,
+    canonical_rdata, root_anchors,
+};
 use hostile::{
     Net, Rng, Run, ask, base_seed, cname_chain, iterations, judge, mutate_response, only_iteration,
     outcome_word, to_hex, unsigned_answer, validator, workers,
@@ -261,6 +271,48 @@ struct Finding {
     responses: Vec<(hostile::Key, String)>,
 }
 
+/// The responses that replace captured ones, by question.
+type Responses = Vec<(hostile::Key, Vec<u8>)>;
+
+/// The scenario's network with one or two of the responses it asks for mutated, what was done, and the new responses.
+fn mutated_net(base: &Baseline, rng: &mut Rng) -> (Net, Vec<String>, Responses) {
+    let mut net = base.net.clone();
+    let mut log = Vec::new();
+    let mut changed = Responses::new();
+    let targets = if rng.chance(20) { 2 } else { 1 };
+    for _ in 0..targets {
+        let k = rng.pick(&base.asked).clone();
+        let original = net.get(&k).cloned().unwrap_or_default();
+        log.push(format!("response to {} type {}:", k.0, k.1));
+        if let Some(bytes) = mutate_response(&original, rng, &mut log) {
+            changed.push((k.clone(), bytes.clone()));
+            net.put_for(k, bytes);
+        }
+    }
+    (net, log, changed)
+}
+
+/// Every DNSSEC RDATA parser over every record of a response; a parse either succeeds or is refused.
+fn parse_records(bytes: &[u8]) {
+    let Ok(m) = Message::decode(bytes) else {
+        return;
+    };
+    for r in m.answers.iter().chain(&m.authority).chain(&m.additional) {
+        let _ = Rrsig::from_rdata(&r.rdata);
+        if let Ok(key) = Dnskey::from_rdata(&r.rdata) {
+            assert_eq!(Dnskey::from_bytes(&key.to_rdata()).as_ref(), Ok(&key));
+            let _ = key.key_tag();
+        }
+        let _ = Ds::from_rdata(&r.rdata);
+        if let Ok(nsec) = Nsec::from_rdata(&r.rdata) {
+            let _ = nsec.types.types();
+        }
+        let _ = Nsec3::from_rdata(&r.rdata);
+        let _ = Nsec3Param::from_rdata(&r.rdata);
+        let _ = canonical_rdata(&r.rdata);
+    }
+}
+
 /// One iteration. Returns what it saw, or a finding.
 fn one(
     iteration: usize,
@@ -273,19 +325,7 @@ fn one(
     let idx = iteration % scenarios.len();
     let (scn, base) = (&scenarios[idx], &bases[idx]);
     let mut rng = Rng::new(seed.wrapping_add((iteration as u64).wrapping_mul(0x9E37_79B9)));
-    let mut net = base.net.clone();
-    let mut log = Vec::new();
-    let mut changed: Vec<(hostile::Key, String)> = Vec::new();
-    let targets = if rng.chance(20) { 2 } else { 1 };
-    for _ in 0..targets {
-        let k = rng.pick(&base.asked).clone();
-        let original = net.get(&k).cloned().unwrap_or_default();
-        log.push(format!("response to {} type {}:", k.0, k.1));
-        if let Some(bytes) = mutate_response(&original, &mut rng, &mut log) {
-            changed.push((k.clone(), to_hex(&bytes)));
-            net.put_for(k, bytes);
-        }
-    }
+    let (mut net, log, changed) = mutated_net(base, &mut rng);
     if changed.is_empty() {
         return (None, Vec::new());
     }
@@ -296,13 +336,16 @@ fn one(
     let mut report = |what: String| problems.push(what);
     if verbose {
         eprintln!("scenario: {}\nmutations: {log:#?}", scn.name);
-        for (k, h) in &changed {
-            eprintln!("{k:?}: {h}");
+        for (k, b) in &changed {
+            eprintln!("{k:?}: {}", to_hex(b));
         }
     }
     // Warm caches first in one run in five; a poisoned cache is checked in another.
     let mode = rng.below(5);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
+        for (_, bytes) in &changed {
+            parse_records(bytes);
+        }
         let mut v = validator(scn.anchor.build());
         if mode == 0 {
             let clean = ask(&base.net, &mut v, scn.qname, scn.qtype, 5);
@@ -420,7 +463,7 @@ fn findings_of(
     iteration: usize,
     scn: &Scenario,
     log: &[String],
-    changed: &[(hostile::Key, String)],
+    changed: &[(hostile::Key, Vec<u8>)],
     problems: Vec<String>,
 ) -> Vec<Finding> {
     problems
@@ -430,7 +473,10 @@ fn findings_of(
             scenario: scn.name,
             what,
             mutations: log.to_vec(),
-            responses: changed.to_vec(),
+            responses: changed
+                .iter()
+                .map(|(k, b)| (k.clone(), to_hex(b)))
+                .collect(),
         })
         .collect()
 }
@@ -439,20 +485,29 @@ fn findings_of(
 fn mutated_responses_never_validate_as_something_they_are_not() {
     let scenarios = scenarios();
     let bases: Vec<Baseline> = scenarios.iter().map(baseline).collect();
-    let total = iterations(600);
+    let secs = std::env::var("DNSKIT_FUZZ_SECS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    let total = iterations(if secs.is_some() { usize::MAX } else { 600 });
     let seed = base_seed(0x00D5_5EC5);
     let stats = Mutex::new(Stats::default());
     let only = only_iteration();
     let strict = std::env::var("DNSKIT_FUZZ_STRICT").is_ok();
     let started = std::time::Instant::now();
     let threads = if only.is_some() { 1 } else { workers() };
+    // The iteration each worker is on, for the watchdog.
+    let running: Vec<Mutex<Option<(usize, std::time::Instant)>>> =
+        (0..threads).map(|_| Mutex::new(None)).collect();
+    let live = AtomicUsize::new(threads);
     std::thread::scope(|scope| {
-        for w in 0..threads {
+        for (w, slot) in running.iter().enumerate() {
             let (scenarios, bases, stats) = (&scenarios, &bases, &stats);
+            let live = &live;
             scope.spawn(move || {
                 let mut i = w;
-                while i < total {
+                while i < total && secs.is_none_or(|s| started.elapsed().as_secs() < s) {
                     if only.is_none_or(|o| o == i) {
+                        *slot.lock().unwrap() = Some((i, std::time::Instant::now()));
                         let (seen, findings) =
                             one(i, seed, scenarios, bases, only.is_some(), strict);
                         let mut st = stats.lock().unwrap();
@@ -470,11 +525,27 @@ fn mutated_responses_never_validate_as_something_they_are_not() {
                             }
                         }
                         st.findings.extend(findings);
+                        *slot.lock().unwrap() = None;
                     }
                     i += threads;
                 }
+                live.fetch_sub(1, Ordering::Relaxed);
             });
         }
+        // A validation that never returns cannot be stopped from outside: name it and end the process.
+        scope.spawn(|| {
+            while live.load(Ordering::Relaxed) > 0 {
+                for slot in &running {
+                    if let Some((i, began)) = *slot.lock().unwrap() {
+                        if began.elapsed() > Duration::from_secs(60) {
+                            eprintln!("HANG: DNSKIT_FUZZ_SEED={seed} DNSKIT_FUZZ_ONLY={i}");
+                            std::process::exit(3);
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
     });
     let st = stats.into_inner().unwrap();
     eprintln!(
@@ -628,4 +699,144 @@ fn a_failing_case_replays_the_same_way() {
     assert_eq!(make(), make());
     let (out, _) = make();
     assert!(out.iter().flatten().any(|b| *b != original));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The saved corpus.
+//
+// A file of `tests/corpus` is lines: `scenario <name>`, `expect <verdict>`, and one `response <name> <type> <hex>` for
+// each response that replaces the captured one.
+
+fn corpus_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
+}
+
+/// The security or error of a result, with the reason's variant: `Secure`, `Insecure OptOut`, `Bogus Expired`.
+fn verdict(r: &Result<Validated, ValidationError>) -> String {
+    let debug = match r {
+        Ok(v) => format!("{:?}", v.security),
+        Err(e) => format!("{e:?}"),
+    };
+    let words: Vec<&str> = debug
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .take(2)
+        .collect();
+    words.join(" ")
+}
+
+/// One saved case: a fresh validator, no junk, the captured network with these responses.
+fn replay(
+    scn: &Scenario,
+    base: &Baseline,
+    responses: &[(hostile::Key, Vec<u8>)],
+) -> Result<Validated, ValidationError> {
+    let mut net = base.net.clone();
+    for (k, bytes) in responses {
+        parse_records(bytes);
+        net.put_for(k.clone(), bytes.clone());
+    }
+    let mut v = validator(scn.anchor.build());
+    let run = ask(&net, &mut v, scn.qname, scn.qtype, 1);
+    assert!(run.distinct <= 64, "{}: over the query budget", scn.name);
+    run.result.expect("the validation ends")
+}
+
+#[test]
+fn the_saved_corpus_replays() {
+    let scenarios = scenarios();
+    let bases: Vec<Baseline> = scenarios.iter().map(baseline).collect();
+    let mut paths: Vec<_> = fs::read_dir(corpus_dir())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "case"))
+        .collect();
+    paths.sort();
+    let mut covered = BTreeSet::new();
+    let mut wrong = Vec::new();
+    for path in &paths {
+        let text = fs::read_to_string(path).unwrap();
+        let (mut name, mut expect, mut responses) = ("", "", Vec::new());
+        for line in text.lines() {
+            match line.split_once(' ').unwrap_or((line, "")) {
+                ("scenario", rest) => name = rest,
+                ("expect", rest) => expect = rest,
+                ("response", rest) => {
+                    let f: Vec<&str> = rest.split(' ').collect();
+                    let k = (f[0].to_string(), f[1].parse().unwrap());
+                    responses.push((k, common::hex(f[2])));
+                }
+                _ => panic!("{}: {line}", path.display()),
+            }
+        }
+        let i = scenarios.iter().position(|s| s.name == name).unwrap();
+        covered.insert(i);
+        let got = replay(&scenarios[i], &bases[i], &responses);
+        if verdict(&got) != expect {
+            wrong.push(format!(
+                "{}: expected {expect}, got {}",
+                path.display(),
+                verdict(&got)
+            ));
+        }
+        if let Some(why) = judge(&bases[i].result, &got, scenarios[i].anchor.anchored()) {
+            wrong.push(format!("{}: {why}", path.display()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(covered.len(), scenarios.len(), "a scenario has no case");
+}
+
+/// Write the corpus into `DNSKIT_FUZZ_SAVE`: the first mutant that gives each scenario each verdict, and the first that
+/// makes each kind of mutation. A mutant the oracle objects to is not saved. Deterministic.
+#[test]
+#[ignore = "writes the corpus; run by hand with DNSKIT_FUZZ_SAVE"]
+fn regenerate_corpus() {
+    let dir = PathBuf::from(std::env::var("DNSKIT_FUZZ_SAVE").expect("DNSKIT_FUZZ_SAVE"));
+    fs::create_dir_all(&dir).unwrap();
+    let scenarios = scenarios();
+    let bases: Vec<Baseline> = scenarios.iter().map(baseline).collect();
+    let mut by_scenario = BTreeSet::new();
+    let mut by_mutation = BTreeSet::new();
+    let mut numbers = vec![0usize; scenarios.len()];
+    for i in 0..60_000usize {
+        let idx = i % scenarios.len();
+        let (scn, base) = (&scenarios[idx], &bases[idx]);
+        let mut rng = Rng::new(0x0C0F_F0C0 + i as u64);
+        let (_, log, changed) = mutated_net(base, &mut rng);
+        if changed.is_empty() || changed.iter().map(|c| c.1.len()).sum::<usize>() > 2048 {
+            continue;
+        }
+        let got = replay(scn, base, &changed);
+        let word = verdict(&got);
+        let kind: String = log
+            .get(1)
+            .map(|l| l.chars().filter(char::is_ascii_alphabetic).collect())
+            .unwrap_or_default();
+        let new_for_scenario = by_scenario.insert((idx, word.clone()));
+        let new_for_mutation = by_mutation.insert(kind);
+        if !(new_for_scenario || new_for_mutation)
+            || judge(&base.result, &got, scn.anchor.anchored()).is_some()
+        {
+            continue;
+        }
+        let mut text = format!("scenario {}\nexpect {word}\n", scn.name);
+        for ((name, qtype), bytes) in &changed {
+            let _ = writeln!(text, "response {name} {qtype} {}", to_hex(bytes));
+        }
+        let slug: String = scn
+            .name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_lowercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let file = format!("{}-{:03}.case", slug.trim_end_matches('-'), numbers[idx]);
+        fs::write(dir.join(file), text).unwrap();
+        numbers[idx] += 1;
+    }
 }

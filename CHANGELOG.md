@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A saved fuzz corpus with recorded verdicts for message decoding, TCP framing, the responder, the client parser, zone
+  text and the validator, replayed by `cargo test`, and a long seeded run on demand (`docs/fuzzing.md`).
 - `docs/dnssec-usage.md`: the DANE section reads the TLSA table per candidate base domain (RFC 7672 section 2.2.3: the
   unexpanded name is tried when the expanded one yields no Secure TLSA RRset; DANE does not apply only when no candidate
   does) and lists the preconditions and inherent limits: non-empty anchors, the clock, replay, Opt-Out, source checks

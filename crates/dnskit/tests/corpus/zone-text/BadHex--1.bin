@@ -1,0 +1,5 @@
+$ORIGIN e.test.
+$TTL 60
+u TYPE65280 \# 3  CNAME 010203
+_s._tcp SRV 1 2 3 ns
+@ MX 0 .

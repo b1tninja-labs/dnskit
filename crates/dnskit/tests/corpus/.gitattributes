@@ -1,0 +1,2 @@
+# Corpus files are exact octets: no line-ending conversion, whatever core.autocrlf says.
+* -text

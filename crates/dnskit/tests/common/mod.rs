@@ -260,7 +260,7 @@ fn compressed_rdata(response: bool) -> Vec<u8> {
 }
 
 /// One mutation of `buf`, chosen and parameterised by `rng`.
-fn mutate(buf: &mut Vec<u8>, rng: &mut XorShift) {
+pub fn mutate(buf: &mut Vec<u8>, rng: &mut XorShift) {
     let len = buf.len();
     match rng.below(8) {
         // Flip one bit.

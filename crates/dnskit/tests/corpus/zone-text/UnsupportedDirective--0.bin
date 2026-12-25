@@ -1,0 +1,3 @@
+$ORIGIN bad.test.
+$TTL 60
+$INCLUDE other.zone

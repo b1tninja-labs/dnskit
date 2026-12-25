@@ -1,0 +1,9 @@
+$ORIGIN e.test.
+$TTL 60
+@ SOA ns h 1 2 3 4 5
+@ NS ns
+ns A 192.0.2.1
+\000\. A 192.0.2.4
+a\ b TXT a\;b "c\"d" ; comment
+u TYPE65280 \# 3 010203
+_s._tcp SRV JB
