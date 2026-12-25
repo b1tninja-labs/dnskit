@@ -115,6 +115,13 @@ $ dnskit answer --zone bad.zone --check
 error: zone file `bad.zone`: line 5: UnsupportedDirective("$INCLUDE")
 ```
 
+A finding about the zone as a whole, such as a missing SOA, has no line to name and says `zone:` in its place:
+
+```text
+$ dnskit answer --zone nosoa.zone --check
+error: zone file `nosoa.zone`: zone: lab.test. SOA: there is no SOA record at the zone origin
+```
+
 ## Changelog
 
 - **0.1.1:** built against `dnskit` 0.1.1; builds on Rust 1.85. **0.1.0:** `decode`, `encode-query`, `answer` (zone text

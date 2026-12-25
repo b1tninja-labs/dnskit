@@ -278,13 +278,43 @@ impl ZoneError {
     }
 }
 
+impl fmt::Display for ZoneErrorKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::MissingSoa => f.write_str("there is no SOA record at the zone origin"),
+            Self::MultipleSoa => {
+                f.write_str("there is more than one SOA record at the zone origin")
+            }
+            Self::SoaNotAtApex => f.write_str("an SOA record is only allowed at the zone origin"),
+            Self::CnameWithOtherData => {
+                f.write_str("a CNAME cannot share its name with other records")
+            }
+            Self::MultipleCname => f.write_str("a name cannot have more than one CNAME"),
+            Self::OutOfZone => f.write_str("the name is not in the zone"),
+            Self::DelegationNotSupported => {
+                f.write_str("NS records below the zone origin (a delegation) are not supported")
+            }
+            Self::TtlOutOfRange(ttl) => write!(f, "the TTL {ttl} is above {}", Ttl::MAX),
+            Self::TtlMismatch { existing, found } => write!(
+                f,
+                "the records of one set have different TTLs, {existing} and {found}"
+            ),
+            Self::DuplicateRecord => f.write_str("the record is there twice"),
+            Self::InvalidType => f.write_str("a record of this type cannot be stored in a zone"),
+            Self::BadRdata(why) => write!(f, "bad RDATA: {why}"),
+            Self::RrsetTooLarge => f.write_str("the record set does not fit in one TCP message"),
+            Self::TooManyNodes => write!(f, "the zone has more than {MAX_NODES} names"),
+        }
+    }
+}
+
 impl fmt::Display for ZoneError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let t = self
             .rtype
             .mnemonic()
             .map_or_else(|| format!("TYPE{}", self.rtype.0), str::to_owned);
-        write!(f, "{} {t}: {:?}", self.owner, self.kind)
+        write!(f, "{} {t}: {}", self.owner, self.kind)
     }
 }
 

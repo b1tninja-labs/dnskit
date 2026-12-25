@@ -166,9 +166,18 @@ pub struct TextError {
 impl fmt::Display for TextError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.line == 0 {
-            write!(f, "zone: {:?}", self.kind)
+            f.write_str("zone: ")?;
         } else {
-            write!(f, "line {}: {:?}", self.line, self.kind)
+            write!(f, "line {}: ", self.line)?;
+        }
+        match &self.kind {
+            TextErrorKind::Zone(e) => write!(f, "{e}"),
+            // At line 0 these two are about the text as a whole.
+            TextErrorKind::NoOrigin if self.line == 0 => f.write_str("there is no $ORIGIN line"),
+            TextErrorKind::InputTooLarge => {
+                write!(f, "the input is longer than {MAX_INPUT_LEN} octets")
+            }
+            kind => write!(f, "{kind:?}"),
         }
     }
 }

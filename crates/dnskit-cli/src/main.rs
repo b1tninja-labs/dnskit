@@ -54,7 +54,7 @@ COMMANDS
                    --rd        set the recursion-desired flag in the query
                    --hex       print the reply as hex only, ready for `dnskit decode -`
                    --check     only load the zone: print its warnings and a summary, exit 0, or exit 1 with the
-                               line number of the first problem
+                               first problem and its line number (none for one about the whole zone)
 
 EXIT STATUS
     0 success, 1 bad input (the message does not decode), 2 bad command line

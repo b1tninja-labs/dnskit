@@ -221,8 +221,25 @@ fn bad_zone_file_exits_one_with_a_line_number() {
         assert!(err.contains("line 5"), "{err}");
         assert!(err.contains("$INCLUDE"), "{err}");
     }
+    // A finding about the zone as a whole has no line to name, and says so in words.
     let no_soa = zone_file("nosoa.zone", b"$ORIGIN z.test.\n$TTL 5\nx A 192.0.2.1\n");
-    assert_clean_failure(&answer(&no_soa, &["--check"]), 1);
+    let o = answer(&no_soa, &["--check"]);
+    assert_clean_failure(&o, 1);
+    let err = text(&o.stderr);
+    assert!(
+        err.ends_with(
+            "nosoa.zone`: zone: z.test. SOA: there is no SOA record at the zone origin\n"
+        ),
+        "{err}"
+    );
+    let empty = zone_file("empty.zone", b"; nothing\n");
+    let o = answer(&empty, &["--check"]);
+    assert_clean_failure(&o, 1);
+    let err = text(&o.stderr);
+    assert!(
+        err.ends_with("empty.zone`: zone: there is no $ORIGIN line\n"),
+        "{err}"
+    );
     assert_clean_failure(&answer("/no/such/zone/file", &["--check"]), 1);
 }
 

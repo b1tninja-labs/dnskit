@@ -159,6 +159,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A zone load error reads as a sentence (`zone: z.test. SOA: there is no SOA record at the zone origin`) where it was a
+  debug dump; `ZoneErrorKind` implements `Display`. `dnskit answer` documents that a finding about the whole zone has
+  no line number.
 - Zone text that starts with a UTF-8 byte order mark loads; it was refused as `line 1: NoOrigin`.
 - `dnskit-tls`: `Pin::observe` refuses a `name:port` server name, as the clients do; it sent no SNI and could report the
   pin of another certificate.
