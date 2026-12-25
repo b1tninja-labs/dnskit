@@ -16,7 +16,7 @@ the records. The exit status is 0 for an answer (Secure or Insecure) and 2 for B
 The DoH transport of the example is `dnskit_tls::DohClient::exchange` (see "Over DoT or DoH" below), a dev-dependency
 of the crate. The example trusts the first key it sees (`Pin::observe`) unless `--pin BASE64` is given, and checks the
 handshake signature either way. That is fit for a test tool and not for a program: pin the key. The helper in
-`tests/live_support/mod.rs` only reads the URL and keeps the tape of messages. It also backs backs `tests/live_interop.rs`, which validates nine real names and is ignored because
+`tests/live_support/mod.rs` only reads the URL and keeps the tape of messages. It also backs `tests/live_interop.rs`, which validates nine real names and is ignored because
 it needs the network and the answers move:
 
     cargo test -p dnskit-dnssec --test live_interop -- --ignored --nocapture

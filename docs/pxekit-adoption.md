@@ -242,7 +242,7 @@ ports 67, 68 and 4011 only (its `-p` loop; `scripts/capture-hyperv.md` filter ta
 expected to retry over TCP (`server.rs`, `hostile.amplify`). UEFI's DNS protocols allow UDP only (`src.uefi-dns`
 above), and what the HTTP Boot driver does on TC is **not stated** in anything read. A firmware that is UDP-only, or
 ignores TC, would fail on a truncated reply with no way to recover. For a boot host with a few A records and a
-`.test` name the reply is far below the bound (a bare `boot.lab.test` A query is 30 octets; the bound is then 150),
+`.test` name the reply is far below the bound (a bare `boot.lab.test` A query is 31 octets; the bound is then 155),
 so the risk is a zone with many A records for one name or a long SOA, not the one-record case. Rules for pxekit: keep
 the generated zone to one name with one A record; make `amplification_multiple` an explicit `[dns]` key only if the
 capture shows trouble (`Config` is public); and treat the capture as the test for TC handling. Do not call

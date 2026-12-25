@@ -67,13 +67,28 @@ One `Responder` is built once from a `ZoneSet` and shared (`&Responder`; `handle
 ### UDP
 
     loop {
-        let (len, peer) = socket.recv_from(&mut buf)?;     // buf: 65535 octets
+        let (len, peer) = match socket.recv_from(&mut buf) {   // buf: 65535 octets
+            Ok(received) => received,
+            Err(e) => {                                        // not fatal: see "A receive error" below
+                log(&e);
+                if e.kind() != io::ErrorKind::ConnectionReset {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                continue;
+            }
+        };
         let ctx = RequestContext { transport: Transport::Udp, peer_is_unicast: is_unicast(peer) };
         match responder.handle(&buf[..len], &ctx) {
-            Reply::Send(bytes) => { socket.send_to(&bytes, peer)?; }
-            Reply::Drop(_reason) => {}                     // send nothing
+            Reply::Send(bytes) => {
+                if let Err(e) = socket.send_to(&bytes, peer) {
+                    log(&e);                                   // this reply is lost; keep serving
+                }
+            }
+            Reply::Drop(_reason) => {}                         // send nothing
         }
     }
+
+`log` and `is_unicast` are the caller's functions.
 
 - `RequestContext::udp()` is the same thing with the peer taken as unicast. Use the struct form when the caller
   knows better; `peer_is_unicast` is the caller's job because the library never sees an address.
@@ -96,26 +111,40 @@ One `Responder` is built once from a `ZoneSet` and shared (`&Responder`; `handle
 
 One `stream::Reassembler` per connection, fed with whatever each `read` returns:
 
+    // One connection: `stream` is the TcpStream, `peer` its address, `idle` the caller's idle timeout.
     let mut re = Reassembler::new(MAX_REQUEST);            // refuses longer messages before buffering any body
-    let mut last_whole = now();
-    loop {
-        // wait for readable, or for the idle deadline `last_whole + idle`, whichever is first
-        let n = stream.read(&mut buf)?;                    // 0 = peer closed (re.is_idle() says if it was mid-message)
+    let mut buf = [0u8; 4096];
+    let mut last_whole = Instant::now();
+    stream.set_write_timeout(Some(idle))?;                 // bounds one call only: see "Write deadline"
+    'connection: loop {
+        let left = idle.saturating_sub(last_whole.elapsed());
+        if left.is_zero() {
+            break;                                         // idle: no whole message for `idle`
+        }
+        stream.set_read_timeout(Some(left))?;
+        let n = match stream.read(&mut buf) {
+            Ok(0) => break,                                // peer closed (re.is_idle() says if it was mid-message)
+            Ok(n) => n,
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => continue,
+            Err(_) => break,
+        };
         let mut input = &buf[..n];
         loop {
             match re.next_message(&mut input) {
                 Ok(Some(request)) => {
-                    last_whole = now();                    // RFC 7766 6.2.3: reset on a WHOLE message only
-                    let ctx = RequestContext { transport: Transport::Tcp, peer_is_unicast: .. };
-                    if let Reply::Send(bytes) = responder.handle(&request, &ctx) {
-                        stream.write_all(&stream::frame(&bytes)?)?;   // prefix and message in one write
+                    last_whole = Instant::now();           // RFC 7766 6.2.3: reset on a WHOLE message only
+                    let ctx = RequestContext { transport: Transport::Tcp, peer_is_unicast: is_unicast(peer) };
+                    match responder.handle(&request, &ctx) {
+                        Reply::Send(bytes) => stream.write_all(&stream::frame(&bytes)?)?, // prefix and message in one write
+                        Reply::Drop(_reason) => break 'connection,
                     }
                 }
                 Ok(None) => break,                         // need more octets
-                Err(_) => return close(stream),            // sticky: framing is lost, close the connection
+                Err(_) => break 'connection,               // sticky: framing is lost, close the connection
             }
         }
     }
+    let _ = stream.shutdown(Shutdown::Write);
 
 - `RequestContext::tcp()` is the unicast shorthand. A TCP `Reply::Send` is not cut to the UDP limit and is not subject
   to the amplification cap (the handshake proved the address).
