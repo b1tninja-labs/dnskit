@@ -320,7 +320,6 @@ fn one(
     scenarios: &[Scenario],
     bases: &[Baseline],
     verbose: bool,
-    strict: bool,
 ) -> (Option<(usize, &'static str, Run)>, Vec<Finding>) {
     let idx = iteration % scenarios.len();
     let (scn, base) = (&scenarios[idx], &bases[idx]);
@@ -401,18 +400,7 @@ fn one(
         None => report(format!("the validation did not end in {} sends", run.sends)),
         Some(result) => {
             if let Some(why) = judge(&base.result, result, scn.anchor.anchored()) {
-                // Defect 1 (see `a_signer_above_the_anchor_is_bogus_not_insecure`): with an anchor below the root, a
-                // signer or zone owner above it ends as Insecure(NoTrustAnchor). Left out of the default run so the rest
-                // of the fuzzing is not drowned in it; `strict` puts it back.
-                let known = matches!(
-                    result,
-                    Ok(v) if v.security
-                        == dnskit_dnssec::Security::Insecure(dnskit_dnssec::InsecureReason::NoTrustAnchor)
-                ) && !matches!(scn.anchor, Anchor::Root)
-                    && why.starts_with("downgrade");
-                if strict || !known {
-                    report(why);
-                }
+                report(why);
             }
             if let Ok(v) = result {
                 if v.queries > 64 {
@@ -433,10 +421,7 @@ fn one(
     if run.elapsed > Duration::from_secs(10) {
         report(format!("took {:?}", run.elapsed));
     }
-    // Defect 2 (`a_duplicated_dnskey_poisons_the_zone_cache`): a duplicated record in a validly signed DNSKEY set is kept
-    // in the cache and trips the key-tag limit of every later question. Left out of the default run unless strict.
-    let duplicated = log.iter().any(|l| l.starts_with("duplicate record"));
-    if let (Some(after), Ok(base_ok), true) = (&after, &base.result, strict || !duplicated) {
+    if let (Some(after), Ok(base_ok)) = (&after, &base.result) {
         match after.result.as_ref() {
             Some(Ok(got)) => {
                 if hostile::content(got) != hostile::content(base_ok)
@@ -492,7 +477,6 @@ fn mutated_responses_never_validate_as_something_they_are_not() {
     let seed = base_seed(0x00D5_5EC5);
     let stats = Mutex::new(Stats::default());
     let only = only_iteration();
-    let strict = std::env::var("DNSKIT_FUZZ_STRICT").is_ok();
     let started = std::time::Instant::now();
     let threads = if only.is_some() { 1 } else { workers() };
     // The iteration each worker is on, for the watchdog.
@@ -508,8 +492,7 @@ fn mutated_responses_never_validate_as_something_they_are_not() {
                 while i < total && secs.is_none_or(|s| started.elapsed().as_secs() < s) {
                     if only.is_none_or(|o| o == i) {
                         *slot.lock().unwrap() = Some((i, std::time::Instant::now()));
-                        let (seen, findings) =
-                            one(i, seed, scenarios, bases, only.is_some(), strict);
+                        let (seen, findings) = one(i, seed, scenarios, bases, only.is_some());
                         let mut st = stats.lock().unwrap();
                         st.iterations += 1;
                         match seen {
@@ -625,9 +608,8 @@ fn the_unmutated_scenarios_end_as_documented() {
         ("debian NXDOMAIN (NSEC3)", vec!["secure"]),
         ("com NXDOMAIN (NSEC3 Opt-Out)", vec!["insecure"]),
         ("root NXDOMAIN (NSEC)", vec!["secure"]),
-        // A DS question answered at an insecure delegation is Bogus today (see hostile_limits.rs, the ignored BUG test).
-        ("ao DS (insecure delegation)", vec!["secure", "bogus"]),
-        ("google.com DS (Opt-Out)", vec!["insecure", "bogus"]),
+        ("ao DS (insecure delegation)", vec!["secure"]),
+        ("google.com DS (Opt-Out)", vec!["insecure"]),
         ("dnssec-failed.org A (bogus chain)", vec!["bogus"]),
         ("unsigned CNAME chain", vec!["insecure"]),
         ("unsigned CNAME chain cut short", vec!["insecure"]),
