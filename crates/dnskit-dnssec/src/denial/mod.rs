@@ -52,7 +52,7 @@
 //!   taken, the weaker claim. RFC 5155 section 8.2 says nothing of flags that differ.
 //! - NSEC3 iterations above [`DenialConfig::max_nsec3_iterations`] make a proof that holds [`Denial::IterationsTooHigh`],
 //!   not a refusal: RFC 9276 section 3.2 allows an insecure answer, and section 4 asks that this limit also be the
-//!   SERVFAIL limit. The proof is still checked within the hash budget, so that an unrelated record of the zone cannot
+//!   SERVFAIL limit, which it is not here (`docs/rfc-map.md`, "Departure from RFC 9276"). The proof is still checked within the hash budget, so that an unrelated record of the zone cannot
 //!   stand for it (RFC 5155 section 8); a proof that does not hold stays Bogus. If one hash at the count costs more
 //!   than the whole budget, nothing can be hashed, and the answer is `IterationsTooHigh` only for a name that is the
 //!   zone's own apex, where no other zone can hold it. Below the apex a delegation could hide a Secure child, and a
@@ -103,14 +103,18 @@ pub struct DenialConfig {
     pub max_records: usize,
     /// The most NSEC3 iterations accepted: 50, the design's limit. More is [`Denial::IterationsTooHigh`], answered
     /// before any name is hashed. RFC 9276 section 3.2 lets a validator treat any count above 0 as insecure, and
-    /// section 4 asks that the point where it does so equal the point where it answers SERVFAIL; a caller that has a
-    /// SERVFAIL threshold should set both to the same number.
+    /// section 4 asks that the point where it does so equal the point where it answers SERVFAIL. This field and
+    /// [`DenialConfig::hash_budget`] cannot be set to make the two one count, because the budget fails at a count that
+    /// depends on how many names a proof hashes. A caller who wants SERVFAIL from this limit on treats
+    /// [`InsecureReason::Nsec3Iterations`](crate::InsecureReason::Nsec3Iterations) as SERVFAIL (`docs/rfc-map.md`,
+    /// "Departure from RFC 9276").
     pub max_nsec3_iterations: u16,
     /// The most SHA-1 invocations one proof may make: 16384. A name costs the iteration count plus one, so at the
     /// default limit the deepest name (127 labels) and its wildcard cost under 7000. Running out is
     /// [`InvalidProof::HashBudget`]. A name error hashes at least three names, so over [`DenialConfig::max_nsec3_iterations`]
-    /// the answer is Insecure only up to 5460 iterations and refused from 5461 (a wildcard answer hashes one name: up to
-    /// 16383); RFC 9276 section 3.2 allows SERVFAIL for any count above 0, and RFC 5155 section 10.3 caps a count at 2500.
+    /// the answer is Insecure at most up to 5460 iterations and refused from 5461, earlier for a name further below its
+    /// closest encloser (a wildcard answer hashes one name: up to 16383); RFC 9276 section 3.2 allows SERVFAIL for any
+    /// count above 0, and RFC 5155 section 10.3 caps a count at 2500.
     /// The budget does not scale with the count on purpose: that would let the zone's signer set the work. Raise it with
     /// `max_nsec3_iterations` if a zone in that range must be validated.
     pub hash_budget: u32,

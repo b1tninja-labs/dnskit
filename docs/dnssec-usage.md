@@ -231,7 +231,8 @@ attacker with a signed record of an ancestor once the work it would have to do e
 (16384 SHA-1 invocations per proof, `ValidatorConfig::denial`):
 
 - From 5461 iterations an honest NXDOMAIN, and a no data answer synthesised from a wildcard, are Bogus (SERVFAIL, as
-  RFC 9276 section 3.2 allows): such a proof hashes at least three names, each costing the count plus one. A denial that
+  RFC 9276 section 3.2 allows): such a proof hashes at least three names, each costing the count plus one. A name further
+  below its closest encloser hashes more and is Bogus at a lower count. A denial that
   hashes one name (no data at an existing name, a delegation without a DS, a wildcard answer) is still Insecure.
 - From 16384 iterations a single hash is over the budget, and every denial below the apex is Bogus: those above, no data
   answers, a genuine insecure delegation (the absence of a DS) and so everything below it, DS questions, and wildcard
@@ -239,8 +240,8 @@ attacker with a signed record of an ancestor once the work it would have to do e
   stay Secure.
 
 Such zones are outside what the RFCs allow: RFC 5155 section 10.3 caps a count at 2500 even for a 4096-bit key and
-RFC 9276 section 3.2 recommends 0. The budget stays as it is, since one that grew with the count would hand the work to
-whoever signs the zone. A caller who must resolve such a zone raises `hash_budget` and `max_nsec3_iterations` together
+RFC 9276 section 3.1 requires 0 of a zone that uses NSEC3. The budget stays as it is, since one that grew with the
+count would hand the work to whoever signs the zone. A caller who must resolve such a zone raises `hash_budget` and `max_nsec3_iterations` together
 (`DenialConfig { hash_budget, max_nsec3_iterations, .. }` in `ValidatorConfig::denial`), accepting that one hostile
 response can cost that many hashes, and sizing `Limits` for it.
 
@@ -264,8 +265,8 @@ response can cost that many hashes, and sizing `Limits` for it.
   the name is no delegation (a no data answer or a name error) holds at any count and is Secure, as RFC 5155
   sections 8.6 and 8.9 have it; only a delegation without a DS (a matching record with the NS bit) is
   `Insecure(Nsec3Iterations)`. Data without signatures below a name that is no delegation is Bogus at any count. All of
-  this holds only while `hash_budget` pays for the proof: a name error is Bogus from 5461 iterations and every denial
-  below the apex from 16384 (see "Operational limits that fail closed").
+  this holds only while `hash_budget` pays for the proof: a name error is Bogus from 5461 iterations or fewer and every
+  denial below the apex from 16384 (see "Operational limits that fail closed").
 - Per validation: 64 queries, 32 signature verifications, 2 keys per tag, 8 RRSIGs per RRset, 16 DNSKEYs, 8 DS records
   (identical ones count once), 256 records per RRset, 8 CNAME links. Reaching one is Bogus with its `Limit` reason.
 - Only class IN. NXNAME is refused as a query type. A question the stub answers by itself (a local name) is an error from

@@ -114,13 +114,15 @@ hash of the name); the signature only shows that the count was not altered (RFC 
 
 "Insecure above the limit for a proof that holds" has a second edge, the hash budget (`DenialConfig::hash_budget`, 16384
 SHA-1 invocations per proof). A name costs the count plus one, and a name error hashes the name, each ancestor up to the
-closest encloser, and the wildcard: at least three names. So a name error in a genuine zone is Insecure for counts from
-51 to 5460 and Bogus (`HashBudget`, SERVFAIL, which RFC 9276 section 3.2 allows) from 5461, where three names cost more
-than the budget; a wildcard answer hashes one name and is Insecure up to 16383, refused from 16384. The budget is left
-as it is. RFC 5155 section 10.3 caps a count at 2500 even for a 4096-bit key, and RFC 9276 section 3.2 recommends
+closest encloser, and the wildcard: at least three names. So a name error for a name one label below the apex of a
+genuine zone is Insecure for counts from 51 to
+5460 and Bogus (`HashBudget`, SERVFAIL, which RFC 9276 section 3.2 allows) from 5461, where three names cost more
+than the budget (a deeper name turns Bogus at a lower count); a wildcard answer hashes one name and is Insecure up to 16383, refused from 16384. The budget is left
+as it is. RFC 5155 section 10.3 caps a count at 2500 even for a 4096-bit key, and RFC 9276 section 3.2 allows
 treating anything above 0 as insecure or failing it, so a zone in the range 5461 to 16383 is outside what either RFC
 allows, and a budget that grew with the count would hand the work factor to whoever signs the zone, which is what it
-is there to stop. A caller who wants a different edge changes `hash_budget` and `max_nsec3_iterations` together
+is there to stop. That Insecure turns into Bogus at a different count than `max_nsec3_iterations` departs from
+RFC 9276 section 4 (`docs/rfc-map.md`, "Departure from RFC 9276"). A caller who wants a different edge changes `hash_budget` and `max_nsec3_iterations` together
 (`docs/dnssec-usage.md`, "Operational limits that fail closed").
 
 Two consequences of "only a proof that holds is Insecure" are worth stating. A direct DS question over

@@ -85,11 +85,49 @@ verified erratum changes the code or a test.
 | RFC 4035 | as above | none on 3.1.3, 5.2, 5.3.4, 5.4 | which NSEC records a response carries (3.1.3), referrals and the parent-side DS proof (5.2), the wildcard expansion (5.3.4), the denial rules and the ignored NSEC and RRSIG bits (5.4); appendix A (zone) and B (responses) as test vectors |
 | RFC 6840 | as above | none on 4.1 to 4.4 | ancestor-delegation and DNAME records deny nothing below them (4.1), ANY (4.2), the CNAME bit (4.3), the delegation proof needs NS (4.4) |
 | RFC 5155 | as above | 3441 (applied: the no data answer for an empty non-terminal under an Opt-Out span carries the closest provable encloser proof, read in full for 7.2.3; the text it gives for 8.5 is cut off by the tool and stays unread), 3544 (applied: base32hex), 4622 (server side only), 4993 reported (a stray A record in appendix A, not relied on) | the hash (5), Opt-Out (6, 9.2), the validator rules (8.1 to 8.9), appendix A (zone) and B (responses) as test vectors |
-| RFC 9276 (BCP 236) | Best Current Practice, current; updates RFC 5155 | 1 verified (7104, 2.2, typo); 1 rejected (8090, 7.2, a dead link) | validators may treat iterations above 0 as insecure and must verify the signature first (3.2); one threshold for insecure and SERVFAIL (4) |
+| RFC 9276 (BCP 236) | Best Current Practice, current; updates RFC 5155 | 1 verified (7104, 2.2, typo); 1 rejected (8090, 7.2, a dead link) | validators may treat iterations above 0 as insecure and must verify the signature first (3.2); one threshold for insecure and SERVFAIL (4), which dnskit does not meet: see "Departure from RFC 9276" below |
 | RFC 9824 | Proposed Standard, current; updates RFC 4034, 4035 | none | compact denial: a matching NSEC or NSEC3 whose bit map may hold NXNAME (2, 3, 4, 7.1), the answer is no data and the response code is not authenticated (8) |
 | RFC 7129 | Informational, current | 9261 (applied: the next hashed owner name in 5.6 is `117GERCP...`, used corrected) | the NSEC3 examples of 5.5 and 5.6 and the hashes of appendix C |
 | RFC 4592 | Proposed Standard, current | none on 3.3.1 | closest encloser and source of synthesis |
 | RFC 4648 | Proposed Standard, current | not read for errata | base32hex alphabet (7) and its vectors (10) |
+
+## Departure from RFC 9276: where Insecure turns into SERVFAIL
+
+Read on 2026-12-25 through `rfc_read`, `rfc_info` and `rfc_errata`: sections 3 and 4. Neither erratum on file (7104,
+verified, on 2.2; 8090, rejected, on 7.2) touches them.
+
+**What the RFC asks.** Section 3.2 lets a validator answer insecure, or SERVFAIL, for NSEC3 iterations above 0, and
+requires the NSEC3 signature to be verified before an insecure answer. Section 4 says validators SHOULD set the count
+above which a zone is treated as insecure to the same count at which they begin returning SERVFAIL, because the range
+between the two is open to an attacker in the middle as if the zone were unsigned. Section 3.2 also says a validator
+answering insecure or SERVFAIL for such a parameter, after validating it, SHOULD send Extended DNS Error 27.
+
+**What dnskit does** (`crates/dnskit-dnssec`, default `DenialConfig`). Two separate limits decide, so the two points
+differ:
+
+- `max_nsec3_iterations` (50): above it a proof that holds is `Insecure(Nsec3Iterations)`. A direct DS question is the
+  exception: a proof that the name is no delegation stays Secure.
+- `hash_budget` (16384 SHA-1 invocations per proof): a proof that costs more is Bogus. Each name hashed costs the count
+  plus one, so the count at which this happens depends on the proof. A name error hashes the name, each ancestor down to
+  the closest encloser, and the wildcard: three names for a name one label below the apex (Bogus from 5461 iterations),
+  five for three labels below (from 3276), and 127 for 125 labels below `ex` (from 129). From 16384 one hash is over the
+  budget, and every denial below the apex is Bogus, as is the proof for a wildcard answer and for an absent DS. The
+  apex's own no data answer stays `Insecure(Nsec3Iterations)`.
+
+So a count of 51 or more can be Insecure where section 4 would have the validator either still authenticate or already
+fail. Extended DNS Error 27 is not sent: the validator returns a verdict, not a DNS response, and `dnskit` only names
+the option code.
+
+**Settings.** No pair of values gives one count below which every proof is Secure and above which every proof is Bogus:
+the budget is per proof and proofs hash different numbers of names. `max_nsec3_iterations = u16::MAX` does remove the
+Insecure range, since no count is then over the limit: an honest proof is Secure while the budget pays for it and Bogus
+once it does not. The point of failure still varies with the proof, and the validator then hashes at any count up to the
+budget instead of answering early.
+
+**For a caller.** Treating `Security::Insecure(InsecureReason::Nsec3Iterations)` as SERVFAIL moves the point of failure
+down to `max_nsec3_iterations`, and the caller can attach Extended DNS Error 27 there. It is not quite the same as a
+threshold inside the validator: the DS answers that stay Secure (above) are not caught, and an answer through a CNAME
+chain reports the first Insecure reason only, so an earlier link that is Insecure for another reason hides this one.
 
 ## Documents checked for status and **not built** (see `PLAN.md`)
 
