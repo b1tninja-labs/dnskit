@@ -1,0 +1,8 @@
+$ORIGI TYPE1 N d.test.
+$TTL 60
+@ SOA ns h 1 2 3 4 5
+@ NS ns.child
+child NS ns.child
+$ORIGIN bad.test.
+ns.child A 192.0.2.3
+grand.child NS elsewhere.

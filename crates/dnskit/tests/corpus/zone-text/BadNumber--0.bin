@@ -1,0 +1,4 @@
+$ORIGIN c.test.
+$TTL 60
+@ SOA ns h 1 2 3 4á5
+@ NS  A 192.0.2.1

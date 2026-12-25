@@ -80,7 +80,7 @@ rp TYPE17 \\# 14 026e73036c616204746573740000
     z
 }
 
-fn responder() -> Responder {
+pub(crate) fn responder() -> Responder {
     let zone = text::parse(lab_zone_text().as_bytes())
         .unwrap_or_else(|e| panic!("harness bug: the built-in lab zone does not load: {e}"));
     let mut set = ZoneSet::new();
@@ -295,7 +295,7 @@ fn run_client(data: &[u8]) {
     let _ = pending.check(&server, Transport::Tcp, data);
 }
 
-fn run_mode(mode: &str, data: &[u8]) {
+pub(crate) fn run_mode(mode: &str, data: &[u8]) {
     match mode {
         "wire" => run_wire(data),
         "stream" => run_stream(data),
@@ -344,7 +344,7 @@ fn reply_to(r: &Responder, request: &[u8]) -> Vec<u8> {
     }
 }
 
-fn seed_corpus(dir: &Path) -> io::Result<()> {
+pub(crate) fn seed_corpus(dir: &Path) -> io::Result<()> {
     if !dir.is_dir() {
         return Err(io::Error::other(format!(
             "{} is not an existing directory",

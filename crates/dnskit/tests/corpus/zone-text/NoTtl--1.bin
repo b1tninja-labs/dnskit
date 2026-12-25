@@ -1,0 +1,4 @@
+$ORIGIN x.test.
+@ SOA ns h ( 1 2 3 4 5 )
+@ NS ns
+ns A 192.0.2.1

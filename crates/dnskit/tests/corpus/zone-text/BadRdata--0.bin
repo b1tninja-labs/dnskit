@@ -1,0 +1,7 @@
+$ORIGIN c.test.
+$TTL 60
+@ SOA ns h 1 2 3 4 5
+@ NS  \# 3 010203
+_s._tcp SRV 1 2 3 ns
+@ MX 0 .
+a„õsá‚ÓÁ

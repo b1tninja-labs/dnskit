@@ -1,0 +1,42 @@
+$ORIGIN lab.test.
+$TTL 3600
+@ IN SOA ns hostmaster ( 2026120501 7200 900 1209600 300 )
+@ NS ns
+ns A 192.0.2.53
+a-only A 192.0.2.10
+multi 120 A 192.0.2.11
+multi 120 A 192.0.2.12
+multi 120 A 192.0.2.13
+v6 AAAA 2001:db8::1
+alias 600 CNAME a-only
+alias2 600 CNAME alias
+loop1 60 CNAME loop2
+loop2 60 CNAME loop1
+gone 60 CNAME nothing-here
+away 60 CNAME www.elsewhere.test.
+mail MX 10 mx
+mail MX 20 mx
+mx A 192.0.2.25
+mx AAAA 2001:db8::25
+leaf.a.b.c A 192.0.2.99
+MixedCase A 192.0.2.77
+note TXT "hello world" plain "say \"hi\""
+_sip._udp SRV 0 1 5060 mx
+_443._tcp TLSA 3 1 1 ( abababababababababababababababab
+    ab abababababababababababababababab )
+rp TYPE17 \# 14 026e73036c616204746573740000
+mid 3600 TXT "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+mid 3600 TXT "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+mid 3600 TXT "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+mid2 3600 TXT "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+mid2 3600 TXT "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+mid2 3600 TXT "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+mid2 3600 TXT "`ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+mid2 3600 TXT "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+mid2 3600 TXT "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+big 3600 TXT "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+big 3600 TXT "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+big 3600 TXT "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+big 3600 TXT "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+big 3600 TXT "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee@ NS ns
+ns A 192.0.2.1

@@ -1,0 +1,8 @@
+$ORIGIN w.test.
+$TTL 1h
+ 1 ; serial
+ 2h 3m 4w 5d )
+* TXT "any"
+*ósub 5 A 192.0.2.2
+sub.sub AAAA ::1
+ns A 192.0.2.1
