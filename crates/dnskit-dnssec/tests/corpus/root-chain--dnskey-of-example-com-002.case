@@ -1,3 +1,3 @@
 scenario root chain, DNSKEY of example.com
-expect Bogus DnssecStripped
+expect Bogus(DnssecStripped { name: Name(example.com.) }) asked=2 sends=2
 response example.com. 43 d03881a00001000100000001076578616d706c6503636f6d00002b0001c00c002b000100015180002409430d02c988ec423e3880eb8dd8a46fe06ca230ee23f35b578d64e78b29c3e1c83d245a00002904d0000080000000

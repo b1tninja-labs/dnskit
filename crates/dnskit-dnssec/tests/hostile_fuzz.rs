@@ -687,14 +687,16 @@ fn a_failing_case_replays_the_same_way() {
 // The saved corpus.
 //
 // A file of `tests/corpus` is lines: `scenario <name>`, `expect <verdict>`, and one `response <name> <type> <hex>` for
-// each response that replaces the captured one.
+// each response that replaces the captured one. `by-hand/` below it holds cases added by hand, which regeneration leaves
+// alone. `MANIFEST` lists every case with its number of responses, so that a missing file or line fails the run.
 
 fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
 }
 
-/// The security or error of a result, with the reason's variant: `Secure`, `Insecure OptOut`, `Bogus Expired`.
-fn verdict(r: &Result<Validated, ValidationError>) -> String {
+/// The security or error of a result, with the reason's variant: `Secure`, `Insecure OptOut`, `Bogus Expired`. What
+/// regeneration picks cases by.
+fn outcome(r: &Result<Validated, ValidationError>) -> String {
     let debug = match r {
         Ok(v) => format!("{:?}", v.security),
         Err(e) => format!("{e:?}"),
@@ -707,12 +709,25 @@ fn verdict(r: &Result<Validated, ValidationError>) -> String {
     words.join(" ")
 }
 
+/// What a case records: for an answer its security, kind, number of records, how long it may be kept and the queries it
+/// took; for an error all of it; and the distinct questions asked and messages sent.
+fn verdict(run: &Run) -> String {
+    let result = match run.result.as_ref().expect("the validation ends") {
+        Ok(v) => format!(
+            "{} {:?} records={} ttl={} queries={}",
+            outcome(&Ok(v.clone())),
+            v.kind,
+            v.records.len(),
+            v.ttl_cap,
+            v.queries
+        ),
+        Err(e) => format!("{e:?}"),
+    };
+    format!("{result} asked={} sends={}", run.distinct, run.sends)
+}
+
 /// One saved case: a fresh validator, no junk, the captured network with these responses.
-fn replay(
-    scn: &Scenario,
-    base: &Baseline,
-    responses: &[(hostile::Key, Vec<u8>)],
-) -> Result<Validated, ValidationError> {
+fn replay(scn: &Scenario, base: &Baseline, responses: &[(hostile::Key, Vec<u8>)]) -> Run {
     let mut net = base.net.clone();
     for (k, bytes) in responses {
         parse_records(bytes);
@@ -721,22 +736,54 @@ fn replay(
     let mut v = validator(scn.anchor.build());
     let run = ask(&net, &mut v, scn.qname, scn.qtype, 1);
     assert!(run.distinct <= 64, "{}: over the query budget", scn.name);
-    run.result.expect("the validation ends")
+    run
+}
+
+/// The cases in the corpus, generated and hand-added, by their path below it.
+fn cases(dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for sub in ["", "by-hand/"] {
+        let entries = match fs::read_dir(dir.join(sub)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => panic!("corpus/{sub}: {e}"),
+        };
+        for path in entries.map(|e| e.unwrap().path()) {
+            if path.extension().is_some_and(|e| e == "case") {
+                let name = path.file_name().unwrap().to_string_lossy();
+                out.push((format!("{sub}{name}"), path));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The `MANIFEST` line of a case.
+fn manifest_line(name: &str, text: &str) -> String {
+    let responses = text.lines().filter(|l| l.starts_with("response ")).count();
+    format!("{name} responses={responses}")
 }
 
 #[test]
 fn the_saved_corpus_replays() {
     let scenarios = scenarios();
     let bases: Vec<Baseline> = scenarios.iter().map(baseline).collect();
-    let mut paths: Vec<_> = fs::read_dir(corpus_dir())
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|e| e == "case"))
+    let manifest = fs::read_to_string(corpus_dir().join("MANIFEST")).expect("corpus/MANIFEST");
+    let listed: BTreeSet<String> = manifest.lines().map(str::to_string).collect();
+    let found: BTreeSet<String> = cases(&corpus_dir())
+        .iter()
+        .map(|(name, path)| manifest_line(name, &fs::read_to_string(path).unwrap()))
         .collect();
-    paths.sort();
+    let missing: Vec<_> = listed.difference(&found).collect();
+    let unlisted: Vec<_> = found.difference(&listed).collect();
+    assert!(
+        missing.is_empty() && unlisted.is_empty(),
+        "corpus/MANIFEST: listed and not there {missing:#?}, there and not listed {unlisted:#?}"
+    );
     let mut covered = BTreeSet::new();
     let mut wrong = Vec::new();
-    for path in &paths {
+    for (_, path) in &cases(&corpus_dir()) {
         let text = fs::read_to_string(path).unwrap();
         let (mut name, mut expect, mut responses) = ("", "", Vec::new());
         for line in text.lines() {
@@ -751,17 +798,16 @@ fn the_saved_corpus_replays() {
                 _ => panic!("{}: {line}", path.display()),
             }
         }
+        assert!(!responses.is_empty(), "{}: no response", path.display());
         let i = scenarios.iter().position(|s| s.name == name).unwrap();
         covered.insert(i);
-        let got = replay(&scenarios[i], &bases[i], &responses);
-        if verdict(&got) != expect {
-            wrong.push(format!(
-                "{}: expected {expect}, got {}",
-                path.display(),
-                verdict(&got)
-            ));
+        let run = replay(&scenarios[i], &bases[i], &responses);
+        let got = verdict(&run);
+        if got != expect {
+            wrong.push(format!("{}: expected {expect}, got {got}", path.display()));
         }
-        if let Some(why) = judge(&bases[i].result, &got, scenarios[i].anchor.anchored()) {
+        let result = run.result.expect("the validation ends");
+        if let Some(why) = judge(&bases[i].result, &result, scenarios[i].anchor.anchored()) {
             wrong.push(format!("{}: {why}", path.display()));
         }
     }
@@ -770,12 +816,18 @@ fn the_saved_corpus_replays() {
 }
 
 /// Write the corpus into `DNSKIT_FUZZ_SAVE`: the first mutant that gives each scenario each verdict, and the first that
-/// makes each kind of mutation. A mutant the oracle objects to is not saved. Deterministic.
+/// makes each kind of mutation. A mutant the oracle objects to is not saved. The `.case` files there are removed first,
+/// those under `by-hand/` are kept, and `MANIFEST` lists both. Deterministic.
 #[test]
 #[ignore = "writes the corpus; run by hand with DNSKIT_FUZZ_SAVE"]
 fn regenerate_corpus() {
     let dir = PathBuf::from(std::env::var("DNSKIT_FUZZ_SAVE").expect("DNSKIT_FUZZ_SAVE"));
     fs::create_dir_all(&dir).unwrap();
+    for (name, path) in cases(&dir) {
+        if !name.starts_with("by-hand/") {
+            fs::remove_file(path).unwrap();
+        }
+    }
     let scenarios = scenarios();
     let bases: Vec<Baseline> = scenarios.iter().map(baseline).collect();
     let mut by_scenario = BTreeSet::new();
@@ -789,20 +841,23 @@ fn regenerate_corpus() {
         if changed.is_empty() || changed.iter().map(|c| c.1.len()).sum::<usize>() > 2048 {
             continue;
         }
-        let got = replay(scn, base, &changed);
-        let word = verdict(&got);
+        let run = replay(scn, base, &changed);
+        // A mutant the oracle objects to counts for nothing: the next one with its outcome is still wanted.
+        let got = run.result.as_ref().expect("the validation ends");
+        if judge(&base.result, got, scn.anchor.anchored()).is_some() {
+            continue;
+        }
+        let word = outcome(got);
         let kind: String = log
             .get(1)
             .map(|l| l.chars().filter(char::is_ascii_alphabetic).collect())
             .unwrap_or_default();
-        let new_for_scenario = by_scenario.insert((idx, word.clone()));
+        let new_for_scenario = by_scenario.insert((idx, word));
         let new_for_mutation = by_mutation.insert(kind);
-        if !(new_for_scenario || new_for_mutation)
-            || judge(&base.result, &got, scn.anchor.anchored()).is_some()
-        {
+        if !(new_for_scenario || new_for_mutation) {
             continue;
         }
-        let mut text = format!("scenario {}\nexpect {word}\n", scn.name);
+        let mut text = format!("scenario {}\nexpect {}\n", scn.name, verdict(&run));
         for ((name, qtype), bytes) in &changed {
             let _ = writeln!(text, "response {name} {qtype} {}", to_hex(bytes));
         }
@@ -821,4 +876,10 @@ fn regenerate_corpus() {
         fs::write(dir.join(file), text).unwrap();
         numbers[idx] += 1;
     }
+    let mut manifest = String::new();
+    for (name, path) in cases(&dir) {
+        let text = fs::read_to_string(path).unwrap();
+        let _ = writeln!(manifest, "{}", manifest_line(&name, &text));
+    }
+    fs::write(dir.join("MANIFEST"), manifest).unwrap();
 }

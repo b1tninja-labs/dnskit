@@ -17,7 +17,7 @@ use dnskit::client::{MAX_CNAME_CHAIN, Outcome, Pending, Query, Response, Transpo
 use dnskit::server::{Config, Reply, RequestContext, Responder};
 use dnskit::stream::{Reassembler, StreamError, frame};
 use dnskit::wire::{EncodeOptions, Message, Name, Type};
-use dnskit::zone::{ZoneSet, text};
+use dnskit::zone::{Zone, ZoneSet, text};
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
@@ -252,12 +252,50 @@ fn run_responder(data: &[u8], udp: bool) {
     }
 }
 
+/// Serve a zone the text parsed to, and ask it about its own names: a loaded zone never breaks a reply.
+fn serve_zone(zone: Zone) {
+    let mut names: Vec<_> = zone.nodes().map(|n| n.name().clone()).take(24).collect();
+    let extra: Vec<_> = names
+        .iter()
+        .take(8)
+        .filter_map(|n| Name::from_dotted(&format!("zz.{n}")).ok())
+        .collect();
+    names.extend(extra);
+    let mut set = ZoneSet::new();
+    assert!(set.insert(zone).is_ok(), "a parsed zone does not insert");
+    let r = Responder::new(set, Config::default());
+    for name in names {
+        for qtype in [
+            Type::A,
+            Type::NS,
+            Type::CNAME,
+            Type::SOA,
+            Type::MX,
+            Type::ANY,
+        ] {
+            let q = Query::new(7, name.clone(), qtype)
+                .and_then(|q| q.encode())
+                .expect("a query for a loaded name encodes");
+            for ctx in [RequestContext::udp(), RequestContext::tcp()] {
+                let Reply::Send(reply) = r.handle(&q, &ctx) else {
+                    panic!("a query for {name} {qtype:?} was dropped");
+                };
+                let m = Message::decode(&reply)
+                    .unwrap_or_else(|e| panic!("reply for {name} {qtype:?}: {e:?}"));
+                assert!(m.header.qr && m.header.id == 7, "{name} {qtype:?}");
+            }
+            let Reply::Send(udp) = r.handle(&q, &RequestContext::udp()) else {
+                unreachable!("answered above");
+            };
+            assert!(udp.len() <= 512, "{name} {qtype:?}: {} over UDP", udp.len());
+        }
+    }
+}
+
 fn run_zone_text(data: &[u8]) {
     if let Ok(zone) = text::parse(data) {
-        let _ = zone.nodes().count();
         let _ = zone.negative_ttl();
-        let mut set = ZoneSet::new();
-        assert!(set.insert(zone).is_ok(), "a parsed zone does not insert");
+        serve_zone(zone);
     }
     if let Ok(origin) = Name::from_dotted("lab.test") {
         let _ = text::parse_with_origin(data, &origin);

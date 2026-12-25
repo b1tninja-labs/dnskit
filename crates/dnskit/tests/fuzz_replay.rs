@@ -1,8 +1,9 @@
 //! The saved corpus of `tests/corpus` and the long seeded run that mutates it (`docs/fuzzing.md`).
 //!
 //! `the_saved_corpus_replays` runs in every `cargo test`: each file goes through the invariants of
-//! `examples/fuzz_stdin.rs` (and, for zone text, through a responder serving the zone), and must still get the verdict
-//! its name records. A file is `<mode>/<verdict>--<n>.bin`.
+//! `examples/fuzz_stdin.rs` and must still get the verdict its name records. A file is `<mode>/<verdict>--<n>.bin`;
+//! `by-hand/<mode>/` holds inputs added by hand, which regeneration leaves alone. `MANIFEST` lists every file, so that
+//! one that goes missing fails the run.
 //!
 //! `long_seeded_run` is ignored by default. `regenerate_corpus` writes the corpus again.
 
@@ -12,12 +13,12 @@ mod common;
 mod harness;
 
 use common::{XorShift, fixtures, mutate};
-use dnskit::client::{Query, Response};
-use dnskit::server::{Config, Reply, RequestContext, Responder};
+use dnskit::client::Response;
+use dnskit::server::{Reply, RequestContext};
 use dnskit::stream::Reassembler;
-use dnskit::wire::{Message, Type};
-use dnskit::zone::{ZoneSet, text};
-use std::collections::BTreeMap;
+use dnskit::wire::{Class, Edns, EncodeOptions, Message, Name, Question, Type};
+use dnskit::zone::text;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -42,10 +43,17 @@ fn corpus_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
 }
 
-/// The files of one corpus directory, by name.
-fn load(kind: &str) -> Vec<(String, Vec<u8>)> {
-    let mut out: Vec<_> = fs::read_dir(corpus_dir().join(kind))
-        .unwrap_or_else(|e| panic!("corpus/{kind}: {e}"))
+/// The directory of hand-added inputs, laid out like the corpus itself.
+const BY_HAND: &str = "by-hand";
+
+/// The files of one directory of the corpus, by name; none when the directory is not there.
+fn files_in(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => panic!("{}: {e}", dir.display()),
+    };
+    let mut out: Vec<_> = entries
         .map(|e| {
             let path = e.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -53,6 +61,17 @@ fn load(kind: &str) -> Vec<(String, Vec<u8>)> {
         })
         .collect();
     out.sort();
+    out
+}
+
+/// The inputs of one kind, generated and hand-added, by their path below the corpus.
+fn load(root: &Path, kind: &str) -> Vec<(String, Vec<u8>)> {
+    let mut out = Vec::new();
+    for sub in [kind.to_owned(), format!("{BY_HAND}/{kind}")] {
+        for (name, data) in files_in(&root.join(&sub)) {
+            out.push((format!("{sub}/{name}"), data));
+        }
+    }
     out
 }
 
@@ -64,8 +83,8 @@ fn variant(x: &impl std::fmt::Debug) -> String {
         .collect()
 }
 
-/// What the library says about an input, as a word for a file name.
-fn verdict(kind: &str, data: &[u8]) -> String {
+/// What the library says about an input, in a word: what regeneration picks mutants by.
+fn outcome(kind: &str, data: &[u8]) -> String {
     match kind {
         "wire" => Message::decode(data).map_or_else(|e| variant(&e), |_| "ok".into()),
         "client" => Response::parse(data).map_or_else(|e| variant(&e), |_| "ok".into()),
@@ -84,80 +103,113 @@ fn verdict(kind: &str, data: &[u8]) -> String {
                 }
             }
         }
-        _ => {
-            let r = harness::responder();
-            match r.handle(data, &RequestContext::udp()) {
-                Reply::Drop(why) => format!("drop{}", variant(&why)),
-                Reply::Send(b) => {
-                    let tc = if b[2] & 0x02 == 0 { "" } else { "tc" };
-                    format!("rcode{}{tc}", b[3] & 0x0f)
-                }
+        _ => match harness::responder().handle(data, &RequestContext::udp()) {
+            Reply::Drop(why) => format!("drop{}", variant(&why)),
+            Reply::Send(b) => {
+                let tc = if b[2] & 0x02 == 0 { "" } else { "tc" };
+                format!("rcode{}{tc}", b[3] & 0x0f)
             }
-        }
+        },
     }
 }
 
-/// Serve whatever zone the text parses to, and ask it about its own names: a loaded zone never breaks a reply.
-fn serve_zone(data: &[u8]) {
-    let Ok(zone) = text::parse(data) else {
-        return;
-    };
-    let mut names: Vec<_> = zone.nodes().map(|n| n.name().clone()).take(24).collect();
-    let extra: Vec<_> = names
-        .iter()
-        .take(8)
-        .filter_map(|n| dnskit::wire::Name::from_dotted(&format!("zz.{n}")).ok())
-        .collect();
-    names.extend(extra);
-    let mut set = ZoneSet::new();
-    set.insert(zone).unwrap();
-    let r = Responder::new(set, Config::default());
-    for name in names {
-        for qtype in [
-            Type::A,
-            Type::NS,
-            Type::CNAME,
-            Type::SOA,
-            Type::MX,
-            Type::ANY,
-        ] {
-            let q = Query::new(7, name.clone(), qtype)
-                .and_then(|q| q.encode())
-                .expect("a query for a loaded name encodes");
-            for ctx in [RequestContext::udp(), RequestContext::tcp()] {
-                let Reply::Send(reply) = r.handle(&q, &ctx) else {
-                    panic!("a query for {name} {qtype:?} was dropped");
-                };
-                let m = Message::decode(&reply)
-                    .unwrap_or_else(|e| panic!("reply for {name} {qtype:?}: {e:?}"));
-                assert!(m.header.qr && m.header.id == 7, "{name} {qtype:?}");
-            }
-            let Reply::Send(udp) = r.handle(&q, &RequestContext::udp()) else {
-                unreachable!("answered above");
+/// The response code with the OPT record's bits, the AA and TC flags, and the records in each section.
+fn shape(m: &Message) -> String {
+    let flag = |set: bool, word: &'static str| if set { word } else { "" };
+    format!(
+        "rcode{}{}{}-qd{}an{}ns{}ar{}",
+        m.rcode().0,
+        flag(m.header.aa, "-aa"),
+        flag(m.header.tc, "-tc"),
+        m.questions.len(),
+        m.answers.len(),
+        m.authority.len(),
+        m.additional.len()
+    )
+}
+
+/// What the library says about an input, as recorded in its file name: [`outcome`] and what a success holds.
+fn verdict(kind: &str, data: &[u8]) -> String {
+    let word = outcome(kind, data);
+    match kind {
+        "wire" => Message::decode(data).map_or(word, |m| format!("ok-{}", shape(&m))),
+        "client" => Response::parse(data).map_or(word, |r| {
+            format!(
+                "ok-{}-{}-cname{}addr{}",
+                shape(&r.message),
+                variant(&r.chain),
+                r.cname_chain.len(),
+                r.addresses.len()
+            )
+        }),
+        "zone-text" => text::parse(data).map_or(word, |zone| {
+            let records: usize = zone
+                .nodes()
+                .flat_map(dnskit::zone::Node::rrsets)
+                .map(|set| set.rdata().len())
+                .sum();
+            format!("ok-nodes{}records{records}", zone.nodes().count())
+        }),
+        "stream" => {
+            let Some((head, mut body)) = data.split_at_checked(5) else {
+                return word;
             };
-            assert!(udp.len() <= 512, "{name} {qtype:?}: {} over UDP", udp.len());
+            let mut re = Reassembler::new([64, 512, 65_535][usize::from(head[0]) % 3]);
+            let (mut messages, mut octets) = (0, 0);
+            while let Ok(Some(m)) = re.next_message(&mut body) {
+                messages += 1;
+                octets += m.len();
+            }
+            format!("{word}-messages{messages}octets{octets}")
+        }
+        _ => {
+            let r = harness::responder();
+            let said = |ctx: RequestContext| match r.handle(data, &ctx) {
+                Reply::Drop(why) => format!("drop{}", variant(&why)),
+                Reply::Send(b) => shape(&Message::decode(&b).expect("a reply decodes")),
+            };
+            let udp = said(RequestContext::udp());
+            let tcp = said(RequestContext::tcp());
+            if tcp == udp {
+                udp
+            } else {
+                format!("{udp}-tcp-{tcp}")
+            }
         }
     }
 }
 
 fn run(target: &str, data: &[u8]) {
     harness::run_mode(target, data);
-    if target == "zone-text" {
-        serve_zone(data);
-    }
 }
 
 #[test]
 fn the_saved_corpus_replays() {
     let started = Instant::now();
+    let root = corpus_dir();
+    let manifest = fs::read_to_string(root.join("MANIFEST")).expect("corpus/MANIFEST");
+    let listed: BTreeSet<&str> = manifest.lines().collect();
+    let found: BTreeSet<String> = KINDS
+        .iter()
+        .flat_map(|kind| load(&root, kind))
+        .map(|f| f.0)
+        .collect();
+    let found: BTreeSet<&str> = found.iter().map(String::as_str).collect();
+    let missing: Vec<_> = listed.difference(&found).collect();
+    let unlisted: Vec<_> = found.difference(&listed).collect();
+    assert!(
+        missing.is_empty() && unlisted.is_empty(),
+        "corpus/MANIFEST: listed and missing {missing:#?}, present and not listed {unlisted:#?}"
+    );
     for &(target, kind) in TARGETS {
-        let files = load(kind);
+        let files = load(&root, kind);
         assert!(files.len() >= 8, "corpus/{kind} has {} files", files.len());
-        for (name, data) in files {
+        for (path, data) in files {
+            let name = path.rsplit('/').next().unwrap();
             let expected = name.split("--").next().unwrap();
-            assert_eq!(verdict(kind, &data), expected, "corpus/{kind}/{name}");
+            assert_eq!(verdict(kind, &data), expected, "corpus/{path}");
             let ran = catch_unwind(|| run(target, &data));
-            assert!(ran.is_ok(), "corpus/{kind}/{name} fails as {target}");
+            assert!(ran.is_ok(), "corpus/{path} fails as {target}");
         }
     }
     let elapsed = started.elapsed();
@@ -181,21 +233,71 @@ const ZONES: &[&str] = &[
     "@ A 192.0.2.1\n",
 ];
 
-/// Put the unmutated inputs, then the first two mutants that reach each verdict.
+/// Requests the harness's seeds do not make: zone transfers, which are refused, and an EDNS version that is not spoken.
+fn extra_requests() -> Vec<Vec<u8>> {
+    let name = Name::from_dotted("lab.test").unwrap();
+    let ask = |qtype: Type, version: Option<u8>| {
+        let additional = version
+            .map(|version| {
+                Edns {
+                    udp_payload: 1232,
+                    extended_rcode: 0,
+                    version,
+                    flags: 0,
+                    options: Vec::new(),
+                }
+                .to_record()
+            })
+            .into_iter()
+            .collect();
+        let message = Message {
+            questions: vec![Question {
+                name: name.clone(),
+                qtype,
+                qclass: Class::IN,
+            }],
+            additional,
+            ..Message::default()
+        };
+        message.encode(&EncodeOptions::default()).unwrap().bytes
+    };
+    vec![
+        ask(Type::AXFR, None),
+        ask(Type::IXFR, Some(0)),
+        ask(Type::SOA, Some(1)),
+    ]
+}
+
+/// Put the unmutated inputs, up to three for each verdict, then mutants until each outcome has two files.
 fn select(dir: &Path, kind: &str, seeds: &[Vec<u8>]) {
     let dir = dir.join(kind);
     fs::create_dir_all(&dir).unwrap();
-    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
-    let mut add = |data: &[u8], per_verdict: usize| {
-        let word = verdict(kind, data);
-        let n = seen.entry(word.clone()).or_default();
-        if *n < per_verdict && data.len() <= 4096 {
-            fs::write(dir.join(format!("{word}--{n}.bin")), data).unwrap();
-            *n += 1;
+    for (name, _) in files_in(&dir) {
+        if Path::new(&name).extension().is_some_and(|e| e == "bin") {
+            fs::remove_file(dir.join(name)).unwrap();
         }
+    }
+    let mut outcomes: BTreeMap<String, usize> = BTreeMap::new();
+    let mut verdicts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut add = |data: &[u8], seed: bool| {
+        if data.len() > 4096 {
+            return;
+        }
+        let kept = outcomes.entry(outcome(kind, data)).or_default();
+        if !seed && *kept >= 2 {
+            return;
+        }
+        let word = verdict(kind, data);
+        let n = verdicts.entry(word.clone()).or_default();
+        if seed && *n >= 3 {
+            return;
+        }
+        fs::write(dir.join(format!("{word}--{n}.bin")), data).unwrap();
+        *n += 1;
+        *kept += 1;
     };
     for s in seeds {
-        add(s, 3);
+        add(s, true);
     }
     let mut rng = XorShift::new(SEED);
     for i in 0..200_000 {
@@ -203,12 +305,13 @@ fn select(dir: &Path, kind: &str, seeds: &[Vec<u8>]) {
         for _ in 0..=rng.below(3) {
             mutate_for(kind, &mut data, seeds, &mut rng);
         }
-        add(&data, 2);
+        add(&data, false);
     }
 }
 
-/// Write the corpus into `DNSKIT_FUZZ_SAVE` (`crates/dnskit/tests/corpus` to replace it; remove the old directories
-/// first). Deterministic: the same library gives the same files.
+/// Write the corpus into `DNSKIT_FUZZ_SAVE` (`crates/dnskit/tests/corpus` to replace it): the generated files there
+/// are removed first, those under `by-hand/` are kept, and `MANIFEST` lists both. Deterministic: the same library gives
+/// the same files.
 #[test]
 #[ignore = "writes the corpus; run by hand with DNSKIT_FUZZ_SAVE"]
 fn regenerate_corpus() {
@@ -216,24 +319,26 @@ fn regenerate_corpus() {
     let tmp = dir.join("seed-tmp");
     fs::create_dir_all(&tmp).unwrap();
     harness::seed_corpus(&tmp).unwrap();
-    let seeds = |sub: &str| -> Vec<Vec<u8>> {
-        let mut paths: Vec<_> = fs::read_dir(tmp.join(sub))
-            .unwrap()
-            .map(|e| e.unwrap().path())
-            .collect();
-        paths.sort();
-        paths.iter().map(|p| fs::read(p).unwrap()).collect()
-    };
+    let seeds =
+        |sub: &str| -> Vec<Vec<u8>> { files_in(&tmp.join(sub)).into_iter().map(|f| f.1).collect() };
     for &kind in KINDS {
         let mut s = seeds(kind);
         match kind {
             "wire" | "client" => s.extend(fixtures()),
+            "responder" => s.extend(extra_requests()),
             "zone-text" => s.extend(ZONES.iter().map(|z| z.as_bytes().to_vec())),
             _ => {}
         }
         select(&dir, kind, &s);
     }
     fs::remove_dir_all(&tmp).unwrap();
+    let mut manifest: Vec<String> = KINDS
+        .iter()
+        .flat_map(|kind| load(&dir, kind))
+        .map(|f| f.0 + "\n")
+        .collect();
+    manifest.sort();
+    fs::write(dir.join("MANIFEST"), manifest.concat()).unwrap();
 }
 
 // --- the long run --------------------------------------------------------------------------------------------
@@ -360,7 +465,7 @@ fn long_seeded_run() {
     fs::create_dir_all(&out).unwrap();
     let seeds: Vec<Vec<Vec<u8>>> = TARGETS
         .iter()
-        .map(|&(_, kind)| load(kind).into_iter().map(|f| f.1).collect())
+        .map(|&(_, kind)| load(&corpus_dir(), kind).into_iter().map(|f| f.1).collect())
         .collect();
     let counts: Vec<AtomicU64> = TARGETS.iter().map(|_| AtomicU64::new(0)).collect();
     let slowest: Vec<AtomicU64> = TARGETS.iter().map(|_| AtomicU64::new(0)).collect();

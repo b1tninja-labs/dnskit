@@ -1,3 +1,3 @@
 scenario cloudflare A (ECDSA)
-expect Bogus SignatureInvalid
+expect Bogus(SignatureInvalid { owner: Name(cloudflare.com.), rtype: Type(1), error: NoValidSignature([SignatureFailure { rrsig_index: 2, problem: BadSignature }]) }) asked=2 sends=2
 response cloudflare.com. 1 6c9381a000010003000000000a636c6f7564666c61726503636f6d0000010001c00c000100010000012c0004681084e5c00c000100010000012c0004689085e5c00c002e00010000012c006200010d020000012c6b27f6d86b2537b886c90a636c6f7564666c61726503636f6d004d4dcca056e3a8df6ea4f9a6f152cebe8ad889f8b8d0554eb3ecde50900c676c87518db450a5e18ffbc69d252c6713b879e38484694cae66e03512a3647a5285

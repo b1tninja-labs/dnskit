@@ -1,3 +1,3 @@
 scenario unsigned CNAME chain cut short
-expect Indeterminate LookupFailed
+expect Indeterminate(LookupFailed(NoAnswer { rcode: None })) asked=2 sends=3
 response c1.example.test. 1 000081800001000100000000026331076578616d706c6504746573740000010001c00c000504010000012c0004c0000207
