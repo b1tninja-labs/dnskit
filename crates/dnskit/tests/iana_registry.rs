@@ -2,7 +2,8 @@
 //!
 //! Two parts:
 //!
-//! * always-on tests that hold the code to values pinned here: every constant in `src/wire/codes.rs`, and the numbers
+//! * always-on tests that hold the code to values pinned here (a snapshot of the IANA `dns-parameters` registry,
+//!   `https://www.iana.org/assignments/dns-parameters`, updated 2026-12-07, last compared 2026-12-25): every constant in `src/wire/codes.rs`, and the numbers
 //!   written elsewhere in `src/` (header and EDNS flag bits, EDNS version, label type bits, query and meta types, the
 //!   zone-text type table);
 //! * registry tests that scan `dns-parameters.xml` (std only, no XML crate) and check the same values. They fail when

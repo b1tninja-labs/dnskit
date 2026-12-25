@@ -423,7 +423,7 @@ impl Nsec {
 pub struct Nsec3 {
     /// The hash algorithm (1 is SHA-1).
     pub hash_algorithm: u8,
-    /// The flags; bit 0 is Opt-Out.
+    /// The flags; the least significant bit (the IANA registry's bit 7) is Opt-Out.
     pub flags: u8,
     /// The number of extra hash iterations.
     pub iterations: u16,

@@ -185,8 +185,8 @@ chain reports the first Insecure reason only, so an earlier link that is Insecur
 
 ## Not in the RFC series
 
-The IANA DNS parameter registries (RR types, CLASSes, OPCODEs, RCODEs, EDNS0 option codes, header flags) are not an RFC and
-were not read: `src.iana`. UEFI 2.11 is on disk but not served by a tool; see [sources.md](sources.md). DNS cookie and
+The IANA registries are not RFCs. The numbers the code writes down are held to them by `tests/iana_registry.rs` in
+`crates/dnskit` (`src.iana`) and by the `iana_*` tests of `crates/dnskit-dnssec` and `crates/dnskit-tls`. UEFI 2.11 is on disk but not served by a tool; see [sources.md](sources.md). DNS cookie and
 zone-transfer behaviours are listed above for status only, as are DoT and DoH for the library and the responder.
 
 ## Not read
