@@ -23,20 +23,28 @@ Files committed beside the tests and replayed by every `cargo test`. Each record
 library says about a saved input fails the run, as does a panic or a broken invariant.
 
 - `crates/dnskit/tests/corpus/{wire,stream,responder,client,zone-text}/<verdict>--<n>.bin`, replayed by
-  `tests/fuzz_replay.rs` through the invariants of `examples/fuzz_stdin.rs` below (`responder` over UDP and TCP). Zone
-  text that loads is also served by a responder and asked about its own names.
+  `tests/fuzz_replay.rs` through the invariants of `examples/fuzz_stdin.rs` below (`responder` over UDP and TCP). The
+  verdict of a message or a reply is its response code (with the OPT record's bits), its AA and TC flags and the number
+  of records in each section; a reply over TCP that differs from the one over UDP is recorded too.
 - `crates/dnskit-dnssec/tests/corpus/*.case`, replayed by `tests/hostile_fuzz.rs`: responses mutated from the captured
-  ones, the scenario they replace a response in, and the verdict (`Secure`, `Insecure <reason>`, `Bogus <reason>`,
-  `Indeterminate <reason>`). The replay also applies the oracle of the fuzzer and runs every DNSSEC RDATA parser over
-  the responses.
+  ones, the scenario they replace a response in, and the verdict (for an answer its security, kind, number of records,
+  TTL cap and query count; for a failure the whole error; both with the questions asked and messages sent). The replay
+  also applies the oracle of the fuzzer and runs every DNSSEC RDATA parser over the responses. It runs at the capture
+  time, so what depends on a signature running out before a TTL does is pinned by `tests/signed_cache.rs`, not here.
 
-A verdict that changed on purpose is recorded by writing the corpus again. Remove the old files first, and read the
-differences before committing them: the generator records whatever the library says now.
+Each corpus has a `MANIFEST` of its files (for `.case` files, with the number of responses in each), and the replay
+fails unless the two agree.
+
+A verdict that changed on purpose is recorded by writing the corpus again. The generator removes the files it wrote
+before (`<kind>/*.bin`, or `*.case` at the top of the validator's corpus), never anything under `by-hand/`, and writes
+`MANIFEST`. Read the differences before committing them: it records whatever the library says now.
 
     DNSKIT_FUZZ_SAVE=$PWD/crates/dnskit/tests/corpus cargo test --release -p dnskit --test fuzz_replay regenerate_corpus -- --ignored
     DNSKIT_FUZZ_SAVE=$PWD/crates/dnskit-dnssec/tests/corpus cargo test --release -p dnskit-dnssec --test hostile_fuzz regenerate_corpus -- --ignored
 
-An input that once crashed is added by hand under its verdict after the fix.
+An input that once crashed is added by hand after the fix, under `by-hand/`: `by-hand/<kind>/<verdict>--<n>.bin`, or
+`by-hand/<name>.case`, with its line in `MANIFEST` (the failing replay prints what is missing, and the verdict it got).
+A hand-added file is not renamed by the generator: after a change of verdict, edit its name or `expect` line.
 
 ## The long run
 
@@ -74,7 +82,7 @@ Modes, and what each one aborts on:
 | `stream` | 5 steering octets, then a TCP octet stream | chunking changes what `Reassembler` yields, an error is not sticky, buffering passes the cap, or a yielded message does not frame and reassemble back |
 | `responder-udp` | a request | a reply to fewer than 3 octets or to QR=1, a reply with a wrong ID or QR clear, a reply that neither decodes nor is the bare-header FORMERR, or a reply over the UDP limit (512 without an OPT, else the requestor's payload with a floor of 512, never above `Config::udp_cap`) |
 | `responder-tcp` | a request | the same, without the UDP limit |
-| `zone-text` | master-file text | a panic, or a parsed zone that will not insert into a `ZoneSet` |
+| `zone-text` | master-file text | a panic, a parsed zone that will not insert into a `ZoneSet`, or a query for one of its names that the served zone drops, answers undecodably or answers over UDP with more than 512 octets |
 | `client` | a response | a panic, a CNAME chain over `MAX_CNAME_CHAIN`, more addresses than answers, or a reply from the wrong peer that is not ignored |
 | `all` | any | any of the above |
 
