@@ -88,7 +88,11 @@ fn rdata_text(r: &Rdata) -> String {
                 format!("{usage} {selector} {matching} {}", hex(data))
             }
         }
-        Rdata::Names { names, .. } => names.iter().map(name_text).collect::<Vec<_>>().join(" "),
+        // The zone format has no text for these types, so the names go as their wire octets (RFC 3597 5).
+        Rdata::Names { names, .. } => {
+            let data: Vec<u8> = names.iter().flat_map(Name::as_wire).copied().collect();
+            format!("\\# {} {}", data.len(), hex(&data))
+        }
         Rdata::Opt(opts) => format!("; {} option(s)", opts.len()),
         // RFC 3597 5: the generic presentation form.
         Rdata::Unknown { data, .. } => {
@@ -110,16 +114,37 @@ fn ttl_text(t: Ttl) -> String {
     }
 }
 
+/// The type and RDATA columns of a record. A type the zone format has no text for is written `TYPEnnn` (RFC 3597 5),
+/// with what a person would want to read, its mnemonic and any names, in a comment.
+fn type_and_rdata_text(r: &Rdata) -> String {
+    let t = r.rtype();
+    let generic = matches!(r, Rdata::Names { .. } | Rdata::Unknown { .. });
+    let Some(mnemonic) = t.mnemonic().filter(|_| generic) else {
+        let name = if generic {
+            format!("TYPE{}", t.0)
+        } else {
+            type_text(t)
+        };
+        return format!("{name}\t{}", rdata_text(r));
+    };
+    let mut line = format!("TYPE{}\t{}\t; {mnemonic}", t.0, rdata_text(r));
+    if let Rdata::Names { names, .. } = r {
+        for n in names {
+            let _ = write!(line, " {}", name_text(n));
+        }
+    }
+    line
+}
+
 fn record_line(r: &Record) -> String {
     format!(
-        "{}\t{}\t{}\t{}\t{}",
+        "{}\t{}\t{}\t{}",
         name_text(&r.name),
         ttl_text(r.ttl),
         r.class
             .mnemonic()
             .map_or_else(|| format!("CLASS{}", r.class.0), str::to_string),
-        type_text(r.rtype()),
-        rdata_text(&r.rdata)
+        type_and_rdata_text(&r.rdata)
     )
 }
 
@@ -339,6 +364,70 @@ mod tests {
             data: vec![],
         };
         assert_eq!(rdata_text(&tlsa), "\\# 3 03010a");
+    }
+
+    #[test]
+    fn every_printed_record_reads_back_as_zone_text() {
+        let owner = Name::from_dotted("a.test").unwrap();
+        let mail = Name::from_dotted("Mail.test").unwrap();
+        let sent = [
+            // HINFO, which has a mnemonic the zone format does not take.
+            Rdata::Unknown {
+                rtype: Type(13),
+                data: vec![3, b'c', b'p', b'u', 2, b'o', b's'],
+            },
+            Rdata::Names {
+                rtype: Type(7),
+                names: vec![mail.clone()],
+            },
+            Rdata::Names {
+                rtype: Type(14),
+                names: vec![mail.clone(), mail],
+            },
+            Rdata::Tlsa {
+                usage: 3,
+                selector: 1,
+                matching: 1,
+                data: vec![],
+            },
+        ];
+        let mut m = Message::default();
+        m.header.qr = true;
+        for rdata in &sent {
+            m.answers.push(Record {
+                name: owner.clone(),
+                class: dnskit::wire::Class::IN,
+                ttl: Ttl::from_wire(60),
+                rdata: rdata.clone(),
+            });
+        }
+        let bytes = m
+            .encode(&dnskit::wire::EncodeOptions::default())
+            .unwrap()
+            .bytes;
+        let report = decode_report(&bytes).unwrap();
+        let answers = report
+            .split_once(";; ANSWER\n")
+            .and_then(|(_, rest)| rest.split_once(";; AUTHORITY"))
+            .unwrap()
+            .0;
+        for (line, rdata) in answers.lines().zip(&sent) {
+            let text = format!("$ORIGIN test.\n@ 60 SOA ns h 1 2 3 4 5\n{line}\n");
+            let zone = dnskit::zone::text::parse(text.as_bytes())
+                .unwrap_or_else(|e| panic!("{line}: {e}"));
+            let read: Vec<&Rdata> = zone
+                .node(&owner)
+                .unwrap()
+                .rrsets()
+                .flat_map(dnskit::zone::RrSet::rdata)
+                .collect();
+            assert_eq!(read, [rdata], "{line}");
+        }
+        assert_eq!(answers.lines().count(), sent.len());
+        assert!(
+            answers.contains("TYPE13\t\\# 7 03637075026f73\t; HINFO"),
+            "{answers}"
+        );
     }
 
     #[test]

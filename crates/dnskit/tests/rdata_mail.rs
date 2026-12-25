@@ -203,10 +203,8 @@ fn mail_zone_text_tlsa() {
     }
     let missing = Some(TextErrorKind::MissingRdata("certificate association data"));
     assert_eq!(zone("x TLSA 3 1 1").err(), missing);
-    assert_eq!(
-        zone("x TYPE52 \\# 3 030101").err(),
-        Some(TextErrorKind::BadRdata("TLSA"))
-    );
+    // The wire form allows no association data, and only the generic form can write it (RFC 3597 5).
+    assert_eq!(loaded("x TYPE52 \\# 3 030102", Type::TLSA), tlsa(&[]));
     assert_eq!(
         zone("x TYPE52 \\# 2 0301").err(),
         Some(TextErrorKind::BadRdata("TLSA"))

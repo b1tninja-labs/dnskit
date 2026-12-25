@@ -21,7 +21,7 @@
 //! * RDATA for `SOA`, `NS`, `A`, `AAAA`, `CNAME`, `PTR`, `MX`, `TXT`, `SRV` (RFC 2782) and `TLSA`. TXT strings are bare
 //!   words or `"quoted"` strings with `\"`, `\\`, `\DDD` and `\X` escapes; a quoted string must close on its own line.
 //!   TLSA is three decimal fields, then at least one octet of hex in any number of words, which may split an octet
-//!   (RFC 6698 2.2).
+//!   (RFC 6698 2.2). Only the generic form below can write a TLSA with none.
 //! * The generic syntax of RFC 3597 5: a type written `TYPEnnn` and RDATA written `\# <length> <hex words>`. A type
 //!   this parser has no text for becomes [`Rdata::Unknown`], carried bit-exact; a known type written that way
 //!   (`TYPE1 \# 4 c0000201`) becomes its typed RDATA. `TYPE1` and `CLASS1` also stand for `A` and `IN`. Wire-format
@@ -937,11 +937,11 @@ fn txt_rdata(data: &[u8]) -> Result<Rdata, TextErrorKind> {
     Ok(Rdata::Txt(strings))
 }
 
-/// The SRV (33) or TLSA (52) RDATA of a generic-form record. A TLSA with no association data is refused here as it is
-/// in its own text form.
+/// The SRV (33) or TLSA (52) RDATA of a generic-form record. A TLSA may have no association data here, as on the wire:
+/// its own text form cannot say that, so this is the one way to write it.
 fn mail_rdata(code: u16, data: &[u8]) -> Result<Rdata, TextErrorKind> {
     match (code, data) {
-        (52, [usage, selector, matching, rest @ ..]) if !rest.is_empty() => Ok(Rdata::Tlsa {
+        (52, [usage, selector, matching, rest @ ..]) => Ok(Rdata::Tlsa {
             usage: *usage,
             selector: *selector,
             matching: *matching,
