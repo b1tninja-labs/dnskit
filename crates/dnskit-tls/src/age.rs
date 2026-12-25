@@ -30,7 +30,8 @@ fn u32_at(message: &[u8], at: usize) -> Option<u32> {
 
 /// Take `age` seconds from the TTL of every record, to no less than zero. An SOA in the authority section bounds how
 /// long a negative answer lasts by the smaller of its TTL and its MINIMUM (RFC 2308 5), so its TTL is first lowered
-/// to that. The OPT record's TTL holds flags and is left alone. `None` when the records cannot be walked.
+/// to that. A TTL with the top bit set is read as the large number it is, as the client codec reads it before capping it
+/// (RFC 8767 4). The OPT record's TTL holds flags and is left alone. `None` when the records cannot be walked.
 pub(crate) fn reduce_ttls(message: &mut [u8], age: u32) -> Option<()> {
     let questions = u16_at(message, 4)?;
     let answers = usize::from(u16_at(message, 6)?);
@@ -83,6 +84,17 @@ mod tests {
         let mut expected = message();
         expected[28] = 35;
         assert_eq!(aged, expected);
+    }
+
+    #[test]
+    fn a_ttl_with_the_top_bit_set_is_aged_as_the_large_number_it_is() {
+        // RFC 8767 4, as the client codec reads it: large, then capped, not the zero of RFC 2181 8.
+        for (sent, aged) in [(0x8000_0000_u32, 0x7fff_ffff_u32), (u32::MAX, u32::MAX - 1)] {
+            let mut m = message();
+            m[25..29].copy_from_slice(&sent.to_be_bytes());
+            reduce_ttls(&mut m, 1).unwrap();
+            assert_eq!(m[25..29], aged.to_be_bytes(), "{sent:#x}");
+        }
     }
 
     #[test]
