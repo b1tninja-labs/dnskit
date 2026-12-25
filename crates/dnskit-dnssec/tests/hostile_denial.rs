@@ -453,21 +453,17 @@ fn match_at<'a>(
     records: &[&'a DenialRecord],
     zone: &Name,
     name: &Name,
-    limit: u16,
 ) -> Option<&'a DenialRecord> {
     records.iter().copied().find(|r| match r {
         DenialRecord::Nsec(r) => same_name(&r.owner, name),
-        DenialRecord::Nsec3(r) => {
-            r.rdata.iterations <= limit
-                && nsec3_hash(
-                    name,
-                    r.rdata.hash_algorithm,
-                    r.rdata.iterations,
-                    &r.rdata.salt,
-                )
-                .zip(hash_label_of(&r.owner, zone))
-                .is_some_and(|(h, o)| h.as_slice() == o.as_slice())
-        }
+        DenialRecord::Nsec3(r) => nsec3_hash(
+            name,
+            r.rdata.hash_algorithm,
+            r.rdata.iterations,
+            &r.rdata.salt,
+        )
+        .zip(hash_label_of(&r.owner, zone))
+        .is_some_and(|(h, o)| h.as_slice() == o.as_slice()),
         _ => false,
     })
 }
@@ -481,20 +477,17 @@ fn bitmap_has(r: &DenialRecord, t: Type) -> bool {
 }
 
 /// Whether some counting record covers `name`.
-fn covered(records: &[&DenialRecord], zone: &Name, name: &Name, limit: u16) -> bool {
+fn covered(records: &[&DenialRecord], zone: &Name, name: &Name) -> bool {
     records.iter().any(|r| match r {
         DenialRecord::Nsec(r) => nsec_covers(&r.owner, &r.rdata.next, name),
-        DenialRecord::Nsec3(r) => {
-            r.rdata.iterations <= limit
-                && nsec3_hash(
-                    name,
-                    r.rdata.hash_algorithm,
-                    r.rdata.iterations,
-                    &r.rdata.salt,
-                )
-                .zip(hash_label_of(&r.owner, zone))
-                .is_some_and(|(h, o)| nsec3_covers(&o, &r.rdata.next_hashed, &h))
-        }
+        DenialRecord::Nsec3(r) => nsec3_hash(
+            name,
+            r.rdata.hash_algorithm,
+            r.rdata.iterations,
+            &r.rdata.salt,
+        )
+        .zip(hash_label_of(&r.owner, zone))
+        .is_some_and(|(h, o)| nsec3_covers(&o, &r.rdata.next_hashed, &h)),
         _ => false,
     })
 }
@@ -536,9 +529,26 @@ fn contradiction(
         }
         seen.push((owner, rdata));
     }
-    // Cheap enough to hash with: the oracle does not hash a name 65536 times.
-    let limit = cfg.max_nsec3_iterations.min(150);
-    if let Some(at) = match_at(&live, zone, qname, limit) {
+    // Over the iteration limit the proofs check the records all the same and answer `IterationsTooHigh`. Only a DS
+    // question whose name is shown to be no delegation is still Proven there, so the records count whatever their count.
+    let over_limit = live.iter().any(|r| {
+        matches!(r, DenialRecord::Nsec3(r) if r.rdata.hash_algorithm == 1
+            && r.rdata.next_hashed.len() == 20
+            && r.rdata.iterations > cfg.max_nsec3_iterations)
+    });
+    let no_delegation = matches!(
+        verdict,
+        Denial::Proven(
+            ProofKind::NoDelegation
+                | ProofKind::NxDomain
+                | ProofKind::NoDataEmptyNonTerminal
+                | ProofKind::WildcardNoData
+        )
+    );
+    if over_limit && !(qtype == types::DS && no_delegation) {
+        return Some(format!("{kind:?}, over the iteration limit"));
+    }
+    if let Some(at) = match_at(&live, zone, qname) {
         if kind == ProofKind::NxDomain || kind == ProofKind::WildcardNoData {
             return Some(format!("{kind:?}, though a record matches the name"));
         }
@@ -556,7 +566,7 @@ fn contradiction(
     if kind == ProofKind::NxDomain
         && !chain_below(qname, zone)
             .iter()
-            .any(|a| covered(&live, zone, a, limit))
+            .any(|a| covered(&live, zone, a))
     {
         return Some("NxDomain, though no record covers the name or an ancestor".to_string());
     }
@@ -1075,6 +1085,37 @@ fn the_order_of_covering_records_does_not_decide_opt_out() {
     let a = prove_denial(&zone, &q, Type::MX, &one, &cfg);
     let b = prove_denial(&zone, &q, Type::MX, &two, &cfg);
     assert_eq!(a, b);
+}
+
+#[test]
+fn the_oracle_counts_a_record_over_the_iteration_limit_for_a_ds() {
+    // A zone of one name: its NSEC3 is a ring of one, the next hashed owner name being its own (RFC 5155 section 7.1
+    // step 7), so it covers every hash but the apex's. Over the iteration limit the proof that a DS question's name does
+    // not exist is still checked and stands (`denial`'s documentation), so the oracle must count the record too.
+    let apex = "0p9mhaveqvm6t7vbl5lop2u3t2rp3tom";
+    let zone = n("example.");
+    let records = vec![denial_support::nsec3(
+        apex,
+        "example.",
+        (1, 0, 12),
+        &denial_support::SALT_5155,
+        apex,
+        &[denial_support::NS, denial_support::SOA],
+    )];
+    let q = n("x.example.");
+    let mut cfg = DenialConfig::default();
+    cfg.max_nsec3_iterations = 0;
+    let real = prove_denial(&zone, &q, types::DS, &records, &cfg);
+    assert_eq!(real, Denial::Proven(ProofKind::NxDomain));
+    assert_eq!(
+        contradiction(&zone, &q, types::DS, &records, &cfg, real),
+        None
+    );
+    // Any other question over the limit is Insecure at best, never Proven.
+    assert!(
+        contradiction(&zone, &q, Type::A, &records, &cfg, real).is_some(),
+        "a proof over the limit"
+    );
 }
 
 #[test]
