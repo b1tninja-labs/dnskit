@@ -11,7 +11,9 @@ use dnskit::client::stub::{Failure, Policy};
 use dnskit::stream::{self, Reassembler};
 use dnskit::wire::{Class, EncodeOptions, Message, Name, Rdata, Record, Ttl, Type};
 use dnskit_tls::{DotClient, Error, ExchangeError, Pin, Refusal};
+use tlskit::record::{ContentType, Tls13Sender, Tls13Suite};
 use tlskit::signer::EcdsaSigner;
+use tlskit::tls13::CipherSuite;
 use tlskit::tls13_server::{Server, ServerConfig};
 use tlskit_io::clock::MonotonicClock;
 use tlskit_io::random;
@@ -237,9 +239,9 @@ fn handshake_record(payload: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn dot_gives_up_on_time_when_an_unauthenticated_server_floods_and_does_not_read() {
-    // A TLS 1.2 ServerHello, which nothing authenticates, and then HelloRequests without end: each makes the client
-    // write an alert, and the server never reads one.
+fn dot_gives_up_on_time_when_an_unauthenticated_server_floods() {
+    // A TLS 1.2 ServerHello, which nothing authenticates, and then HelloRequests without end. The client refuses the
+    // first and passes over the rest, so every read succeeds and only its own look at the clock ends the handshake.
     let mut hello = vec![3, 3];
     hello.extend_from_slice(&[0x11; 32]);
     hello.extend_from_slice(&[0, 0xc0, 0x2b, 0, 0, 9, 0, 0x17, 0, 0, 0xff, 1, 0, 1, 0]);
@@ -270,15 +272,103 @@ fn dot_gives_up_on_time_when_an_unauthenticated_server_floods_and_does_not_read(
         deadline: Duration::from_secs(2),
         ..Policy::default()
     };
-    let pin = Pin::of_certificate(&certificate()).unwrap();
-    let mut client = DotClient::new(address, None, vec![pin], policy).unwrap();
-    let started = Instant::now();
-    let end = client.resolve(name("one.example.test"), Type::A).unwrap();
-    let took = started.elapsed();
+    let (ended, end) = mpsc::channel();
+    let client_thread = thread::spawn(move || {
+        let pin = Pin::of_certificate(&certificate()).unwrap();
+        let mut client = DotClient::new(address, None, vec![pin], policy).unwrap();
+        let started = Instant::now();
+        let got = client.resolve(name("one.example.test"), Type::A).unwrap();
+        ended.send((got, started.elapsed())).unwrap();
+    });
+    // A client that never looks at the clock reads this flood for as long as it lasts.
+    let (got, took) = end.recv_timeout(PATIENT).expect("the client gives up");
     done.send(()).unwrap();
     server.join().unwrap();
-    assert!(end.is_err(), "{end:?}");
+    client_thread.join().unwrap();
+    assert!(got.is_err(), "{got:?}");
     assert!(took < Duration::from_secs(10), "took {took:?}");
+}
+
+#[test]
+fn dot_gives_up_on_time_when_the_pinned_server_asks_for_key_updates_and_reads_none() {
+    // After the query, KeyUpdates that each ask for one back, and nothing is read: the client's answers fill the
+    // socket until a write of its own blocks. The records are made here, since the server engine asks for one KeyUpdate
+    // at a time.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (done, finished) = mpsc::channel::<()>();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let key::PrivateKey::P256(key) = key::from_pem(KEY).unwrap() else {
+            panic!("a P-256 key");
+        };
+        let config = ServerConfig {
+            certificate_chain: vec![certificate()],
+            cipher_suites: vec![CipherSuite::AES_128_GCM_SHA256],
+            ..ServerConfig::default()
+        };
+        let inputs = random::server_inputs(&config.groups).unwrap();
+        let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
+        let mut driver =
+            TcpDriver::new(server, stream.try_clone().unwrap(), MonotonicClock::new()).unwrap();
+        driver.handshake(PATIENT).unwrap();
+        driver.recv(PATIENT).unwrap().expect("the query");
+        let secrets = driver.engine().handshake().secrets();
+        let mut sender = Tls13Sender::new();
+        sender
+            .install(
+                Tls13Suite::from_code(CipherSuite::AES_128_GCM_SHA256.0).unwrap(),
+                secrets.server_application_traffic_secret().unwrap(),
+            )
+            .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut batch = Vec::new();
+        let mut sent = 0;
+        let mut taken = Instant::now();
+        let mut longest_stall = Duration::ZERO;
+        while finished.try_recv() == Err(mpsc::TryRecvError::Empty) {
+            if sent == batch.len() {
+                batch.clear();
+                sent = 0;
+                for _ in 0..256 {
+                    // A KeyUpdate with `update_requested`; what follows it is under the next key.
+                    sender
+                        .write(ContentType::Handshake, &[24, 0, 0, 1, 1], &mut batch)
+                        .unwrap();
+                    sender.key_update().unwrap();
+                }
+            }
+            match stream.write(&batch[sent..]) {
+                Ok(n) => {
+                    sent += n;
+                    taken = Instant::now();
+                }
+                Err(_) => thread::sleep(Duration::from_millis(10)),
+            }
+            longest_stall = longest_stall.max(taken.elapsed());
+        }
+        longest_stall
+    });
+    let budget = Duration::from_secs(10);
+    let (ended, end) = mpsc::channel();
+    let client_thread = thread::spawn(move || {
+        let mut client = client(address, Pin::of_certificate(&certificate()).unwrap());
+        let got = client.exchange(&query_for(1), budget);
+        ended
+            .send((got.is_err(), client.last_error().map(str::to_owned)))
+            .unwrap();
+    });
+    // A write with no time limit never returns.
+    let (failed, error) = end.recv_timeout(PATIENT).expect("the client gives up");
+    done.send(()).unwrap();
+    let stalled = server.join().unwrap();
+    client_thread.join().unwrap();
+    assert!(failed);
+    assert_eq!(error.as_deref(), Some("Timeout"));
+    // The client took nothing for this long while the connection was open: it was not reading because it was writing.
+    assert!(stalled > Duration::from_secs(1), "stalled {stalled:?}");
 }
 
 #[test]
