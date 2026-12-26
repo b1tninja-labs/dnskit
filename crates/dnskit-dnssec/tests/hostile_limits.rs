@@ -152,7 +152,7 @@ fn an_rrset_of_256_records_is_fine_and_257_are_a_limit() {
         if ok {
             assert_eq!(
                 secure(&run).records.len(),
-                256,
+                2,
                 "{copies} copies and the other record"
             );
         } else {

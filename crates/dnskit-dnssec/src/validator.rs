@@ -26,7 +26,7 @@
 //! Proofs that something does not exist are not here: they are the denial proofs of stage 4. Until those are wired in,
 //! [`Validator::new`] uses none, and a response that needs one is Bogus.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -36,7 +36,7 @@ use dnskit::client::{Error as ClientError, IgnoreReason, Response, Transport};
 use dnskit::wire::{Class, Name, Rcode, Rdata, Record, Ttl, Type};
 
 use crate::cache::{FailureMemory, TtlCache};
-use crate::canonical::CanonicalError;
+use crate::canonical::{CanonicalError, canonical_rdata};
 use crate::chain::{
     BogusReason, Budget, ChargedFailure, IndeterminateReason, InsecureReason, KeyTrust, LimitKind,
     SecureZone, TrustAnchors, ZoneStatus, combine_any_success, validate_dnskey_set, verify_charged,
@@ -169,7 +169,8 @@ pub struct Validated {
     pub kind: AnswerKind,
     /// Whether it is authenticated: the weakest link of the chain.
     pub security: Security,
-    /// The answer's records in order, each CNAME link (and DNAME) and then the RRset asked for, without RRSIGs. A
+    /// The answer's records in order, each CNAME link (and DNAME) and then the RRset asked for, without RRSIGs and
+    /// without repeats: records that differ only in TTL or in the case of a name the signature ignores are one. A
     /// negative answer has none of the type asked for, but after a CNAME or DNAME link it holds the links that led to
     /// the name: a TLSA name that is a CNAME to a name with no TLSA record is `NoData` with the CNAME in `records`. Test
     /// [`Self::kind`], never whether this is empty. No record's TTL is above [`Self::ttl_cap`] (RFC 4035 5.3.3), whatever
@@ -484,6 +485,22 @@ fn rrset_of(records: &[Record], owner: &Name, rtype: Type) -> Vec<Record> {
         .collect()
 }
 
+/// Drop every repeat of a record, keeping the first. Equal is what it is to the signature check: owner (case aside),
+/// class, type and canonical RDATA, never the TTL (RFC 2181 5, RFC 4034 6.3). RDATA with no canonical form, which
+/// only an unsigned RRset can bring this far, is compared as it is.
+fn remove_repeats(records: &mut Vec<Record>) {
+    let mut seen = BTreeSet::new();
+    records.retain(|r| {
+        let rdata = canonical_rdata(&r.rdata).map_err(|_| format!("{:?}", r.rdata));
+        seen.insert((
+            r.name.as_wire().to_ascii_lowercase(),
+            r.class.0,
+            r.rtype().0,
+            rdata,
+        ))
+    });
+}
+
 /// The RRSIGs over `owner`'s `rtype`, parsed.
 fn rrsigs_over(records: &[Record], owner: &Name, rtype: Type) -> Vec<Rrsig> {
     records
@@ -769,6 +786,8 @@ impl Validation {
         ttl: u32,
     ) -> Validated {
         let ttl_cap = self.aged(ttl);
+        // A resolver that repeats a record has not added one: the signature was checked over one copy.
+        remove_repeats(&mut records);
         // A TTL in the response is not covered by the signature: no record may outlive what the signatures allow
         // (RFC 4035 5.3.3). A cap with no limit leaves the TTLs as they are.
         if ttl != u32::MAX {

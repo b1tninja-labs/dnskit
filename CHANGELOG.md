@@ -159,6 +159,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-dnssec`: a record the resolver repeats is returned once in `Validated::records`. The signature was already
+  checked over one copy, but every copy came back.
 - `--help` works on every `dnskit` subcommand, and the README lists the type mnemonics. `examples/resolve` exits non-zero\
   when a lookup fails, and `dnskit-dot` and `dnskit-doh` print their usage for command-line errors only.
 - `dnskit` CLI: record lines read back as zone text. Types the zone format has no text for print as `TYPEnnn \\# ...` with\
