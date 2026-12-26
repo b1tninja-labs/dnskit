@@ -1033,6 +1033,14 @@ fn doh_exchange_gives_up_when_the_time_is_up() {
     assert_eq!(client.last_error(), Some("Timeout"));
 }
 
+/// The exchange failed because the response came and was not one to take, which `is_err` alone does not say.
+fn assert_turned_away(got: &Result<dnskit_tls::Reply, ExchangeError>, what: &str) {
+    assert!(
+        matches!(got, Err(ExchangeError::Failed(why)) if why.contains("does not answer the query")),
+        "{what}: {got:?}"
+    );
+}
+
 #[test]
 fn doh_exchange_turns_away_what_resolve_turns_away() {
     let (server, _seen) = serve(|_, _| Reply::keep(http("503 Busy", &["Content-Length: 0"], b"")));
@@ -1045,7 +1053,7 @@ fn doh_exchange_turns_away_what_resolve_turns_away() {
     // Not a DNS message at all: shorter than an ID.
     let (server, _seen) = serve(|_, _| Reply::keep(ok(&[1])));
     let got = self::client(server).exchange(&query_for(1, "one.example.test"), PATIENT);
-    assert!(matches!(got, Err(ExchangeError::Failed(_))), "{got:?}");
+    assert_turned_away(&got, "one octet");
     // And a query that is not a message.
     let got = self::client(server).exchange(&[1], PATIENT);
     assert!(matches!(got, Err(ExchangeError::Failed(_))), "{got:?}");
@@ -1105,13 +1113,13 @@ fn pin_observe_does_not_panic_on_a_timeout_the_clock_cannot_add() {
 fn doh_exchange_does_not_take_an_echo_or_a_reply_to_another_question() {
     let query = query_for(5, "one.example.test");
     let (server, _seen) = serve(|_, query| Reply::keep(ok(query)));
-    assert!(client(server).exchange(&query, PATIENT).is_err());
+    assert_turned_away(&client(server).exchange(&query, PATIENT), "an echo");
     let (server, _seen) = serve(|_, query| {
         let mut other = answer(query, 1);
         other[13..16].copy_from_slice(b"two");
         Reply::keep(ok(&other))
     });
-    assert!(client(server).exchange(&query, PATIENT).is_err());
+    assert_turned_away(&client(server).exchange(&query, PATIENT), "another name");
     // The same question in other case is the answer.
     let (server, _seen) = serve(|_, query| {
         let mut same = answer(query, 1);
@@ -1147,13 +1155,13 @@ fn doh_exchange_takes_an_error_that_has_no_question() {
     }
     // NOERROR with no question is refused, and so is an error with QR clear.
     let (server, _seen) = serve(|_, _| Reply::keep(ok(&bare(0))));
-    assert!(client(server).exchange(&query, PATIENT).is_err());
+    assert_turned_away(&client(server).exchange(&query, PATIENT), "NOERROR");
     let (server, _seen) = serve(|_, _| {
         let mut message = bare(5);
         message[2] = 0x01;
         Reply::keep(ok(&message))
     });
-    assert!(client(server).exchange(&query, PATIENT).is_err());
+    assert_turned_away(&client(server).exchange(&query, PATIENT), "QR clear");
 }
 
 #[test]
@@ -1220,7 +1228,7 @@ fn doh_exchange_does_not_take_an_error_with_another_question_or_two() {
             Reply::keep(ok(&message))
         });
         let got = client(server).exchange(&query_for(7, "one.example.test"), PATIENT);
-        assert!(got.is_err(), "{label}: {got:?}");
+        assert_turned_away(&got, label);
     }
 }
 

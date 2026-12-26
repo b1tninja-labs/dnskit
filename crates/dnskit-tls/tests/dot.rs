@@ -525,65 +525,67 @@ fn dot_exchange_drops_a_connection_that_holds_part_of_a_frame() {
 }
 
 /// A query for `one.example.test` as `query_for` makes it, answered by `script`'s one write.
-fn exchange_with(script: fn(&[u8]) -> Vec<Vec<u8>>, timeout: Duration) -> Result<Vec<u8>, String> {
+fn exchange_with(script: fn(&[u8]) -> Vec<Vec<u8>>) -> Result<Vec<u8>, String> {
     let server = serve_writes(script);
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
     client
-        .exchange(&query_for(0x0102), timeout)
+        .exchange(&query_for(0x0102), PATIENT)
         .map(|r| r.message)
         .map_err(|e| e.to_string())
 }
 
+/// `wrong` and then the reply to `query`, in one write: a client that has the reply has read `wrong` first.
+fn before_the_reply(wrong: &[u8], query: &[u8]) -> Vec<Vec<u8>> {
+    vec![
+        [
+            stream::frame(wrong).unwrap(),
+            stream::frame(&reply(query)).unwrap(),
+        ]
+        .concat(),
+    ]
+}
+
+/// The client reads the message `script` puts before the reply and takes the reply instead. A test that only waited
+/// for the client to give up would pass when the message never arrived.
+fn assert_passed_over(script: fn(&[u8]) -> Vec<Vec<u8>>) {
+    assert_eq!(exchange_with(script), Ok(reply(&query_for(0x0102))));
+}
+
 #[test]
 fn dot_exchange_does_not_take_the_query_echoed_back() {
-    let got = exchange_with(
-        |query| vec![stream::frame(query).unwrap()],
-        Duration::from_millis(600),
-    );
-    assert!(got.is_err(), "{got:?}");
+    assert_passed_over(|query| before_the_reply(query, query));
 }
 
 #[test]
 fn dot_exchange_does_not_take_a_reply_to_another_question() {
-    let got = exchange_with(
-        |query| {
-            let mut other = reply(query);
-            // `one` becomes `two`: the same ID, a response, and another name.
-            other[13..16].copy_from_slice(b"two");
-            vec![stream::frame(&other).unwrap()]
-        },
-        Duration::from_millis(600),
-    );
-    assert!(got.is_err(), "{got:?}");
-    let got = exchange_with(
-        |query| {
-            let mut other = reply(query);
-            // The type A becomes AAAA.
-            let at = 12 + 1 + 3 + 1 + 7 + 1 + 4 + 1;
-            other[at + 1] = 28;
-            vec![stream::frame(&other).unwrap()]
-        },
-        Duration::from_millis(600),
-    );
-    assert!(got.is_err(), "{got:?}");
+    assert_passed_over(|query| {
+        let mut other = reply(query);
+        // `one` becomes `two`: the same ID, a response, and another name.
+        other[13..16].copy_from_slice(b"two");
+        before_the_reply(&other, query)
+    });
+    assert_passed_over(|query| {
+        let mut other = reply(query);
+        // The type A becomes AAAA.
+        let at = 12 + 1 + 3 + 1 + 7 + 1 + 4 + 1;
+        other[at + 1] = 28;
+        before_the_reply(&other, query)
+    });
 }
 
 #[test]
 fn dot_exchange_takes_the_reply_after_a_wrong_one_and_folds_case() {
-    let got = exchange_with(
-        |query| {
-            let mut mixed = reply(query);
-            mixed[13..16].copy_from_slice(b"ONE");
-            vec![
-                [
-                    stream::frame(query).unwrap(),
-                    stream::frame(&mixed).unwrap(),
-                ]
-                .concat(),
+    let got = exchange_with(|query| {
+        let mut mixed = reply(query);
+        mixed[13..16].copy_from_slice(b"ONE");
+        vec![
+            [
+                stream::frame(query).unwrap(),
+                stream::frame(&mixed).unwrap(),
             ]
-        },
-        PATIENT,
-    )
+            .concat(),
+        ]
+    })
     .unwrap();
     assert_eq!(&got[13..16], b"ONE");
 }
@@ -629,18 +631,17 @@ fn dot_exchange_takes_an_error_that_has_no_question() {
 fn dot_exchange_does_not_take_a_reply_without_a_question_that_is_no_error() {
     for script in [
         // NOERROR says something about a question, so it has to repeat it.
-        (|_| vec![stream::frame(&bare(0x81, 0)).unwrap()]) as fn(&[u8]) -> Vec<Vec<u8>>,
+        (|query| before_the_reply(&bare(0x81, 0), query)) as fn(&[u8]) -> Vec<Vec<u8>>,
         // An error with QR clear is not a response.
-        |_| vec![stream::frame(&bare(0x01, 5)).unwrap()],
+        |query| before_the_reply(&bare(0x01, 5), query),
         // An error for another ID is not ours.
-        |_| {
+        |query| {
             let mut other = bare(0x81, 5);
             other[0] = 9;
-            vec![stream::frame(&other).unwrap()]
+            before_the_reply(&other, query)
         },
     ] {
-        let got = exchange_with(script, Duration::from_millis(600));
-        assert!(got.is_err(), "{got:?}");
+        assert_passed_over(script);
     }
 }
 
