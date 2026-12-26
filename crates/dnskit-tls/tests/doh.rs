@@ -22,7 +22,9 @@ const KEY: &str = include_str!("data/server.key");
 /// A key that is not the certificate's.
 const OTHER_KEY: &str = include_str!("data/other.key");
 
-const WAIT: Duration = Duration::from_secs(10);
+/// How long a test waits for what has to happen. A busy machine takes seconds over a handshake, so no budget here is a
+/// measure of speed: the tests that time the client give it their own.
+const PATIENT: Duration = Duration::from_secs(60);
 
 fn certificate() -> Vec<u8> {
     pem::parse_one(CERTIFICATE).unwrap().data.clone()
@@ -122,14 +124,14 @@ fn serve_with(
             let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
             let mut driver =
                 TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
-            if driver.handshake(WAIT).is_err() {
+            if driver.handshake(PATIENT).is_err() {
                 continue;
             }
             let offered = driver.engine().handshake().client_alpn().to_vec();
             let mut data = Vec::new();
             'connection: loop {
                 let Some((head, body)) = request(&data) else {
-                    match driver.recv(WAIT) {
+                    match driver.recv(PATIENT) {
                         Ok(Some(more)) => data.extend_from_slice(&more),
                         _ => break,
                     }
@@ -225,6 +227,9 @@ fn chunked(fields: &[&str], content: &[u8]) -> Vec<u8> {
 fn policy() -> Policy {
     Policy {
         attempts: 1,
+        timeout: PATIENT,
+        max_timeout: PATIENT,
+        deadline: PATIENT,
         ..Policy::default()
     }
 }
@@ -264,7 +269,7 @@ fn doh_posts_padded_queries_with_id_zero_on_one_connection() {
     let mut client = client(server);
     for host in ["one.example.test", "two.example.test"] {
         assert_eq!(address(&lookup(&mut client, host).unwrap()), 1);
-        let request = seen.recv_timeout(WAIT).unwrap();
+        let request = seen.recv_timeout(PATIENT).unwrap();
         let port = server.port();
         assert_eq!(
             request.head,
@@ -286,7 +291,7 @@ fn doh_names_the_address_in_host_without_a_server_name_and_posts_to_the_given_pa
     let (server, seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
     let mut client = DohClient::new(server, None, "/q/filter?x=1", vec![pin()], policy()).unwrap();
     lookup(&mut client, "one.example.test").unwrap();
-    let head = seen.recv_timeout(WAIT).unwrap().head;
+    let head = seen.recv_timeout(PATIENT).unwrap().head;
     let start = format!("POST /q/filter?x=1 HTTP/1.1\r\nHost: {server}\r\n");
     assert!(head.starts_with(&start), "{head}");
 }
@@ -793,7 +798,7 @@ fn doh_never_speaks_in_the_clear() {
     let (sender, received) = mpsc::channel();
     thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(WAIT)).unwrap();
+        stream.set_read_timeout(Some(PATIENT)).unwrap();
         let mut all = vec![0; 4096];
         let n = stream.read(&mut all).unwrap();
         all.truncate(n);
@@ -802,7 +807,7 @@ fn doh_never_speaks_in_the_clear() {
         let _ = sender.send(all);
     });
     assert!(lookup(&mut client(address), "one.example.test").is_err());
-    let all = received.recv_timeout(WAIT).unwrap();
+    let all = received.recv_timeout(PATIENT).unwrap();
     assert_eq!(all.first(), Some(&22), "a TLS handshake record");
     assert!(!all.windows(4).any(|w| w == b"POST"));
 }
@@ -941,15 +946,13 @@ fn query_for(id: u16, host: &str) -> Vec<u8> {
     bytes
 }
 
-const SOON: Duration = Duration::from_secs(5);
-
 #[test]
 fn doh_exchange_sends_the_query_with_id_zero_and_gives_the_reply_the_queries_id() {
     let (server, seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
     let query = query_for(0xBEEF, "one.example.test");
-    let reply = client(server).exchange(&query, SOON).unwrap();
+    let reply = client(server).exchange(&query, PATIENT).unwrap();
     // On the wire the ID is 0 and nothing else is changed: no padding is added either.
-    let wire = seen.recv_timeout(WAIT).unwrap().body;
+    let wire = seen.recv_timeout(PATIENT).unwrap().body;
     assert_eq!(wire[..2], [0, 0]);
     assert_eq!(wire[2..], query[2..]);
     // The server answered with ID 0; the caller gets its own back, and the rest as it was.
@@ -962,7 +965,7 @@ fn doh_exchange_sends_the_query_with_id_zero_and_gives_the_reply_the_queries_id(
         message[..2].copy_from_slice(&[0x12, 0x34]);
         Reply::keep(ok(&message))
     });
-    let reply = client(server).exchange(&query, SOON).unwrap();
+    let reply = client(server).exchange(&query, PATIENT).unwrap();
     assert_eq!(reply.message[..2], [0xBE, 0xEF]);
 }
 
@@ -970,7 +973,7 @@ fn doh_exchange_sends_the_query_with_id_zero_and_gives_the_reply_the_queries_id(
 fn doh_exchange_keeps_the_ttls_and_reports_the_age() {
     let (server, _seen) = serve(|_, query| Reply::keep(ok_with(&["Age: 25"], &answer(query, 1))));
     let query = query_for(7, "one.example.test");
-    let mut reply = client(server).exchange(&query, SOON).unwrap();
+    let mut reply = client(server).exchange(&query, PATIENT).unwrap();
     assert_eq!(reply.age, 25);
     let ttl_at = reply.message.len() - 4 - 2 - 4;
     assert_eq!(reply.message[ttl_at..ttl_at + 4], 60u32.to_be_bytes());
@@ -992,7 +995,7 @@ fn doh_exchange_uses_one_connection_and_opens_another_when_the_server_closed() {
     let mut client = client(server);
     for (n, expected) in [(1, 1), (2, 1), (3, 2)] {
         let reply = client
-            .exchange(&query_for(n, "one.example.test"), SOON)
+            .exchange(&query_for(n, "one.example.test"), PATIENT)
             .unwrap();
         assert_eq!(reply.message[..2], n.to_be_bytes());
         assert_eq!(client.connections(), expected, "query {n}");
@@ -1005,7 +1008,7 @@ fn doh_exchange_sends_nothing_to_a_server_with_another_key() {
     let (server, seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
     let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
     let mut client = DohClient::new(server, None, DOH_PATH, vec![wrong], policy()).unwrap();
-    let refused = client.exchange(&query_for(1, "one.example.test"), SOON);
+    let refused = client.exchange(&query_for(1, "one.example.test"), PATIENT);
     assert!(
         matches!(&refused, Err(ExchangeError::Refused(Refusal::PinMismatch(p))) if *p == pin()),
         "{refused:?}"
@@ -1034,17 +1037,17 @@ fn doh_exchange_gives_up_when_the_time_is_up() {
 fn doh_exchange_turns_away_what_resolve_turns_away() {
     let (server, _seen) = serve(|_, _| Reply::keep(http("503 Busy", &["Content-Length: 0"], b"")));
     let mut client = client(server);
-    let got = client.exchange(&query_for(1, "one.example.test"), SOON);
+    let got = client.exchange(&query_for(1, "one.example.test"), PATIENT);
     assert!(
         matches!(&got, Err(ExchangeError::Failed(w)) if w.contains("503")),
         "{got:?}"
     );
     // Not a DNS message at all: shorter than an ID.
     let (server, _seen) = serve(|_, _| Reply::keep(ok(&[1])));
-    let got = self::client(server).exchange(&query_for(1, "one.example.test"), SOON);
+    let got = self::client(server).exchange(&query_for(1, "one.example.test"), PATIENT);
     assert!(matches!(got, Err(ExchangeError::Failed(_))), "{got:?}");
     // And a query that is not a message.
-    let got = self::client(server).exchange(&[1], SOON);
+    let got = self::client(server).exchange(&[1], PATIENT);
     assert!(matches!(got, Err(ExchangeError::Failed(_))), "{got:?}");
 }
 
@@ -1052,12 +1055,12 @@ fn doh_exchange_turns_away_what_resolve_turns_away() {
 fn doh_exchange_drops_a_connection_holding_part_of_a_record() {
     let mut client = client(serve_half_a_record());
     let one = client
-        .exchange(&query_for(11, "one.example.test"), SOON)
+        .exchange(&query_for(11, "one.example.test"), PATIENT)
         .unwrap();
     assert_eq!(Message::decode(&one.message).unwrap().header.id, 11);
     thread::sleep(Duration::from_millis(100));
     let two = client
-        .exchange(&query_for(22, "two.example.test"), SOON)
+        .exchange(&query_for(22, "two.example.test"), PATIENT)
         .unwrap();
     let two = Message::decode(&two.message).unwrap();
     assert_eq!(two.header.id, 22);
@@ -1068,27 +1071,27 @@ fn doh_exchange_drops_a_connection_holding_part_of_a_record() {
 #[test]
 fn pin_observe_gives_the_pin_of_the_key_that_signs_the_handshake() {
     let (server, _seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
-    let observed = Pin::observe(server, None, SOON);
+    let observed = Pin::observe(server, None, PATIENT);
     assert_eq!(observed, Ok(pin()));
     let setup = Setup {
         key: OTHER_KEY,
         ..Setup::default()
     };
     let (server, _seen) = serve_with(setup, |_, query| Reply::keep(ok(&answer(query, 1))));
-    assert!(Pin::observe(server, None, SOON).is_err());
+    assert!(Pin::observe(server, None, PATIENT).is_err());
 }
 
 #[test]
 fn pin_observe_refuses_a_server_name_with_a_port() {
     // TLS would take it for an address, send no SNI and so perhaps be shown another certificate's key.
     let (server, _seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
-    let observed = Pin::observe(server, Some("dns.example:443".into()), SOON);
+    let observed = Pin::observe(server, Some("dns.example:443".into()), PATIENT);
     assert!(
         matches!(&observed, Err(why) if why.contains("neither a host name nor an address")),
         "{observed:?}"
     );
     // An IPv6 address has colons and is a name TLS knows what to do with.
-    assert_eq!(Pin::observe(server, Some("::1".into()), SOON), Ok(pin()));
+    assert_eq!(Pin::observe(server, Some("::1".into()), PATIENT), Ok(pin()));
 }
 
 #[test]
@@ -1102,20 +1105,20 @@ fn pin_observe_does_not_panic_on_a_timeout_the_clock_cannot_add() {
 fn doh_exchange_does_not_take_an_echo_or_a_reply_to_another_question() {
     let query = query_for(5, "one.example.test");
     let (server, _seen) = serve(|_, query| Reply::keep(ok(query)));
-    assert!(client(server).exchange(&query, SOON).is_err());
+    assert!(client(server).exchange(&query, PATIENT).is_err());
     let (server, _seen) = serve(|_, query| {
         let mut other = answer(query, 1);
         other[13..16].copy_from_slice(b"two");
         Reply::keep(ok(&other))
     });
-    assert!(client(server).exchange(&query, SOON).is_err());
+    assert!(client(server).exchange(&query, PATIENT).is_err());
     // The same question in other case is the answer.
     let (server, _seen) = serve(|_, query| {
         let mut same = answer(query, 1);
         same[13..16].copy_from_slice(b"ONE");
         Reply::keep(ok(&same))
     });
-    assert!(client(server).exchange(&query, SOON).is_ok());
+    assert!(client(server).exchange(&query, PATIENT).is_ok());
 }
 
 /// A response header alone, ID 0, with the given RCODE and no question.
@@ -1138,19 +1141,19 @@ fn doh_exchange_takes_an_error_that_has_no_question() {
     ];
     for (rcode, make) in cases {
         let (server, _seen) = serve(make);
-        let got = client(server).exchange(&query, SOON).unwrap();
+        let got = client(server).exchange(&query, PATIENT).unwrap();
         assert_eq!(got.message[..2], [0, 5], "{rcode}");
         assert_eq!(got.message[3] & 0x0f, rcode);
     }
     // NOERROR with no question is refused, and so is an error with QR clear.
     let (server, _seen) = serve(|_, _| Reply::keep(ok(&bare(0))));
-    assert!(client(server).exchange(&query, SOON).is_err());
+    assert!(client(server).exchange(&query, PATIENT).is_err());
     let (server, _seen) = serve(|_, _| {
         let mut message = bare(5);
         message[2] = 0x01;
         Reply::keep(ok(&message))
     });
-    assert!(client(server).exchange(&query, SOON).is_err());
+    assert!(client(server).exchange(&query, PATIENT).is_err());
 }
 
 #[test]
@@ -1159,7 +1162,7 @@ fn doh_exchange_sends_no_query_that_is_not_a_dns_message_long() {
     let mut client = client(server);
     let header = [1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     for length in [0, 1, 2, 11] {
-        let got = client.exchange(&header[..length], SOON);
+        let got = client.exchange(&header[..length], PATIENT);
         assert!(
             matches!(&got, Err(ExchangeError::Failed(why)) if why.contains("shorter")),
             "{length}: {got:?}"
@@ -1167,7 +1170,7 @@ fn doh_exchange_sends_no_query_that_is_not_a_dns_message_long() {
     }
     let mut long = query_for(2, "one.example.test");
     long.resize(65_536, 0);
-    let got = client.exchange(&long, SOON);
+    let got = client.exchange(&long, PATIENT);
     assert!(
         matches!(&got, Err(ExchangeError::Failed(why)) if why.contains("longer")),
         "{got:?}"
@@ -1175,8 +1178,8 @@ fn doh_exchange_sends_no_query_that_is_not_a_dns_message_long() {
     assert_eq!(client.connections(), 0);
     assert!(seen.try_recv().is_err());
     // Twelve octets are a header, and go.
-    assert!(client.exchange(&header, SOON).is_ok());
-    assert_eq!(seen.recv_timeout(WAIT).unwrap().body.len(), 12);
+    assert!(client.exchange(&header, PATIENT).is_ok());
+    assert_eq!(seen.recv_timeout(PATIENT).unwrap().body.len(), 12);
 }
 
 #[test]
@@ -1188,14 +1191,14 @@ fn doh_exchange_sends_a_query_of_65535_octets() {
     });
     let mut query = query_for(7, "one.example.test");
     query.resize(65_535, 0);
-    let got = client(server).exchange(&query, SOON);
+    let got = client(server).exchange(&query, PATIENT);
     assert!(got.is_ok(), "{got:?}");
 }
 
 #[test]
 fn doh_exchange_keeps_why_it_refused_a_query_as_the_last_error() {
     let mut client = client("127.0.0.1:9".parse().unwrap());
-    assert!(client.exchange(&[0; 3], SOON).is_err());
+    assert!(client.exchange(&[0; 3], PATIENT).is_err());
     assert!(client.last_error().is_some_and(|e| e.contains("shorter")));
 }
 
@@ -1216,7 +1219,7 @@ fn doh_exchange_does_not_take_an_error_with_another_question_or_two() {
             edit(&mut message);
             Reply::keep(ok(&message))
         });
-        let got = client(server).exchange(&query_for(7, "one.example.test"), SOON);
+        let got = client(server).exchange(&query_for(7, "one.example.test"), PATIENT);
         assert!(got.is_err(), "{label}: {got:?}");
     }
 }

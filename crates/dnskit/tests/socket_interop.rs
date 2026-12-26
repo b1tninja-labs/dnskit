@@ -34,6 +34,10 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+/// How long a test waits for what has to happen: a process to start, a reply, an exit. A busy machine takes seconds
+/// over each, and none of these waits measures speed.
+const PATIENT: Duration = Duration::from_secs(60);
+
 const LAB_ZONE: &str = "\
 $ORIGIN lab.test.
 $TTL 3600
@@ -177,7 +181,7 @@ impl Server {
             _held_stderr: held_stderr,
         };
         let line = rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(PATIENT)
             .unwrap_or_else(|_| panic!("server did not print ready; stderr:\n{}", server.log()));
         let addr = line
             .trim()
@@ -207,19 +211,15 @@ impl Server {
 
     fn udp(&self) -> UdpSocket {
         let s = UdpSocket::bind("127.0.0.1:0").expect("bind client socket");
-        s.set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("timeout");
+        s.set_read_timeout(Some(PATIENT)).expect("timeout");
         s.connect(self.addr).expect("connect udp");
         s
     }
 
     fn tcp(&self) -> TcpStream {
-        let s =
-            TcpStream::connect_timeout(&self.addr, Duration::from_secs(5)).expect("connect tcp");
-        s.set_read_timeout(Some(Duration::from_secs(5)))
-            .expect("timeout");
-        s.set_write_timeout(Some(Duration::from_secs(5)))
-            .expect("timeout");
+        let s = TcpStream::connect_timeout(&self.addr, PATIENT).expect("connect tcp");
+        s.set_read_timeout(Some(PATIENT)).expect("timeout");
+        s.set_write_timeout(Some(PATIENT)).expect("timeout");
         s
     }
 }
@@ -444,8 +444,7 @@ fn garbage_datagrams_do_not_stop_the_server() {
     sock.set_read_timeout(Some(Duration::from_millis(300)))
         .expect("timeout");
     while sock.recv(&mut buf).is_ok() {}
-    sock.set_read_timeout(Some(Duration::from_secs(5)))
-        .expect("timeout");
+    sock.set_read_timeout(Some(PATIENT)).expect("timeout");
 
     let q = query(0x4001, "a-only.lab.test", Type::A);
     sock.send(&q.encode().expect("encode")).expect("send");
@@ -668,7 +667,7 @@ fn once_exits_after_n_replies() {
         .expect("send");
         sock.recv(&mut buf).expect("reply");
     }
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + PATIENT;
     loop {
         if let Some(status) = srv.child.try_wait().expect("try_wait") {
             assert!(status.success());

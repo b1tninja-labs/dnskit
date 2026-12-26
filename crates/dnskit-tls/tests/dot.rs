@@ -23,7 +23,9 @@ const KEY: &str = include_str!("data/server.key");
 /// A key that is not the certificate's.
 const OTHER_KEY: &str = include_str!("data/other.key");
 
-const WAIT: Duration = Duration::from_secs(10);
+/// How long a test waits for what has to happen. A busy machine takes seconds over a handshake, so no budget here is a
+/// measure of speed: the tests that time the client give it their own.
+const PATIENT: Duration = Duration::from_secs(60);
 
 fn certificate() -> Vec<u8> {
     pem::parse_one(CERTIFICATE).unwrap().data.clone()
@@ -52,13 +54,13 @@ fn serve(
             let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
             let mut driver =
                 TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
-            if driver.handshake(WAIT).is_err() {
+            if driver.handshake(PATIENT).is_err() {
                 continue;
             }
             let mut messages = Reassembler::default();
             let mut answered = 0;
             while answered < per {
-                let Ok(Some(data)) = driver.recv(WAIT) else {
+                let Ok(Some(data)) = driver.recv(PATIENT) else {
                     break;
                 };
                 let mut input = data.as_slice();
@@ -94,6 +96,9 @@ fn reply(query: &[u8]) -> Vec<u8> {
 fn client(server: SocketAddr, pin: Pin) -> DotClient {
     let policy = Policy {
         attempts: 1,
+        timeout: PATIENT,
+        max_timeout: PATIENT,
+        deadline: PATIENT,
         ..Policy::default()
     };
     DotClient::new(server, Some("dnskit.test".into()), vec![pin], policy).unwrap()
@@ -110,7 +115,7 @@ fn dot_asks_twice_on_one_connection_with_padded_queries() {
     for host in ["one.example.test", "two.example.test"] {
         let answer = client.resolve(name(host), Type::A).unwrap().unwrap();
         assert_eq!(answer.records[0].rdata, Rdata::A([192, 0, 2, 1].into()));
-        assert_eq!(queries.recv_timeout(WAIT).unwrap().len(), 128);
+        assert_eq!(queries.recv_timeout(PATIENT).unwrap().len(), 128);
     }
     assert_eq!(client.connections(), 1);
 }
@@ -293,12 +298,12 @@ fn dot_takes_an_answer_followed_by_broken_framing_at_once() {
             let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
             let mut driver =
                 TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
-            if driver.handshake(WAIT).is_err() {
+            if driver.handshake(PATIENT).is_err() {
                 continue;
             }
             let mut messages = Reassembler::default();
             let mut answered = 0;
-            while let Ok(Some(data)) = driver.recv(WAIT) {
+            while let Ok(Some(data)) = driver.recv(PATIENT) {
                 let mut input = data.as_slice();
                 while let Some(message) = messages.next_message(&mut input).unwrap() {
                     let mut out = stream::frame(&reply(&message)).unwrap();
@@ -323,7 +328,8 @@ fn dot_takes_an_answer_followed_by_broken_framing_at_once() {
         .unwrap()
         .unwrap();
     let took = started.elapsed();
-    assert!(took < Duration::from_secs(3), "took {took:?}");
+    // A client that waited for more of the stream would take the whole of its budget.
+    assert!(took < PATIENT / 2, "took {took:?}");
     assert_eq!(client.connections(), 1, "nothing was left to ask again");
     // The stream cannot be read any further, so the next lookup needs a new connection.
     client
@@ -389,11 +395,11 @@ fn serve_writes_on(script: fn(&[u8]) -> Vec<Vec<u8>>, connections: usize) -> Soc
             let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
             let mut driver =
                 TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
-            if driver.handshake(WAIT).is_err() {
+            if driver.handshake(PATIENT).is_err() {
                 continue;
             }
             let mut messages = Reassembler::default();
-            while let Ok(Some(data)) = driver.recv(WAIT) {
+            while let Ok(Some(data)) = driver.recv(PATIENT) {
                 let mut input = data.as_slice();
                 while let Some(message) = messages.next_message(&mut input).unwrap() {
                     for write in script(&message) {
@@ -415,16 +421,14 @@ fn query_for(id: u16) -> Vec<u8> {
     bytes
 }
 
-const SOON: Duration = Duration::from_secs(5);
-
 #[test]
 fn dot_exchange_sends_the_query_as_it_is_and_reuses_the_connection() {
     let (server, queries) = serve(KEY, 1, 2);
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
     for id in [0xBEEF, 0x1234] {
         let query = query_for(id);
-        let reply = client.exchange(&query, SOON).unwrap();
-        assert_eq!(queries.recv_timeout(WAIT).unwrap(), query);
+        let reply = client.exchange(&query, PATIENT).unwrap();
+        assert_eq!(queries.recv_timeout(PATIENT).unwrap(), query);
         assert_eq!(reply.age, 0);
         assert_eq!(reply.message, self::reply(&query));
     }
@@ -436,7 +440,7 @@ fn dot_exchange_opens_again_after_the_server_closes() {
     let (server, _queries) = serve(KEY, 2, 1);
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
     for id in [1, 2] {
-        assert!(client.exchange(&query_for(id), SOON).is_ok(), "{id}");
+        assert!(client.exchange(&query_for(id), PATIENT).is_ok(), "{id}");
     }
     assert_eq!(client.connections(), 2);
 }
@@ -457,7 +461,7 @@ fn dot_exchange_passes_over_a_message_with_another_id() {
         ]
     });
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
-    let reply = client.exchange(&query_for(0x0102), SOON).unwrap();
+    let reply = client.exchange(&query_for(0x0102), PATIENT).unwrap();
     assert_eq!(reply.message, self::reply(&query_for(0x0102)));
 }
 
@@ -469,7 +473,7 @@ fn dot_exchange_reads_a_reply_that_comes_in_pieces() {
         vec![head[..1].to_vec(), head[1..].to_vec(), tail.to_vec()]
     });
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
-    let reply = client.exchange(&query_for(0x0102), SOON).unwrap();
+    let reply = client.exchange(&query_for(0x0102), PATIENT).unwrap();
     assert_eq!(reply.message, self::reply(&query_for(0x0102)));
 }
 
@@ -478,7 +482,7 @@ fn dot_exchange_sends_nothing_to_a_server_with_another_key() {
     let (server, queries) = serve(KEY, 1, 1);
     let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
     let mut client = client(server, wrong);
-    let refused = client.exchange(&query_for(1), SOON);
+    let refused = client.exchange(&query_for(1), PATIENT);
     let real = Pin::of_certificate(&certificate()).unwrap();
     assert!(
         matches!(&refused, Err(ExchangeError::Refused(Refusal::PinMismatch(p))) if *p == real),
@@ -499,7 +503,7 @@ fn dot_exchange_gives_up_when_the_time_is_up() {
     assert!(took < Duration::from_secs(3), "took {took:?}");
     assert_eq!(client.last_error(), Some("Timeout"));
     assert!(matches!(
-        client.exchange(&[1], SOON),
+        client.exchange(&[1], PATIENT),
         Err(ExchangeError::Failed(_))
     ));
 }
@@ -514,7 +518,7 @@ fn dot_exchange_drops_a_connection_that_holds_part_of_a_frame() {
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
     for id in [1, 2] {
         let query = query_for(id);
-        let got = client.exchange(&query, SOON).unwrap();
+        let got = client.exchange(&query, PATIENT).unwrap();
         assert_eq!(got.message, reply(&query), "{id}");
     }
     assert_eq!(client.connections(), 2);
@@ -578,7 +582,7 @@ fn dot_exchange_takes_the_reply_after_a_wrong_one_and_folds_case() {
                 .concat(),
             ]
         },
-        SOON,
+        PATIENT,
     )
     .unwrap();
     assert_eq!(&got[13..16], b"ONE");
@@ -588,14 +592,14 @@ fn dot_exchange_takes_the_reply_after_a_wrong_one_and_folds_case() {
 fn dot_exchange_keeps_the_connection_when_the_query_is_too_long_to_frame() {
     let (server, _queries) = serve(KEY, 1, 2);
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
-    assert!(client.exchange(&query_for(1), SOON).is_ok());
+    assert!(client.exchange(&query_for(1), PATIENT).is_ok());
     let mut long = query_for(2);
     long.resize(70_000, 0);
     assert!(matches!(
-        client.exchange(&long, SOON),
+        client.exchange(&long, PATIENT),
         Err(ExchangeError::Failed(_))
     ));
-    assert!(client.exchange(&query_for(3), SOON).is_ok());
+    assert!(client.exchange(&query_for(3), PATIENT).is_ok());
     assert_eq!(client.connections(), 1);
 }
 
@@ -615,7 +619,7 @@ fn dot_exchange_takes_an_error_that_has_no_question() {
             vec![stream::frame(&answer).unwrap()]
         });
         let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
-        let got = client.exchange(&query_for(rcode), SOON).unwrap();
+        let got = client.exchange(&query_for(rcode), PATIENT).unwrap();
         assert_eq!(u16::from(got.message[3] & 0x0f), rcode, "{rcode}");
         assert_eq!(got.message[..2], rcode.to_be_bytes());
     }
@@ -646,7 +650,7 @@ fn dot_exchange_sends_no_query_shorter_than_a_header() {
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
     let header = [1, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
     for length in [0, 1, 2, 11] {
-        let got = client.exchange(&header[..length], SOON);
+        let got = client.exchange(&header[..length], PATIENT);
         assert!(
             matches!(&got, Err(ExchangeError::Failed(why)) if why.contains("shorter")),
             "{length}: {got:?}"
@@ -654,7 +658,7 @@ fn dot_exchange_sends_no_query_shorter_than_a_header() {
     }
     assert_eq!(client.connections(), 0);
     // Twelve octets are a header, and go.
-    assert!(client.exchange(&header, SOON).is_ok());
+    assert!(client.exchange(&header, PATIENT).is_ok());
 }
 
 #[test]
@@ -677,11 +681,11 @@ fn dot_exchange_sends_no_query_down_a_stream_with_broken_framing() {
                 let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
                 let mut driver =
                     TcpDriver::new(server, stream.unwrap(), MonotonicClock::new()).unwrap();
-                if driver.handshake(WAIT).is_err() {
+                if driver.handshake(PATIENT).is_err() {
                     return;
                 }
                 let mut messages = Reassembler::default();
-                while let Ok(Some(data)) = driver.recv(WAIT) {
+                while let Ok(Some(data)) = driver.recv(PATIENT) {
                     let mut input = data.as_slice();
                     while let Some(message) = messages.next_message(&mut input).unwrap() {
                         sender.send(number).unwrap();
@@ -696,8 +700,8 @@ fn dot_exchange_sends_no_query_down_a_stream_with_broken_framing() {
         }
     });
     let mut client = client(address, Pin::of_certificate(&certificate()).unwrap());
-    client.exchange(&query_for(1), SOON).unwrap();
-    client.exchange(&query_for(2), SOON).unwrap();
+    client.exchange(&query_for(1), PATIENT).unwrap();
+    client.exchange(&query_for(2), PATIENT).unwrap();
     thread::sleep(Duration::from_millis(300));
     assert_eq!(seen.try_iter().collect::<Vec<_>>(), [0, 1]);
 }
