@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `dnskit-tls` (not published) takes `tlskit`, `tlskit-io` and `tlskit-pki` 0.2.0 from crates.io, up from 0.1.0. That
+  release holds fixes to the TLS client: a server's repeated `HelloRequest` no longer makes it queue output without end,
+  and an ALPN protocol that was not offered ends the handshake. The pin check is unchanged.
+
 ### Added
 
 - `dnskit-dnssec` (not published) has a registry check, `tests/iana_registry.rs`: algorithm, digest, record type, DNSKEY

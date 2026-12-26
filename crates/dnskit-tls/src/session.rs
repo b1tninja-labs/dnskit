@@ -1,8 +1,7 @@
 //! A TLS connection on a socket, every read and write of it bounded by the caller's deadline.
 //!
-//! `tlskit_io::tcp::TcpDriver` writes with a fixed timeout of 30 s whatever time the call was given, and a server,
-//! authenticated or not, can make the client write until the socket takes no more (`tlskit` 0.1.0 answers every
-//! `HelloRequest` of a TLS 1.2 handshake).
+//! The loop is this crate's own, not `tlskit_io::tcp::TcpDriver`: a kept connection needs to know whether part of a
+//! record has arrived (see `Records`), which takes seeing the octets as they are read from the socket.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -20,7 +19,7 @@ pub(crate) struct Session {
     records: Records,
 }
 
-/// Where the octets read so far end among TLS records. `tlskit` 0.1.0 keeps the start of a record to itself, and does
+/// Where the octets read so far end among TLS records. `tlskit` 0.2.0 keeps the start of a record to itself, and does
 /// not say that it has one.
 #[derive(Default)]
 struct Records {
@@ -95,7 +94,13 @@ impl Session {
         loop {
             match session.next_event(end) {
                 Ok(Event::HandshakeComplete) => return Ok(session),
-                Ok(Event::ApplicationData(_) | Event::AlertSent(_) | Event::LegacyProtocol(_)) => {}
+                // No certificate status is asked for, so `tlskit` has none to report.
+                Ok(
+                    Event::ApplicationData(_)
+                    | Event::AlertSent(_)
+                    | Event::LegacyProtocol(_)
+                    | Event::CertificateStatus { .. },
+                ) => {}
                 Ok(Event::PeerClosed) => break Err(DriveError::Closed),
                 Ok(Event::AlertReceived(a)) => break Err(DriveError::AlertReceived(a)),
                 Ok(Event::TruncatedClose) => break Err(DriveError::Truncated),
@@ -168,7 +173,10 @@ impl Session {
                 Event::AlertReceived(a) => return Err(DriveError::AlertReceived(a)),
                 Event::TruncatedClose => return Err(DriveError::Truncated),
                 Event::AuthenticationNeeded => return Err(DriveError::AuthenticationNeeded),
-                Event::HandshakeComplete | Event::AlertSent(_) | Event::LegacyProtocol(_) => {}
+                Event::HandshakeComplete
+                | Event::AlertSent(_)
+                | Event::LegacyProtocol(_)
+                | Event::CertificateStatus { .. } => {}
             }
         }
     }
@@ -178,7 +186,7 @@ impl Session {
         self.tls.authenticator().and_then(|a| a.seen.clone())
     }
 
-    /// The protocol the server chose by ALPN. `tlskit` 0.1.0 does not check it against what was offered.
+    /// The protocol the server chose by ALPN. `tlskit` refuses one that was not offered during the handshake.
     pub(crate) fn alpn(&self) -> Option<Vec<u8>> {
         self.tls.alpn_protocol()
     }
