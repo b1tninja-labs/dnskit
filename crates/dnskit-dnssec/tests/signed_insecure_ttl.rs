@@ -3,10 +3,16 @@
 
 mod common;
 
-use common::net::validator;
-use common::signer::{Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, message};
+use common::name;
+use common::net::{Net, secs, validator, validator_with};
+use common::signer::{
+    Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, message, strip_rrsigs,
+};
 use dnskit::wire::{Ttl, Type};
-use dnskit_dnssec::{AnswerKind, Ds, InsecureReason, Security};
+use dnskit_dnssec::{
+    AnswerKind, Ds, InsecureReason, Security, Validated, ValidationError, Validator,
+    ValidatorConfig, types,
+};
 
 fn world(parent_ttl: u32, child_ttl: u32) -> World {
     let sub = ZoneBuilder::unsigned("plain.net")
@@ -192,4 +198,75 @@ fn a_ds_under_an_insecure_zone_lasts_as_long_as_what_made_it_insecure() {
 fn a_missing_ds_under_an_insecure_zone_lasts_as_long_as_what_made_it_insecure() {
     let ttl = below_insecure(false);
     assert!(ttl <= 60, "{ttl}");
+}
+
+fn at(
+    net: &mut Net,
+    v: &mut Validator,
+    qname: &str,
+    after: u32,
+) -> Result<Validated, ValidationError> {
+    let start = secs(u64::from(after));
+    let mut val = v
+        .validate(name(qname), Type::A, start, u64::from(SIGN_NOW + after))
+        .unwrap();
+    net.run(v, &mut val, start).0
+}
+
+/// The cache of zones and the cache of delegations fill apart: a name that is no delegation takes a place in the second
+/// only. So a zone can still be cached as Insecure when the DS answer that made it so has been dropped and is asked
+/// for again, with more time to run than the zone has left.
+#[test]
+fn a_cached_insecure_zone_below_a_newly_fetched_ds_gives_only_the_time_it_has_left() {
+    let sub = ZoneBuilder::unsigned("sub.ex")
+        .ttl(100_000)
+        .a("www.sub.ex", [192, 0, 2, 1])
+        .build();
+    let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 1)
+        .ttl(100_000)
+        .a("y.z.ex", [192, 0, 2, 2])
+        .ds(
+            "sub.ex",
+            &Ds {
+                key_tag: 1,
+                algorithm: 253,
+                digest_type: 2,
+                digest: vec![7; 32],
+            },
+        )
+        .build();
+    let w = World::new().with(ex).with(sub);
+    let mut net = w.net(&["z.ex"]);
+    let mut config = ValidatorConfig::default();
+    config.cache_capacity = 2;
+    let mut v = validator_with(anchor_dnskey(w.zone("ex")), config);
+
+    let long = message(&net, "sub.ex", types::DS);
+    let mut short = long.clone();
+    for r in &mut short.answers {
+        r.ttl = Ttl::from_wire(200);
+    }
+    net.put(&short);
+    let first = at(&mut net, &mut v, "www.sub.ex", 0).unwrap();
+    assert_eq!(
+        first.security,
+        Security::Insecure(InsecureReason::NoSupportedDs)
+    );
+    assert_eq!(first.ttl_cap, 200);
+
+    // Two names on the way to `y.z.ex` push the delegation of `sub.ex`, the soonest to expire, out.
+    let mut unsigned = message(&net, "y.z.ex", Type::A);
+    strip_rrsigs(&mut unsigned.answers, Type::A);
+    net.put(&unsigned);
+    assert!(at(&mut net, &mut v, "y.z.ex", 1).is_err());
+
+    net.put(&long);
+    let asked = net.asked_for(types::DS);
+    let again = at(&mut net, &mut v, "www.sub.ex", 150).unwrap();
+    assert_eq!(
+        net.asked_for(types::DS),
+        asked + 1,
+        "the DS was not dropped"
+    );
+    assert!(again.ttl_cap <= 50, "{}", again.ttl_cap);
 }

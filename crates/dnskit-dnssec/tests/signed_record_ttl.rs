@@ -10,7 +10,7 @@ use common::signer::{
     Alg, SIGN_NOW, SignOpts, World, ZoneBuilder, anchor_dnskey, ask, message, replace_rrsig,
 };
 use dnskit::wire::{Ttl, Type};
-use dnskit_dnssec::Security;
+use dnskit_dnssec::{InsecureReason, Security, TrustAnchors, Validated};
 
 fn answer(raise_to: u32, original_ttl: Option<u32>) -> dnskit_dnssec::Validated {
     let ex = ZoneBuilder::new("ex", Alg::EcdsaP256, 21)
@@ -88,4 +88,42 @@ fn a_wildcard_answer_is_capped_by_its_proof() {
     let got = ask(&mut net, &mut v, "w.ex", Type::A, SIGN_NOW).unwrap();
     assert_eq!(got.security, Security::Secure);
     assert!(got.ttl_cap <= 60, "{}", got.ttl_cap);
+}
+
+/// An answer with no trust anchor above it and every TTL `u32::MAX`: nothing bounds it but the TTLs.
+fn unanchored_with_the_largest_ttl() -> Validated {
+    let zone = ZoneBuilder::unsigned("plain.ex")
+        .ttl(u32::MAX)
+        .a("www.plain.ex", [192, 0, 2, 1])
+        .build();
+    let w = World::new().with(zone);
+    let mut net = w.net(&[]);
+    let mut v = validator(TrustAnchors::new());
+    let got = ask(&mut net, &mut v, "www.plain.ex", Type::A, SIGN_NOW).unwrap();
+    assert_eq!(
+        got.security,
+        Security::Insecure(InsecureReason::NoTrustAnchor)
+    );
+    assert_eq!(got.records.len(), 1);
+    got
+}
+
+/// RFC 2181 8: a TTL received with the top bit set counts as zero.
+#[test]
+fn a_ttl_of_all_ones_with_nothing_to_cap_it_is_not_kept() {
+    assert_eq!(unanchored_with_the_largest_ttl().ttl_cap, 0);
+}
+
+#[test]
+#[ignore = "BUG: with `ttl_cap` 0 for a TTL of u32::MAX, the records keep that TTL, above `ttl_cap`"]
+fn no_record_outlives_a_ttl_cap_of_zero() {
+    let got = unanchored_with_the_largest_ttl();
+    for r in &got.records {
+        assert!(
+            r.ttl.get() <= got.ttl_cap,
+            "{} > {}",
+            r.ttl.get(),
+            got.ttl_cap
+        );
+    }
 }
