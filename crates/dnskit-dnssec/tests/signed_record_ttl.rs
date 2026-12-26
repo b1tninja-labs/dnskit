@@ -115,7 +115,6 @@ fn a_ttl_of_all_ones_with_nothing_to_cap_it_is_not_kept() {
 }
 
 #[test]
-#[ignore = "BUG: with `ttl_cap` 0 for a TTL of u32::MAX, the records keep that TTL, above `ttl_cap`"]
 fn no_record_outlives_a_ttl_cap_of_zero() {
     let got = unanchored_with_the_largest_ttl();
     for r in &got.records {

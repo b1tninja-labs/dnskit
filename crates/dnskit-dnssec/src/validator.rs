@@ -789,11 +789,9 @@ impl Validation {
         // A resolver that repeats a record has not added one: the signature was checked over one copy.
         remove_repeats(&mut records);
         // A TTL in the response is not covered by the signature: no record may outlive what the signatures allow
-        // (RFC 4035 5.3.3). A cap with no limit leaves the TTLs as they are.
-        if ttl != u32::MAX {
-            for r in &mut records {
-                r.ttl = Ttl::from_wire(r.ttl.get().min(ttl_cap));
-            }
+        // (RFC 4035 5.3.3). A cap of zero, as for a TTL of all ones with nothing to bound it, clamps them too.
+        for r in &mut records {
+            r.ttl = Ttl::from_wire(r.ttl.get().min(ttl_cap));
         }
         Validated {
             qname: self.qname.clone(),

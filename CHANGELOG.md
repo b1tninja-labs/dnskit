@@ -159,6 +159,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- `dnskit-dnssec` (not published): a `Validated` with a `ttl_cap` of 0 (a record TTL of all ones with no trust anchor to
+  bound it) now has its record TTLs clamped to 0 as well; they were left above the cap.
 - `dnskit-dnssec`: a record the resolver repeats is returned once in `Validated::records`. The signature was already
   checked over one copy, but every copy came back.
 - `--help` works on every `dnskit` subcommand, and the README lists the type mnemonics. `examples/resolve` exits non-zero\
