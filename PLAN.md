@@ -67,7 +67,9 @@ answer: it handles all of those cases.
 
 ## Link-local names and service discovery
 
-Planned 2026-12-27; of it, LLMNR querying is **built**. The questions "which hosts and services are on this link" are asked with the DNS
+Planned 2026-12-27. **Built:** the one-shot and DNS-SD part (M7) as the `mdns` feature, `dnskit::mdns`, with the lenient
+decoding and TXT attributes, and LLMNR querying (M9) as the `llmnr` feature; see `ROADMAP.md`. M8 (continuous querying)
+is not built. The questions "which hosts and services are on this link" are asked with the DNS
 message format over multicast. dnskit takes the querying side of mDNS (RFC 6762), DNS-SD (RFC 6763) and LLMNR
 (RFC 4795); the rows are `mdns.*`, `sd.*`, `link.*` and `llmnr.*` in `ROADMAP.md`, and what was read is in
 `docs/rfc-map.md`.

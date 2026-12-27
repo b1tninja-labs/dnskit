@@ -105,49 +105,29 @@ fn int_limits() {}
 
 // dns.rdata.mail: built, see crates/dnskit/tests/rdata_mail.rs
 
-#[test]
-#[ignore = "mdns.classbit: not built"]
-fn mdns_classbit() {}
+// mdns.classbit: built, see crates/dnskit/tests/mdns_query.rs
 
-#[test]
-#[ignore = "mdns.oneshot: not built"]
-fn mdns_oneshot() {}
+// mdns.oneshot: built, see crates/dnskit/tests/mdns_query.rs
 
-#[test]
-#[ignore = "mdns.source: not built"]
-fn mdns_source() {}
+// mdns.source: built, see crates/dnskit/tests/mdns_query.rs
 
-#[test]
-#[ignore = "mdns.receive: not built"]
-fn mdns_receive() {}
+// mdns.receive: built, see crates/dnskit/tests/mdns_query.rs
 
 // mdns.rdata: built, see crates/dnskit/src/wire/lenient.rs
 
-#[test]
-#[ignore = "sd.browse: not built"]
-fn sd_browse() {}
+// sd.browse: built, see crates/dnskit/tests/mdns_sd.rs
 
-#[test]
-#[ignore = "sd.resolve: not built"]
-fn sd_resolve() {}
+// sd.resolve: built, see crates/dnskit/tests/mdns_sd.rs
 
 // sd.txt: built, see crates/dnskit/tests/dnssd_txt.rs
 
-#[test]
-#[ignore = "sd.types: not built"]
-fn sd_types() {}
+// sd.types: built, see crates/dnskit/tests/mdns_sd.rs
 
-#[test]
-#[ignore = "link.explicit: not built"]
-fn link_explicit() {}
+// link.explicit: built, see crates/dnskit/tests/mdns_query.rs
 
-#[test]
-#[ignore = "link.result: not built"]
-fn link_result() {}
+// link.result: built, see crates/dnskit/tests/mdns_query.rs
 
-#[test]
-#[ignore = "link.hostile: not built"]
-fn link_hostile() {}
+// link.hostile: built, see crates/dnskit/tests/mdns_sd.rs
 
 #[test]
 #[ignore = "mdns.continuous: not built"]

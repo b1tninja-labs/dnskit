@@ -141,8 +141,13 @@ reported them that day.
 | RFC 4795, LLMNR | **Informational**, current | 6 verified, all editorial (846 to 850 wording; 851, 4.2, a stray blank line, whose text carries the MUST and SHOULD of D18) | read: 2 (all of 2.1 to 2.9), 3, 4, 5, 7, errata |
 | RFC 8553 (BCP 222), DNS Attrleaf Changes | Best Current Practice, current; updates RFC 2782, 6763 and others | none | status, and 2.1: it lists RFC 6763 among documents using a TXT RRset under underscored names, which are to be registered; no row changes |
 
+Since then the M7 querying rows are built as the `mdns` feature (`ROADMAP.md`).
+
 What did not hold as first drafted, from `lankit`'s plan:
 
+- A unicast reply needs more than an on-link source: a querier MUST only accept unicast responses that answer a
+  recently sent query that asked for them (RFC 6762 6, read with 5.4 and 5.5 when `mdns.source` was built, with the
+  whole of 6 and 18 and RFC 2782 for the SRV order).
 - The class top bit is the cache-flush bit only in resource records of multicast **responses**: not in known answers or
   legacy unicast replies, and not in OPT or other pseudo-records (10.2).
 - "Never from source port 5353" is the rule for one-shot queries (5.1). A continuous querier MUST send from 5353 (5.2).

@@ -32,9 +32,19 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 ## What it is not
 
 Not a resolver and not an I/O framework. Not built: recursion, forwarding and caching; DNSSEC; zone transfer,
-NOTIFY and UPDATE; DoT, DoH and DSO; DNS Cookies; delegation; mDNS; an LLMNR responder (querying is the `llmnr` feature,
-off by default); dynamic answers. The reasons are in
+NOTIFY and UPDATE; DoT, DoH and DSO; DNS Cookies; delegation; an mDNS or LLMNR responder (querying is the `mdns` and
+`llmnr` features, off by default); dynamic answers. The reasons are in
 `PLAN.md` in the repository.
+
+## Link-local discovery (`mdns` feature)
+
+Off by default: `dnskit = { version = "...", features = ["mdns"] }` (not yet in a published release). `dnskit::mdns`
+asks, and never answers: `OneShot` for the records of a `.local` name, `Browse` for the instances of a service,
+`Resolve` for one instance's SRV, TXT and addresses, `Types` for the service types on the link. It is sans-I/O: the
+caller supplies the datagrams with their addresses, ports and interface, the on-link prefixes, the time and the random
+numbers, and sends what `start` returns from a port other than 5353. Nothing is sent until the caller asks. Any host on
+the link can forge a reply, so a result names its source and is never authenticated. Continuous querying, known-answer
+suppression, a record cache and LLMNR are not built.
 
 ## Usage
 

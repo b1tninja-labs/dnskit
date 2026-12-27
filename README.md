@@ -39,8 +39,8 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 ## What it is not
 
 The full table, with reasons, is in `PLAN.md`. In short, not built: recursion, forwarding and caching; DNSSEC;
-zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO in the library; DNS Cookies; delegation and referrals; mDNS, LLMNR and DNS-SD;
-dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
+zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO in the library; DNS Cookies; delegation and referrals; an mDNS or LLMNR
+responder, LLMNR queries; dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
 
 ## Usage
 
@@ -91,6 +91,16 @@ built-in root DS records come from IANA's file, dated), the chain of trust from 
 wildcard expansion, CNAME chains, unsigned answers under an insecure delegation, and negative answers proved by NSEC or
 NSEC3, Opt-Out included). DNAME is validated, with its synthesised CNAME checked (`docs/dnssec-design.md`).
 How to use it, and what each result means: `docs/dnssec-usage.md`; try it with `cargo run -p dnskit-dnssec --example validate`.
+
+## Link-local discovery (`mdns` feature)
+
+Off by default: `dnskit = { version = "...", features = ["mdns"] }` (not yet in a published release). `dnskit::mdns`
+asks, and never answers: `OneShot` for the records of a `.local` name, `Browse` for the instances of a service,
+`Resolve` for one instance's SRV, TXT and addresses, `Types` for the service types on the link. It is sans-I/O: the
+caller supplies the datagrams with their addresses, ports and interface, the on-link prefixes, the time and the random
+numbers, and sends what `start` returns from a port other than 5353. Nothing is sent until the caller asks. Any host on
+the link can forge a reply, so a result names its source and is never authenticated. Continuous querying, known-answer
+suppression, a record cache and LLMNR are not built.
 
 ## Develop
 

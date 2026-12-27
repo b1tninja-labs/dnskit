@@ -1,6 +1,9 @@
 //! dnskit: a sans-I/O DNS wire codec, a static-zone authoritative responder and a stub client ([`client`], with the
 //! resolver policy in [`client::stub`]).
 //!
+//! With the `mdns` feature (off by default), the `mdns` module asks multicast DNS and DNS-SD questions on the local
+//! link.
+//!
 //! See `PLAN.md` and `ROADMAP.md` in the repository root for scope, rows and the hostile-input stance.
 
 //!
@@ -45,6 +48,8 @@ pub mod client;
 pub mod dnssd_txt;
 #[cfg(feature = "llmnr")]
 pub mod llmnr;
+#[cfg(feature = "mdns")]
+pub mod mdns;
 pub mod server;
 pub mod stream;
 pub mod wire;
