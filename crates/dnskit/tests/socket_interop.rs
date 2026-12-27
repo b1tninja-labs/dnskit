@@ -458,11 +458,21 @@ fn garbage_datagrams_do_not_stop_the_server() {
 
     let q = query(0x4001, "a-only.lab.test", Type::A);
     sock.send(&q.encode().expect("encode")).expect("send");
-    let n = sock
-        .recv(&mut buf)
-        .expect("the server still answers after garbage");
     let pending = Pending::from_query(srv.addr, Transport::Udp, &q);
-    let r = expect_response(&pending, srv.addr, Transport::Udp, &buf[..n]);
+    // A reply to the junk can arrive after the drain on a busy machine, so pass over whatever does not answer this query.
+    let until = std::time::Instant::now() + PATIENT;
+    let r = loop {
+        let n = sock
+            .recv(&mut buf)
+            .expect("the server still answers after garbage");
+        if let Outcome::Response(r) = pending.check(&srv.addr, Transport::Udp, &buf[..n]) {
+            break r;
+        }
+        assert!(
+            std::time::Instant::now() < until,
+            "only replies to the garbage arrived"
+        );
+    };
     assert_eq!(r.addresses.len(), 1);
     assert!(
         srv.wait_log("reason=too-short", Duration::from_secs(5)),
