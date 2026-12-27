@@ -14,6 +14,9 @@ CLI and DNS over TLS crate exist and `ROADMAP.md` records which rows are `[ok]` 
 `publish = false` was removed from `dnskit` and `dnskit-cli` and 0.1.0 is published (see `docs/pxekit-adoption.md`, and
 `CHANGELOG.md` for 0.1.1 and the unreleased changes).
 
+**Scope added 2026-12-27 (owner):** mDNS, DNS-SD and LLMNR move from the sibling project `lankit` (read at its commit
+`77df7dd`) into dnskit. This is plan text only; none of it is built. See "Link-local names and service discovery".
+
 ## Why a lab needs DNS at all
 
 What UEFI 2.11 says about where DNS enters HTTP Boot (from `pxekit/docs/research/uefi-network-boot-notes.md`, a raw read
@@ -62,11 +65,54 @@ answer: it handles all of those cases.
 - **Simulated client harness** (test support): drives the responder with the client codec over a fake UDP and a fake TCP
   stream, so a UEFI-shaped exchange runs end to end in CI without a network.
 
+## Link-local names and service discovery
+
+Planned 2026-12-27, **not built**. The questions "which hosts and services are on this link" are asked with the DNS
+message format over multicast. dnskit takes the querying side of mDNS (RFC 6762), DNS-SD (RFC 6763) and LLMNR
+(RFC 4795); the rows are `mdns.*`, `sd.*`, `link.*` and `llmnr.*` in `ROADMAP.md`, and what was read is in
+`docs/rfc-map.md`.
+
+- **mDNS one-shot queries and DNS-SD** (M7): browse, resolve, TXT attributes and service type enumeration.
+- **Continuous mDNS querying** (M8): the retransmission schedule, known-answer suppression and a record cache.
+- **LLMNR queries** (M9): for a name the caller already knows. Opt-in, never a default.
+
+**The owner's terms.** LLMNR is opt-in and never default. Nothing is sent until the caller asks. There is no responder:
+dnskit advertises nothing, answers no multicast query, and does not probe, announce or defend a name. Any use of a live
+network needs the owner's explicit word; tests use recorded or specification-derived messages.
+
+**What stays in `lankit`**, which consumes this: NetBIOS, WS-Discovery, the storage service types to browse for, and the
+command line.
+
+**Proposed crate** (a proposal, decision D15): a workspace member `crates/dnskit-mdns`, sans-I/O like the library,
+`publish = false` until decided, depending on `dnskit` only, with modules for mDNS querying, DNS-SD and LLMNR (the name
+says mDNS and the crate would hold LLMNR too). The caller supplies received datagrams with their source and destination
+addresses, ports and interface, the on-link prefixes, the time, and the random values the jitter rules need; the crate
+returns what to send, where and from which kind of source port, and what it learned. Sockets, multicast group
+membership and timers are the caller's (decision D17).
+
+**What `dnskit` itself needs**, as read from the code on 2026-12-27 (additive hooks, decision D16):
+
+- Header: nothing. `Header` keeps every bit on decode and encode, so LLMNR's differing flags pass through under the
+  DNS field names: `aa` is LLMNR's C (conflict), `tc` is TC, `rd` is T (tentative), and `ra`, `z`, `ad`, `cd` are its
+  four reserved bits (RFC 4795 2.1.1). `Query::new` sets RD, so an LLMNR query built with it must clear it.
+- Class: nothing required. `Class` is a plain 16-bit value kept as received on questions and records, so the mDNS top
+  bit survives and the new crate masks it. The `client` response parser compares classes with IN and so does not see a
+  record whose top bit is set: it must not be given a multicast response before the bit is masked.
+- Names: nothing. A label holds any octets, dots and spaces included; `Name::labels` returns them raw, `Display` and
+  `from_presentation` escape them, and `from_dotted` does not, so it is not for instance names. Case folding is ASCII
+  only, which is the mDNS rule (RFC 6762 16).
+- Decoding: two hooks. A zero-length TXT RDATA is `Error::EmptyTxt` and fails the whole message, while a DNS-SD client
+  treats it as one empty string (RFC 6763 6.1). NSEC, DNAME and KX RDATA stay opaque, so a compressed name inside
+  (which an mDNS receiver must decode, RFC 6762 18.14) cannot be expanded once the message is gone.
+- Matching: `Pending::check` needs the query's ID and question, which suits a one-shot legacy reply (RFC 6762 6.7) and
+  not a multicast response, so the new crate does its own acceptance.
+
 ## Boundaries
 
 - Sans-I/O: bytes in, bytes and decisions out. No sockets, files, clocks or randomness in the library. That includes the
   default hasher of `std::collections::HashMap`, which draws randomness, so zone and compression tables use ordered maps
   (`hostile.noio`). Query IDs are supplied by the caller. Time (TTL expiry, idle timers, rate windows) is the caller's.
+  The proposed `dnskit-mdns` crate is held to the same rule, random delays included.
 - `pxeserve` (in `pxekit`) owns the sockets, UDP and TCP port 53 binding (RFC 1035 4.2), the per-peer rate limiting, the
   connection cap and the log. The `dnskit` library never binds, never sleeps, never reads the file system.
 - dnskit has **no DNS server binary** (D2 in `ROADMAP.md`). The intended consumer of the responder is `pxeserve`; a
@@ -76,19 +122,21 @@ answer: it handles all of those cases.
   `dnskit-doh`) sends the stub resolver's queries over DNS over TLS or HTTPS.
 - The responder is authoritative-only. RA is always clear; a query with RD set is answered or refused from local data and
   never recursed (RFC 1035 4.1.1: recursive query support is optional).
+- The link-local side only queries: no responder, nothing sent until the caller asks, LLMNR only when the caller
+  switches it on, and no live network use without the owner's explicit word. The authoritative responder stays unicast.
 
 ## What is deliberately not built, and what would justify it
 
 | Not built | Why not | Would be justified by |
 |---|---|---|
-| **Recursion, forwarding, caching** (RFC 1034 4.3.2 step 5, RFC 2308 caching, RFC 8767 serve-stale) | A recursive resolver is the largest part of a DNS implementation and an open resolver is the classic amplification platform; the lab's names are all local | The owner wanting lab guests to resolve *external* names through the lab server. That is a forwarder, not a codec feature, and needs its own plan (decision D3) |
+| **Recursion, forwarding, caching** (RFC 1034 4.3.2 step 5, RFC 2308 caching, RFC 8767 serve-stale). The one planned cache, added 2026-12-27, holds the multicast DNS records a continuous query is watching (`mdns.cache`) | A recursive resolver is the largest part of a DNS implementation and an open resolver is the classic amplification platform; the lab's names are all local | The owner wanting lab guests to resolve *external* names through the lab server. That is a forwarder, not a codec feature, and needs its own plan (decision D3) |
 | **DNSSEC** (RFC 4035 family) | No signing, no validation; every zone is unsigned. A query with DO=1 is answered as an unsigned zone would be (the DO flag itself is parsed, RFC 6891 6.1.4) | A firmware that insists on validated answers: nothing read says UEFI HTTP Boot does. Validation in the stub resolver is a different consumer (DANE); a proposal is in `docs/dnssec-design.md` |
 | **Zone transfer and zone maintenance**: AXFR (RFC 5936), IXFR (RFC 1995), NOTIFY (RFC 1996), UPDATE (RFC 2136) | A static zone has one copy. AXFR is answered REFUSED (RFC 1035 4.1.1 names zone transfer as a policy refusal); NOTIFY, UPDATE and IQUERY opcodes get NOTIMP | A second authoritative server. Not in a lab |
 | **DoT, DoH, DSO in the library or the responder** (RFC 7858, RFC 8484, RFC 8490) | They need TLS or HTTP with TLS, which `pxekit` refuses on principle (`http.tls.refused`); firmware boot-time resolvers have no certificate store to anchor them. RFC 8490 DSO needs persistent stateful sessions this server does not keep | Never for the boot path. A *different* consumer justified a DoT and a DoH client for the stub resolver: they live in the unpublished `crates/dnskit-tls`, so the library keeps no TLS dependency |
 | **DNS Cookies** (RFC 7873, updated by RFC 9018) | Cookie support protects a server exposed to spoofed sources; the lab server is on a lab segment. The amplification stance below (small replies, TC to TCP) is cheaper | The server being reachable from an untrusted network (decision D4). The OPT parser keeps unknown options raw so cookies could be added without a wire change |
 | **Dynamic, signed or generated answers** (views, geo, round robin, SRV synthesis, wildcard expansion beyond RFC 4592 rules) | A static map is auditable | Per-guest answers (for example name resolves to the host the guest was told about) can be done by building a zone per boot profile in the caller |
 | **Delegation and referrals** (RFC 1034 4.3.2 step 3b, RFC 9471 glue and TC) | One flat lab domain needs no zone cut. Loading a zone with a non-apex NS is an error | A lab with a delegated subdomain. If built, RFC 9471 (glue that does not fit sets TC) comes with it |
-| **mDNS, LLMNR, DNS-SD** | Different protocols with different ports and framing; no UEFI HTTP Boot text read mentions them | An owner request |
+| **An mDNS or LLMNR responder** (probing, announcing, defending names, advertising services). Until 2026-12-27 this row excluded mDNS, LLMNR and DNS-SD altogether; the owner's request brought the querying side into scope | Answering on a link claims names and adds a listener that any host there can reach; the consumer (`lankit`) only looks | An owner request |
 | **IDN, punycode, name policy** | RFC 2181 11: the DNS itself restricts only label and name length; any binary label is legal. The codec keeps arbitrary label bytes; the zone loader may warn, and refuses nothing by default | None needed |
 
 ## Hostile-input stance
@@ -143,6 +191,11 @@ QDCOUNT above one on a standard query is FORMERR (RFC 9619 4).
   and connection the query arrived on, RFC 7766 5), and the cost is bounded by the caller's connection cap and idle
   timer (RFC 7766 6.2.2, 6.2.3: reset the idle timer on a full message, not on any segment).
 
+**Link-local replies** (planned). Any host on the link can forge any mDNS or LLMNR reply. A result is a hint and never
+an identity; it carries its source address and interface and is marked unauthenticated, and a client must not send
+credentials to a discovered host unless the user picks it. The parsers and caches are bounded like every other: a flood
+of answers gives a bounded set, not unbounded memory.
+
 ## Layering
 
 | Module | Holds | Depends on |
@@ -154,12 +207,13 @@ QDCOUNT above one on a standard query is FORMERR (RFC 9619 4).
 | `stream` | TCP length-prefix reassembler and writer | `wire` |
 
 The library is one crate, `dnskit`, with these modules (D1 in `ROADMAP.md`); `dnskit-cli` and `dnskit-tls` are separate
-crates beside it.
+crates beside it. `dnskit-mdns` is proposed as another (not created; D15).
 
 ## Name
 
 `dnskit` and `dnskit-cli` 0.1.0 are published on crates.io under these names; `dnskit-tls` is not published
-(`publish = false`). `dnskit` is not registered in `D:\code\PORTFOLIO.md`; see `docs/plan.md`.
+(`publish = false`). `dnskit` is not registered in `D:\code\PORTFOLIO.md`; see `docs/plan.md`. `dnskit-mdns` is a
+proposed name, not checked on crates.io.
 
 ## Ladder
 
@@ -168,4 +222,5 @@ pass). M1 the wire codec: header, names with compression, question, RR, known an
 baseline. M2 EDNS(0) and size handling. M3 zones and the responder, including NXDOMAIN versus NODATA and empty
 non-terminals. M4 the client codec and the simulated harness; optional master-file subset. M5 integration with `pxeserve`
 and captured firmware exchanges. The order inside a milestone follows the sources: rows that wait for IANA registry
-reads or for captures come last.
+reads or for captures come last. Added 2026-12-27, after M6 and independent of M5: M7 mDNS one-shot queries and DNS-SD,
+M8 continuous mDNS querying, M9 LLMNR.

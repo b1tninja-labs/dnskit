@@ -33,14 +33,16 @@ projects already link the library (see "Consumed by").
   `PLAN.md` lists "No DNS" as a deliberate non-goal; this project does not change that file. Whether to change it is
   decision D8.
 - **lanward** (`D:\code\lanward`) and **smtpkit** (`D:\code\smtpkit`) depend on the library by path.
+- **lankit** (`D:\code\lankit`, a plan) is to consume the mDNS, DNS-SD and LLMNR querying planned here on 2026-12-27
+  (M7 to M9); it keeps NetBIOS, WS-Discovery, the storage service types and its command line.
 
 ## Sequencing rules
 
 - At most two projects in the portfolio carry real effort at once; check `PORTFOLIO.md` before starting code here.
 - Do not start M5 (`int.*`) before `pxekit` has its own M3 HTTP Boot rows `[ok]`: a DNS responder with no boot server
   asking for names is a shell.
-- The M1 to M4 rows (codec, EDNS, responder, client) are built. What is still `[open]` in `ROADMAP.md` is in M0 and
-  M5.
+- The M1 to M4 rows (codec, EDNS, responder, client) are built. What is still `[open]` in `ROADMAP.md` is in M0, M5
+  and, added 2026-12-27, M7 to M9 (link-local names and service discovery), which do not depend on M5.
 - `zone.wildcard` and `zone.text` are built (see D10 and D13 in `ROADMAP.md`). The cookie work stays unbuilt unless
   owner decision D4 says so.
 - No row is closed on a source marked "not read" in `docs/sources.md`; read it first.

@@ -104,3 +104,71 @@ fn int_limits() {}
 // zone.ns-mx: built, see crates/dnskit/tests/zone_targets.rs
 
 // dns.rdata.mail: built, see crates/dnskit/tests/rdata_mail.rs
+
+#[test]
+#[ignore = "mdns.classbit: not built"]
+fn mdns_classbit() {}
+
+#[test]
+#[ignore = "mdns.oneshot: not built"]
+fn mdns_oneshot() {}
+
+#[test]
+#[ignore = "mdns.source: not built"]
+fn mdns_source() {}
+
+#[test]
+#[ignore = "mdns.receive: not built"]
+fn mdns_receive() {}
+
+#[test]
+#[ignore = "mdns.rdata: not built"]
+fn mdns_rdata() {}
+
+#[test]
+#[ignore = "sd.browse: not built"]
+fn sd_browse() {}
+
+#[test]
+#[ignore = "sd.resolve: not built"]
+fn sd_resolve() {}
+
+#[test]
+#[ignore = "sd.txt: not built"]
+fn sd_txt() {}
+
+#[test]
+#[ignore = "sd.types: not built"]
+fn sd_types() {}
+
+#[test]
+#[ignore = "link.explicit: not built"]
+fn link_explicit() {}
+
+#[test]
+#[ignore = "link.result: not built"]
+fn link_result() {}
+
+#[test]
+#[ignore = "link.hostile: not built"]
+fn link_hostile() {}
+
+#[test]
+#[ignore = "mdns.continuous: not built"]
+fn mdns_continuous() {}
+
+#[test]
+#[ignore = "mdns.known-answer: not built"]
+fn mdns_known_answer() {}
+
+#[test]
+#[ignore = "mdns.cache: not built"]
+fn mdns_cache() {}
+
+#[test]
+#[ignore = "llmnr.query: not built"]
+fn llmnr_query() {}
+
+#[test]
+#[ignore = "llmnr.accept: not built"]
+fn llmnr_accept() {}

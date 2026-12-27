@@ -129,6 +129,26 @@ down to `max_nsec3_iterations`, and the caller can attach Extended DNS Error 27 
 threshold inside the validator: the DS answers that stay Secure (above) are not caught, and an answer through a CNAME
 chain reports the first Insecure reason only, so an earlier link that is Insecure for another reason hides this one.
 
+## Link-local names and service discovery (planned, `PLAN.md`; nothing built)
+
+Read through the `rfc_*` tools on 2026-12-27; no number, section or wording here is from memory. Errata are as the tool
+reported them that day.
+
+| Document | Status | Errata (at reading) | Used for |
+|---|---|---|---|
+| RFC 6762, Multicast DNS | Proposed Standard, current | 0 verified; 1 held (4977, 6.1, the NSEC next name under compression); 1 rejected (4529, appendix G) | read: 3 (¶1 to ¶7), 5, 6.1 (¶1 to ¶14), 6 ¶11 (by search: responses come from port 5353, others are ignored), 6.7, 7.1, 7.2, 10, 11, 16, 17, 18 |
+| RFC 6763, DNS-Based Service Discovery | Proposed Standard, current; updated by RFC 8553 | 0 verified; 1 held (6312, 7.1, editorial) | read: 4, 5, 6, 9, 12 |
+| RFC 4795, LLMNR | **Informational**, current | 6 verified, all editorial (846 to 850 wording; 851, 4.2, a stray blank line, whose text carries the MUST and SHOULD of D18) | read: 2 (all of 2.1 to 2.9), 7, errata |
+| RFC 8553 (BCP 222), DNS Attrleaf Changes | Best Current Practice, current; updates RFC 2782, 6763 and others | none | status, and 2.1: it lists RFC 6763 among documents using a TXT RRset under underscored names, which are to be registered; no row changes |
+
+What did not hold as first drafted, from `lankit`'s plan:
+
+- The class top bit is the cache-flush bit only in resource records of multicast **responses**: not in known answers or
+  legacy unicast replies, and not in OPT or other pseudo-records (10.2).
+- "Never from source port 5353" is the rule for one-shot queries (5.1). A continuous querier MUST send from 5353 (5.2).
+- "Discard replies not from on-link" is not a test of the source address alone: a reply sent to the mDNS group is deemed
+  local whatever its source (11).
+
 ## Documents checked for status and **not built** (see `PLAN.md`)
 
 | Document | Title | Status | Why listed |
