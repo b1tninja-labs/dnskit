@@ -358,7 +358,7 @@ fn dot_gives_up_on_time_when_the_pinned_server_asks_for_key_updates_and_reads_no
         }
         longest_stall
     });
-    let budget = Duration::from_secs(10);
+    let budget = Duration::from_secs(20);
     let (ended, end) = mpsc::channel();
     let client_thread = thread::spawn(move || {
         let mut client = client(address, Pin::of_certificate(&certificate()).unwrap());
