@@ -131,10 +131,12 @@ impl Protocol for Doh {
     }
 
     fn open(&self, session: &Session) -> Result<ClientConnection, Broken> {
-        // A server that answers no ALPN speaks HTTP/1.1; one that names anything else is not talked to.
+        // A server that answers no ALPN speaks HTTP/1.1; one that names anything else is not talked to. `tlskit`
+        // already ends the handshake on a name that was not offered, so this is reached only if the offer is ever
+        // widened past what is spoken here.
         match session.alpn() {
             Some(chosen) if chosen != HTTP_1_1 => Err(Broken::Failed(format!(
-                "the server chose the ALPN protocol {:?}, which was not offered",
+                "the server chose the ALPN protocol {:?}, which this client does not speak",
                 String::from_utf8_lossy(&chosen)
             ))),
             _ => Ok(connection()),
