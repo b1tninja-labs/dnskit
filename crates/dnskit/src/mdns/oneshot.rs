@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use super::engine::{self, Bounded, Engine};
-use super::{Accepted, Datagram, Error, Ignore, Link, Options, Outgoing, Provenance};
+use super::{Accepted, Datagram, Error, Ignore, Link, Negative, Options, Outgoing, Provenance};
 use crate::wire::{Name, Record, Type};
 
 /// A record and where it came from.
@@ -22,6 +22,7 @@ pub struct OneShot {
     name: Name,
     qtype: Type,
     found: Bounded<Found>,
+    negatives: Bounded<Negative>,
 }
 
 impl OneShot {
@@ -38,11 +39,13 @@ impl OneShot {
         let mut engine = Engine::new(options);
         engine.add(name.clone(), qtype);
         let found = Bounded::new(engine.max_results());
+        let negatives = Bounded::new(engine.max_results());
         Ok(Self {
             engine,
             name,
             qtype,
             found,
+            negatives,
         })
     }
 
@@ -77,6 +80,11 @@ impl OneShot {
 
     fn take(&mut self, records: &[Record], provenance: Provenance) {
         for record in records {
+            if record.name == self.name {
+                if let Some(negative) = Negative::read(record, provenance) {
+                    negative.keep(&mut self.negatives);
+                }
+            }
             let wanted = self.qtype == Type::ANY
                 || record.rtype() == self.qtype
                 || record.rtype() == Type::CNAME;
@@ -99,9 +107,15 @@ impl OneShot {
         &self.found.items
     }
 
-    /// How many records were left out because the list was full.
+    /// What NSEC records say the name does not have, in the order it arrived.
+    #[must_use]
+    pub fn negatives(&self) -> &[Negative] {
+        &self.negatives.items
+    }
+
+    /// How many records and negative answers were left out because a list was full.
     #[must_use]
     pub fn dropped(&self) -> usize {
-        self.found.dropped
+        self.found.dropped.saturating_add(self.negatives.dropped)
     }
 }

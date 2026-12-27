@@ -168,6 +168,40 @@ fn sd_browse() {
 }
 
 #[test]
+fn mdns_negative_host_is_not_asked_for_an_absent_type() {
+    let instance = name(INSTANCE);
+    let mut resolve = Resolve::new(&instance, Options::default()).unwrap();
+    let queries = resolve.start(&links(), NOW);
+    // The target has an IPv4 address only, and says so (RFC 6762 6.2).
+    reply(
+        |d, t| resolve.receive(d, t),
+        &queries[0],
+        20,
+        vec![srv(INSTANCE, 0, 0, 631, "one.local")],
+        vec![
+            nsec("one.local", "one.local", 120, &[0, 1, 0x40]),
+            nsec("stray.local", "stray.local", 120, &[0, 1, 0x40]),
+        ],
+    );
+    let asked_next: Vec<(Name, Type)> = resolve.follow_up(NOW).iter().map(asked).collect();
+    assert_eq!(asked_next, [(name("one.local"), Type::A)]);
+    // The instance's own name is read too: it has no TXT record (bit 33, SRV, only).
+    reply(
+        |d, t| resolve.receive(d, t),
+        &queries[1],
+        20,
+        vec![nsec(INSTANCE, INSTANCE, 4500, &[0, 5, 0, 0, 0, 0, 0x40])],
+        vec![],
+    );
+    let denied: Vec<(&Name, bool)> = resolve
+        .negatives()
+        .iter()
+        .map(|n| (n.name(), n.denies(Type::TXT)))
+        .collect();
+    assert_eq!(denied, [(&name("one.local"), true), (&instance, true)]);
+}
+
+#[test]
 fn sd_resolve() {
     let instance = name(INSTANCE);
     let mut resolve = Resolve::new(&instance, Options::default()).unwrap();
@@ -363,6 +397,7 @@ fn link_hostile() {
         srv(INSTANCE, 0, 5, 631, "one.local"),
         txt(INSTANCE, &[b"k=v"]),
         a("one.local", 20),
+        nsec("one.local", "one.local", 120, &[0, 4, 0x40, 0, 0, 0x08]),
     ];
     let seeds = [
         multicast(records.clone(), vec![]),

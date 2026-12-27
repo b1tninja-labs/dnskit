@@ -71,6 +71,22 @@ pub fn a(owner: &str, last: u8) -> Record {
     )
 }
 
+/// An NSEC record for `owner` with the next name `next` and `bits` as the octets of its Type Bit Maps field.
+pub fn nsec(owner: &str, next: &str, ttl: u32, bits: &[u8]) -> Record {
+    let mut data = Vec::new();
+    for label in name(next).labels() {
+        data.push(u8::try_from(label.len()).unwrap());
+        data.extend_from_slice(label);
+    }
+    data.push(0);
+    data.extend_from_slice(bits);
+    let rdata = Rdata::Unknown {
+        rtype: dnskit::wire::Type(47),
+        data,
+    };
+    record(owner, CACHE_FLUSH | 1, ttl, rdata)
+}
+
 /// A response header with AA set and nothing else.
 pub fn response_header(id: u16) -> Header {
     Header {

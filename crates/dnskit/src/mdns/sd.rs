@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use super::engine::{self, Bounded, Engine};
-use super::{Accepted, Datagram, Error, Ignore, Link, Options, Outgoing, Provenance};
+use super::{Accepted, Datagram, Error, Ignore, Link, Negative, Options, Outgoing, Provenance};
 use crate::wire::{Name, Rdata, Record, Type};
 
 /// The most hosts whose addresses [`Resolve::follow_up`] asks for.
@@ -248,6 +248,7 @@ pub struct Resolve {
     servers: Bounded<Server>,
     texts: Bounded<Text>,
     addresses: Bounded<Address>,
+    negatives: Bounded<Negative>,
     hosts_asked: usize,
 }
 
@@ -272,6 +273,7 @@ impl Resolve {
             servers: Bounded::new(max),
             texts: Bounded::new(max.min(MAX_TEXTS)),
             addresses: Bounded::new(max),
+            negatives: Bounded::new(max),
             hosts_asked: 0,
         })
     }
@@ -283,8 +285,9 @@ impl Resolve {
         out
     }
 
-    /// The A and AAAA queries for targets whose addresses no reply has given, each once. Call it after taking in
-    /// replies and send what it returns; give the additional records of other replies the time to arrive first.
+    /// The A and AAAA queries for targets whose addresses no reply has given or denied ([`Resolve::negatives`]), each
+    /// once. Call it after taking in replies and send what it returns; give the additional records of other replies
+    /// the time to arrive first.
     ///
     /// A target outside the link-local domains is not asked about over multicast: resolve it with
     /// [`crate::client::stub`].
@@ -302,7 +305,11 @@ impl Resolve {
                         && a.host == *host
                         && a.ip.is_ipv4() == (qtype == Type::A)
                 });
+                let denied = self.negatives.items.iter().any(|n| {
+                    n.provenance().interface == interface && n.name() == host && n.denies(qtype)
+                });
                 if known
+                    || denied
                     || self.hosts_asked >= 2 * MAX_HOSTS_ASKED
                     || self.engine.was_asked(host, qtype, interface)
                 {
@@ -381,16 +388,19 @@ impl Resolve {
             }
         }
         for record in records {
+            if let Some(negative) = Negative::read(record, provenance) {
+                if negative.name() == &self.name || self.targets(&record.name, provenance.interface)
+                {
+                    negative.keep(&mut self.negatives);
+                }
+                continue;
+            }
             let ip = match &record.rdata {
                 Rdata::A(a) => IpAddr::V4(*a),
                 Rdata::Aaaa(a) => IpAddr::V6(*a),
                 _ => continue,
             };
-            let targeted =
-                self.servers.items.iter().any(|s| {
-                    s.provenance.interface == provenance.interface && s.target == record.name
-                });
-            if !targeted {
+            if !self.targets(&record.name, provenance.interface) {
                 continue;
             }
             let address = Address {
@@ -405,6 +415,12 @@ impl Resolve {
                         && a.host == b.host
                 });
         }
+    }
+
+    /// Whether an SRV record on `interface` names `host` as its target.
+    fn targets(&self, host: &Name, interface: u32) -> bool {
+        let mut servers = self.servers.items.iter();
+        servers.any(|s| s.provenance.interface == interface && s.target == *host)
     }
 
     /// The SRV records, in the order they arrived; [`Resolve::ordered`] gives the order to try them in.
@@ -425,6 +441,12 @@ impl Resolve {
         &self.addresses.items
     }
 
+    /// What NSEC records say the instance or a target host does not have.
+    #[must_use]
+    pub fn negatives(&self) -> &[Negative] {
+        &self.negatives.items
+    }
+
     /// How many records were left out because a list was full.
     #[must_use]
     pub fn dropped(&self) -> usize {
@@ -432,6 +454,7 @@ impl Resolve {
             .dropped
             .saturating_add(self.texts.dropped)
             .saturating_add(self.addresses.dropped)
+            .saturating_add(self.negatives.dropped)
     }
 
     /// Whether the only SRV record says the service is not available: its target is the root (RFC 2782).

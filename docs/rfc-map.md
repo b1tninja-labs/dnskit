@@ -148,8 +148,9 @@ What did not hold as first drafted, from `lankit`'s plan:
 - A unicast reply needs more than an on-link source: a querier MUST only accept unicast responses that answer a
   recently sent query that asked for them (RFC 6762 6, read with 5.4 and 5.5 when `mdns.source` was built, with the
   whole of 6 and 18 and RFC 2782 for the SRV order).
-- The class top bit is the cache-flush bit only in resource records of multicast **responses**: not in known answers or
-  legacy unicast replies, and not in OPT or other pseudo-records (10.2).
+- The class top bit is the cache-flush bit only in resource records of **responses** sent to port 5353, by multicast or as a
+  unicast reply to a QU question: not in known answers or legacy unicast replies, and not in OPT or other pseudo-records
+  (10.2).
 - "Never from source port 5353" is the rule for one-shot queries (5.1). A continuous querier MUST send from 5353 (5.2).
 - "Discard replies not from on-link" is not a test of the source address alone: a reply sent to the mDNS group is deemed
   local whatever its source (11).

@@ -96,7 +96,8 @@ How to use it, and what each result means: `docs/dnssec-usage.md`; try it with `
 
 Off by default: `dnskit = { version = "...", features = ["mdns"] }` (not yet in a published release). `dnskit::mdns`
 asks, and never answers: `OneShot` for the records of a `.local` name, `Browse` for the instances of a service,
-`Resolve` for one instance's SRV, TXT and addresses, `Types` for the service types on the link. It is sans-I/O: the
+`Resolve` for one instance's SRV, TXT and addresses, `Types` for the service types on the link. `OneShot` and
+`Resolve` also report the negative answers (NSEC) that say a name lacks a type. It is sans-I/O: the
 caller supplies the datagrams with their addresses, ports and interface, the on-link prefixes, the time and the random
 numbers, and sends what `start` returns from a port other than 5353. Nothing is sent until the caller asks. Any host on
 the link can forge a reply, so a result names its source and is never authenticated. Continuous querying, known-answer

@@ -24,7 +24,7 @@ All notable changes to this project are recorded here. The format follows
 - The `mdns` feature of `dnskit`, off by default: `dnskit::mdns`, the querying side of multicast DNS (RFC 6762) and
   DNS-based service discovery (RFC 6763), sans-I/O. One-shot queries (`OneShot`), browsing (`Browse`), instance
   resolution (`Resolve`) and service type enumeration (`Types`), with the source and destination checks, bounded
-  results and each result's origin. No responder, no continuous querying, no cache.
+  results, each result's origin and the NSEC negative answers of `OneShot` and `Resolve`. No responder, no continuous querying, no cache.
 - `dnskit-dnssec` (not published) has a registry check, `tests/iana_registry.rs`: algorithm, digest, record type, DNSKEY
   flag and NSEC3 numbers against IANA's files, and the built-in root anchors against `root-anchors.xml`. It skips, saying
   so, where a file is absent; `DNSKIT_IANA_DIR` points it elsewhere.

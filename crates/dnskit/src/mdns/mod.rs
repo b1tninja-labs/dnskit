@@ -13,6 +13,10 @@
 //! 4. stop listening when you have waited long enough (RFC 6762 5.1 suggests two or three seconds) and read what was
 //!    found.
 //!
+//! A responder that owns a name says with an NSEC record which types it lacks (RFC 6762 6.1): [`OneShot::negatives`]
+//! and [`Resolve::negatives`] give those, as [`Negative`]. Browsing and type enumeration ask for shared records, whose
+//! absence is only ever silence.
+//!
 //! These are one-shot queries (RFC 6762 5.1): responders reply by unicast, as to an ordinary DNS client. Multicast
 //! responses that the caller happens to receive (it joined the group on port 5353) are read too. Continuous querying,
 //! known-answer suppression and a record cache are not built.
@@ -40,6 +44,7 @@
 //! ```
 
 mod engine;
+mod negative;
 mod oneshot;
 mod sd;
 
@@ -49,6 +54,7 @@ use std::time::Duration;
 
 use crate::wire::{self, Class, Question, Record, Type};
 
+pub use negative::Negative;
 pub use oneshot::{Found, OneShot};
 pub use sd::{Address, Browse, FoundType, Instance, Resolve, Server, ServiceType, Text, Types};
 

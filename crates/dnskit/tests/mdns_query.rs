@@ -1,5 +1,5 @@
 //! The mDNS querying rows of ROADMAP.md M7: `mdns.classbit`, `mdns.oneshot`, `mdns.source`, `mdns.receive`,
-//! `link.explicit` and `link.result`.
+//! `mdns.negative`, `link.explicit` and `link.result`.
 
 #![cfg(feature = "mdns")]
 
@@ -329,6 +329,94 @@ fn mdns_receive() {
     let bye = multicast(vec![bye], vec![]);
     records_accepted(lookup.receive(&datagram(&bye, peer(), group4(), &[]), NOW));
     assert_eq!(lookup.records().len(), 1);
+}
+
+#[test]
+fn mdns_negative() {
+    let take = |lookup: &mut OneShot, answers| {
+        let reply = multicast(answers, vec![]);
+        records_accepted(lookup.receive(&datagram(&reply, peer(), group4(), &[]), NOW));
+    };
+    // Bit 1 (A) set and nothing else: AAAA and every other type, those above 255 included, does not exist.
+    let only_a = [0, 1, 0x40];
+    let (mut lookup, _) = started();
+    take(
+        &mut lookup,
+        vec![nsec("HOST.local", "host.local", 120, &only_a)],
+    );
+    assert_eq!(lookup.records().len(), 0);
+    let [negative] = lookup.negatives() else {
+        panic!("{:?}", lookup.negatives());
+    };
+    assert_eq!(negative.name(), &name("host.local"));
+    assert_eq!(negative.ttl().get(), 120);
+    assert_eq!(negative.provenance().source, peer());
+    for absent in [Type::AAAA, Type::TXT, Type(257)] {
+        assert!(negative.denies(absent), "{absent:?}");
+    }
+    // A is there. NSEC itself is the record in hand, and OPT and ANY are not types a name has or lacks.
+    for unsaid in [Type::A, Type(47), Type::OPT, Type::ANY, Type(0)] {
+        assert!(!negative.denies(unsaid), "{unsaid:?}");
+    }
+    // The next name is not looked at (RFC 6762 6.1), and the longest bitmap is 32 octets.
+    let mut full = vec![0, 32];
+    full.extend_from_slice(&[0; 32]);
+    full[33] = 1; // bit 255
+    let (mut lookup, _) = started();
+    take(
+        &mut lookup,
+        vec![nsec("host.local", "other.local", 120, &full)],
+    );
+    assert!(lookup.negatives()[0].denies(Type::A));
+    assert!(!lookup.negatives()[0].denies(Type(255)));
+    // A name with a CNAME (bit 5) is an alias: the answer for another type may be at its target.
+    let (mut lookup, _) = started();
+    take(
+        &mut lookup,
+        vec![nsec("host.local", "host.local", 120, &[0, 1, 0x04])],
+    );
+    assert!(!lookup.negatives()[0].denies(Type::A));
+    // Unreadable: no block, another block, length 0 or 33, fewer or more octets than said, a second block. Each is
+    // ignored and the rest of its message is read.
+    let mut long = vec![0, 33];
+    long.extend_from_slice(&[0x40; 33]);
+    for bad in [
+        &[][..],
+        &[0],
+        &[1, 1, 0x40],
+        &[0, 0],
+        &long,
+        &[0, 2, 0x40],
+        &[0, 1, 0x40, 0],
+        &[0, 1, 0x40, 1, 1, 0x40],
+    ] {
+        let (mut lookup, _) = started();
+        let unreadable = nsec("host.local", "host.local", 120, bad);
+        take(&mut lookup, vec![unreadable, a("host.local", 20)]);
+        assert_eq!(lookup.negatives().len(), 0, "{bad:?}");
+        assert_eq!(lookup.records().len(), 1, "{bad:?}");
+    }
+    // Another name's record says nothing here, and a TTL of zero withdraws (RFC 6762 10.1).
+    let (mut lookup, _) = started();
+    take(
+        &mut lookup,
+        vec![nsec("other.local", "other.local", 120, &only_a)],
+    );
+    assert_eq!(lookup.negatives().len(), 0);
+    take(
+        &mut lookup,
+        vec![nsec("host.local", "host.local", 120, &only_a)],
+    );
+    take(
+        &mut lookup,
+        vec![nsec("host.local", "host.local", 120, &only_a)],
+    );
+    assert_eq!(lookup.negatives().len(), 1);
+    take(
+        &mut lookup,
+        vec![nsec("host.local", "host.local", 0, &only_a)],
+    );
+    assert_eq!(lookup.negatives().len(), 0);
 }
 
 #[test]
