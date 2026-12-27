@@ -215,14 +215,15 @@ verified erratum 2130 choosing unsigned.
 - **D15, where link-local discovery lives. Decided 2026-12-27:** optional features of the `dnskit` crate, `mdns` (with
   DNS-SD) and `llmnr`, both off by default; no separate crate. The owner's answer, "Use features", was given in another
   session and reported here by it.
-- **D16, additive hooks in `dnskit`.** Needed: a way to decode a message with a zero-length TXT RDATA, and to decode
-  compressed names in NSEC, DNAME and KX RDATA (`mdns.rdata`). Not needed: header flags, which all pass through, or the
-  class top bit, which `Class` keeps; helper methods for the bit are optional. `dnskit` is published, so the shape of
-  the hooks is a public API choice.
-- **D17, who owns sockets and timers.** dnskit's crates open none. `lankit`'s plan at `77df7dd` puts a `std` adapter for
-  multicast sockets and timers in `lankit`; recommended: keep it there.
-- **D18, the LLMNR conflict query.** On several replies with C clear, RFC 4795 4.2 (erratum 851) says a sender MUST check
-  and SHOULD send a second query with C set. That is a packet the caller did not ask for. Recommended: report the
-  conflict and send it only when the caller asks, recorded as a departure from a SHOULD.
-- **D19, live tests.** Where, if anywhere, a query may be sent on a real link. Until the owner says, none is.
-- **D20, publishing.** Whether and when a `dnskit` release carrying the `mdns` and `llmnr` features goes to crates.io.
+The owner accepted the recommendations for D16 to D20 on 2026-12-27 ("Accept all"), in another session, which
+reported it here.
+
+- **D16, additive hooks in `dnskit`. Decided: add the decoding support**, a zero-length TXT RDATA and compressed names
+  in NSEC, DNAME and KX RDATA (`mdns.rdata`), additively; it may stay crate-private, since the features are inside the
+  crate. Header flags already pass through and `Class` keeps the class top bit.
+- **D17, who owns sockets and timers. Decided:** `lankit` does; dnskit's crates stay free of network code.
+- **D18, the LLMNR conflict query. Decided:** report a conflict (RFC 4795 4.2, erratum 851) and send the query with C
+  set only when the caller asks, a recorded departure from a SHOULD.
+- **D19, live tests. Decided:** none anywhere for now.
+- **D20, publishing. Decided:** nothing is published to crates.io for now. With features inside `dnskit`, a later
+  `dnskit` release would carry this code.

@@ -88,11 +88,11 @@ command line.
 dependency. The caller supplies received datagrams with their source and destination addresses, ports and interface, the
 on-link prefixes, the time, and the random values the jitter rules need; the library returns what to send, where and
 from which kind of source port, and what it learned. Sockets, multicast group membership and timers are the caller's
-(decision D17). Turning a feature on must not change how ordinary DNS is decoded, because Cargo unifies features across a
+(decided, D17: `lankit` owns them). Turning a feature on must not change how ordinary DNS is decoded, because Cargo unifies features across a
 dependency graph: the lenient decoding mDNS needs is chosen by the call, never by the feature.
 
-**What the existing code needs**, as read on 2026-12-27 (additive hooks, decision D16; with the features inside the crate
-these may be able to stay crate-private):
+**What the existing code needs**, as read on 2026-12-27 (additive hooks, decided in D16; with the features inside the crate
+these may stay crate-private):
 
 - Header: nothing. `Header` keeps every bit on decode and encode, so LLMNR's differing flags pass through under the
   DNS field names: `aa` is LLMNR's C (conflict), `tc` is TC, `rd` is T (tentative), and `ra`, `z`, `ad`, `cd` are its
