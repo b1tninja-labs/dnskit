@@ -16,8 +16,8 @@ The members:
 - `crates/dnskit-tls`: the stub resolver over DNS over TLS and HTTPS. Not published.
 - `crates/dnskit-dnssec`: DNSSEC records, canonical form, RRset signature verification, the validator state machine
   and the NSEC and NSEC3 denial proofs (stages 2 to 4 of `docs/dnssec-design.md`), sans-I/O. Not published. It
-  depends on `dnskit` and on the first-party `cryptokit`, which is not on crates.io yet and so is pinned to a git
-  revision in its `Cargo.toml`; no `cryptokit` type is in its public API. Its `canonical_name_cmp` is `dnskit`'s own `Name::canonical_cmp`.
+  depends on `dnskit` and on the first-party `cryptokit`, pinned to a git revision in its `Cargo.toml` (crates.io has
+  0.1.0, which lacks Ed25519 and Ed448, and 0.2.0, which it has not moved to); no `cryptokit` type is in its public API. Its `canonical_name_cmp` is `dnskit`'s own `Name::canonical_cmp`.
   Using it, and what each result means: `docs/dnssec-usage.md`.
 
   Its modules, in the order a validation uses them:
