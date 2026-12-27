@@ -3,7 +3,7 @@
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,7 +34,7 @@ fn certificate() -> Vec<u8> {
 }
 
 /// Serve `connections` connections one after another, answering at most `per` queries on each before closing it.
-/// The queries received are reported on the channel.
+/// The queries received are reported on the channel, which closes once the last connection is done with.
 fn serve(
     key: &'static str,
     connections: usize,
@@ -67,10 +67,10 @@ fn serve(
                 };
                 let mut input = data.as_slice();
                 while let Some(message) = messages.next_message(&mut input).unwrap() {
-                    driver
-                        .send(&stream::frame(&reply(&message)).unwrap())
-                        .unwrap();
+                    let answer = stream::frame(&reply(&message)).unwrap();
+                    // Reported before the answer is written: a client that hung up must not hide what it sent.
                     sender.send(message).unwrap();
+                    driver.send(&answer).unwrap();
                     answered += 1;
                 }
             }
@@ -78,6 +78,13 @@ fn serve(
         }
     });
     (address, queries)
+}
+
+/// The one connection of [`serve`] ended without a query. This waits for the server to be done with it, not for a
+/// length of time in which a slow server might not have read the query yet.
+fn assert_nothing_sent(queries: &mpsc::Receiver<Vec<u8>>) {
+    let got = queries.recv_timeout(PATIENT);
+    assert_eq!(got, Err(RecvTimeoutError::Disconnected));
 }
 
 fn reply(query: &[u8]) -> Vec<u8> {
@@ -141,12 +148,12 @@ fn dot_sends_nothing_to_a_server_with_another_key() {
     let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
     let mut client = client(server, wrong);
     let refused = client.resolve(name("one.example.test"), Type::A);
+    assert_nothing_sent(&queries);
     let real = Pin::of_certificate(&certificate()).unwrap();
     assert!(
         matches!(&refused, Err(Error::Refused(Refusal::PinMismatch(p))) if *p == real),
         "{refused:?}"
     );
-    assert!(queries.recv_timeout(Duration::from_millis(500)).is_err());
     assert_eq!(client.connections(), 0);
 }
 
@@ -155,11 +162,11 @@ fn dot_refuses_the_pinned_certificate_without_its_key() {
     let (server, queries) = serve(OTHER_KEY, 1, 1);
     let mut client = client(server, Pin::of_certificate(&certificate()).unwrap());
     let refused = client.resolve(name("one.example.test"), Type::A);
+    assert_nothing_sent(&queries);
     assert!(
         matches!(refused, Err(Error::Refused(Refusal::Signature))),
         "{refused:?}"
     );
-    assert!(queries.recv_timeout(Duration::from_millis(500)).is_err());
 }
 
 #[test]
@@ -573,12 +580,12 @@ fn dot_exchange_sends_nothing_to_a_server_with_another_key() {
     let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
     let mut client = client(server, wrong);
     let refused = client.exchange(&query_for(1), PATIENT);
+    assert_nothing_sent(&queries);
     let real = Pin::of_certificate(&certificate()).unwrap();
     assert!(
         matches!(&refused, Err(ExchangeError::Refused(Refusal::PinMismatch(p))) if *p == real),
         "{refused:?}"
     );
-    assert!(queries.recv_timeout(Duration::from_millis(500)).is_err());
 }
 
 #[test]

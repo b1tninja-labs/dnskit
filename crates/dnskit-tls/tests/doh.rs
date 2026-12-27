@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::sync::mpsc;
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,8 @@ struct Seen {
 struct Setup {
     key: &'static str,
     alpn: Vec<Vec<u8>>,
+    /// How many connections are served before the channel of requests closes.
+    connections: usize,
 }
 
 impl Default for Setup {
@@ -85,6 +87,7 @@ impl Default for Setup {
         Self {
             key: KEY,
             alpn: vec![b"http/1.1".to_vec()],
+            connections: usize::MAX,
         }
     }
 }
@@ -111,7 +114,7 @@ fn serve_with(
     let (sender, seen) = mpsc::channel();
     thread::spawn(move || {
         let mut number = 0;
-        for stream in listener.incoming() {
+        for stream in listener.incoming().take(setup.connections) {
             let key::PrivateKey::P256(key) = key::from_pem(setup.key).unwrap() else {
                 panic!("a P-256 key");
             };
@@ -170,6 +173,22 @@ fn serve(
     script: impl FnMut(usize, &[u8]) -> Reply + Send + 'static,
 ) -> (SocketAddr, mpsc::Receiver<Seen>) {
     serve_with(Setup::default(), script)
+}
+
+/// A server for one connection, which answers any request on it.
+fn serve_once(setup: Setup) -> (SocketAddr, mpsc::Receiver<Seen>) {
+    let setup = Setup {
+        connections: 1,
+        ..setup
+    };
+    serve_with(setup, |_, query| Reply::keep(ok(&answer(query, 1))))
+}
+
+/// The one connection of [`serve_once`] ended without a request. This waits for the server to be done with it, not for
+/// a length of time in which a slow server might not have read the request yet.
+fn assert_nothing_sent(seen: &mpsc::Receiver<Seen>) {
+    let got = seen.recv_timeout(PATIENT).map(|seen| seen.head);
+    assert_eq!(got, Err(RecvTimeoutError::Disconnected));
 }
 
 /// The answer to `query`: one A record, `192.0.2.last`, with a TTL of 60.
@@ -739,15 +758,15 @@ fn doh_gives_up_on_time_on_a_server_that_answers_an_octet_at_a_time() {
 
 #[test]
 fn doh_sends_nothing_to_a_server_with_another_key() {
-    let (server, seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
+    let (server, seen) = serve_once(Setup::default());
     let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
     let mut client = DohClient::new(server, None, DOH_PATH, vec![wrong], policy()).unwrap();
     let refused = client.resolve(name("one.example.test"), Type::A);
+    assert_nothing_sent(&seen);
     assert!(
         matches!(&refused, Err(Error::Refused(Refusal::PinMismatch(p))) if *p == pin()),
         "{refused:?}"
     );
-    assert!(seen.recv_timeout(Duration::from_millis(500)).is_err());
     assert_eq!(client.connections(), 0);
 }
 
@@ -757,13 +776,13 @@ fn doh_refuses_the_pinned_certificate_without_its_key() {
         key: OTHER_KEY,
         ..Setup::default()
     };
-    let (server, seen) = serve_with(setup, |_, query| Reply::keep(ok(&answer(query, 1))));
+    let (server, seen) = serve_once(setup);
     let refused = client(server).resolve(name("one.example.test"), Type::A);
+    assert_nothing_sent(&seen);
     assert!(
         matches!(refused, Err(Error::Refused(Refusal::Signature))),
         "{refused:?}"
     );
-    assert!(seen.recv_timeout(Duration::from_millis(500)).is_err());
 }
 
 #[test]
@@ -772,12 +791,12 @@ fn doh_sends_nothing_to_a_server_that_speaks_only_h2() {
         alpn: vec![b"h2".to_vec()],
         ..Setup::default()
     };
-    let (server, seen) = serve_with(setup, |_, query| Reply::keep(ok(&answer(query, 1))));
+    let (server, seen) = serve_once(setup);
     let mut client = client(server);
     assert!(lookup(&mut client, "one.example.test").is_err());
+    assert_nothing_sent(&seen);
     let error = client.last_error().unwrap_or_default();
     assert!(error.contains("NoApplicationProtocol"), "{error}");
-    assert!(seen.recv_timeout(Duration::from_millis(500)).is_err());
     assert_eq!(client.connections(), 0);
 }
 
@@ -1005,15 +1024,15 @@ fn doh_exchange_uses_one_connection_and_opens_another_when_the_server_closed() {
 
 #[test]
 fn doh_exchange_sends_nothing_to_a_server_with_another_key() {
-    let (server, seen) = serve(|_, query| Reply::keep(ok(&answer(query, 1))));
+    let (server, seen) = serve_once(Setup::default());
     let wrong = Pin::parse("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=").unwrap();
     let mut client = DohClient::new(server, None, DOH_PATH, vec![wrong], policy()).unwrap();
     let refused = client.exchange(&query_for(1, "one.example.test"), PATIENT);
+    assert_nothing_sent(&seen);
     assert!(
         matches!(&refused, Err(ExchangeError::Refused(Refusal::PinMismatch(p))) if *p == pin()),
         "{refused:?}"
     );
-    assert!(seen.recv_timeout(Duration::from_millis(500)).is_err());
     assert_eq!(client.connections(), 0);
 }
 
