@@ -43,10 +43,6 @@ impl Message {
     ///
     /// # Errors
     /// Those of [`Message::decode`], less [`Error::EmptyTxt`] for a zero-length TXT RDATA.
-    #[cfg_attr(
-        not(test),
-        allow(dead_code, reason = "for the mdns module, which is not written yet")
-    )]
     pub(crate) fn decode_mdns(buf: &[u8]) -> Result<Self, Error> {
         Self::decode_with(buf, rdata)
     }

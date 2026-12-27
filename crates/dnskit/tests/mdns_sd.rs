@@ -447,3 +447,20 @@ fn link_hostile() {
     // The follow-up queries are bounded however many hosts were named.
     assert!(resolve.follow_up(NOW).len() <= 64);
 }
+
+#[test]
+fn a_zero_length_txt_record_does_not_lose_a_resolve_reply() {
+    // RFC 6763 6.1: a TXT record of zero length is read as one empty string. The encoder cannot write one, so the
+    // last record's one-octet RDATA (an empty string) is cut off and its RDLENGTH set to zero.
+    let mut resolve = Resolve::new(&name(INSTANCE), Options::default()).unwrap();
+    let queries = resolve.start(&links(), NOW);
+    let mut bytes = legacy(&queries[1], vec![txt(INSTANCE, &[b""])], vec![]);
+    let end = bytes.len();
+    assert_eq!(bytes[end - 3..], [0, 1, 0]);
+    bytes[end - 2] = 0;
+    bytes.truncate(end - 1);
+    let on_link = prefixes();
+    records_accepted(resolve.receive(&datagram(&bytes, from(20), me(), &on_link), NOW));
+    assert_eq!(resolve.texts().len(), 1);
+    assert_eq!(resolve.texts()[0].strings, [Vec::<u8>::new()]);
+}

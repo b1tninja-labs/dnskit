@@ -85,7 +85,7 @@ fn family(address: IpAddr) -> Family {
 
 /// The one place a received message is decoded. The lenient decoding of row `mdns.rdata` belongs here.
 fn decode(payload: &[u8]) -> Result<Message, Ignore> {
-    Message::decode(payload).map_err(Ignore::Malformed)
+    Message::decode_mdns(payload).map_err(Ignore::Malformed)
 }
 
 /// QR, OPCODE and RCODE: a message that is not a successful response to a standard query is ignored.
