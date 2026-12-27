@@ -83,20 +83,22 @@ network needs the owner's explicit word; tests use recorded or specification-der
 **What stays in `lankit`**, which consumes this: NetBIOS, WS-Discovery, the storage service types to browse for, and the
 command line.
 
-**Proposed crate** (a proposal, decision D15): a workspace member `crates/dnskit-mdns`, sans-I/O like the library,
-`publish = false` until decided, depending on `dnskit` only, with modules for mDNS querying, DNS-SD and LLMNR (the name
-says mDNS and the crate would hold LLMNR too). The caller supplies received datagrams with their source and destination
-addresses, ports and interface, the on-link prefixes, the time, and the random values the jitter rules need; the crate
-returns what to send, where and from which kind of source port, and what it learned. Sockets, multicast group
-membership and timers are the caller's (decision D17).
+**Placement** (decision D15, decided 2026-12-27): two optional features of the `dnskit` crate, `mdns` (with DNS-SD) and
+`llmnr`, both off by default. There is no separate crate. The code is sans-I/O like the rest of the library and adds no
+dependency. The caller supplies received datagrams with their source and destination addresses, ports and interface, the
+on-link prefixes, the time, and the random values the jitter rules need; the library returns what to send, where and
+from which kind of source port, and what it learned. Sockets, multicast group membership and timers are the caller's
+(decision D17). Turning a feature on must not change how ordinary DNS is decoded, because Cargo unifies features across a
+dependency graph: the lenient decoding mDNS needs is chosen by the call, never by the feature.
 
-**What `dnskit` itself needs**, as read from the code on 2026-12-27 (additive hooks, decision D16):
+**What the existing code needs**, as read on 2026-12-27 (additive hooks, decision D16; with the features inside the crate
+these may be able to stay crate-private):
 
 - Header: nothing. `Header` keeps every bit on decode and encode, so LLMNR's differing flags pass through under the
   DNS field names: `aa` is LLMNR's C (conflict), `tc` is TC, `rd` is T (tentative), and `ra`, `z`, `ad`, `cd` are its
   four reserved bits (RFC 4795 2.1.1). `Query::new` sets RD, so an LLMNR query built with it must clear it.
 - Class: nothing required. `Class` is a plain 16-bit value kept as received on questions and records, so the mDNS top
-  bit survives and the new crate masks it. The `client` response parser compares classes with IN and so does not see a
+  bit survives and the `mdns` code masks it. The `client` response parser compares classes with IN and so does not see a
   record whose top bit is set: it must not be given a multicast response before the bit is masked.
 - Names: nothing. A label holds any octets, dots and spaces included; `Name::labels` returns them raw, `Display` and
   `from_presentation` escape them, and `from_dotted` does not, so it is not for instance names. Case folding is ASCII
@@ -105,14 +107,14 @@ membership and timers are the caller's (decision D17).
   treats it as one empty string (RFC 6763 6.1). NSEC, DNAME and KX RDATA stay opaque, so a compressed name inside
   (which an mDNS receiver must decode, RFC 6762 18.14) cannot be expanded once the message is gone.
 - Matching: `Pending::check` needs the query's ID and question, which suits a one-shot legacy reply (RFC 6762 6.7) and
-  not a multicast response, so the new crate does its own acceptance.
+  not a multicast response, so the `mdns` code does its own acceptance.
 
 ## Boundaries
 
 - Sans-I/O: bytes in, bytes and decisions out. No sockets, files, clocks or randomness in the library. That includes the
   default hasher of `std::collections::HashMap`, which draws randomness, so zone and compression tables use ordered maps
   (`hostile.noio`). Query IDs are supplied by the caller. Time (TTL expiry, idle timers, rate windows) is the caller's.
-  The proposed `dnskit-mdns` crate is held to the same rule, random delays included.
+  The `mdns` and `llmnr` features are held to the same rule, random delays included.
 - `pxeserve` (in `pxekit`) owns the sockets, UDP and TCP port 53 binding (RFC 1035 4.2), the per-peer rate limiting, the
   connection cap and the log. The `dnskit` library never binds, never sleeps, never reads the file system.
 - dnskit has **no DNS server binary** (D2 in `ROADMAP.md`). The intended consumer of the responder is `pxeserve`; a
@@ -207,13 +209,12 @@ of answers gives a bounded set, not unbounded memory.
 | `stream` | TCP length-prefix reassembler and writer | `wire` |
 
 The library is one crate, `dnskit`, with these modules (D1 in `ROADMAP.md`); `dnskit-cli` and `dnskit-tls` are separate
-crates beside it. `dnskit-mdns` is proposed as another (not created; D15).
+crates beside it. mDNS, DNS-SD and LLMNR are planned as optional features of the library (not built; D15).
 
 ## Name
 
 `dnskit` and `dnskit-cli` 0.1.0 are published on crates.io under these names; `dnskit-tls` is not published
-(`publish = false`). `dnskit` is not registered in `D:\code\PORTFOLIO.md`; see `docs/plan.md`. `dnskit-mdns` is a
-proposed name, not checked on crates.io.
+(`publish = false`). `dnskit` is not registered in `D:\code\PORTFOLIO.md`; see `docs/plan.md`.
 
 ## Ladder
 

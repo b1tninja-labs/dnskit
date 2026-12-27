@@ -6,8 +6,8 @@ can serve name-based UEFI HTTP Boot URIs. `PLAN.md` holds the scope, the boundar
 hostile-input stance; `docs/sources.md` holds every source with its status; `docs/rfc-map.md` holds the RFC spine with
 status checked through the `rfc_*` tools. Rows are `Status | Obligation | Anchor | Test`, the grammar `projecthub sync`
 reads for Rust projects; the row id leads the Obligation cell and the milestone closes it. M7 to M9 (added
-2026-12-27) plan mDNS, DNS-SD and LLMNR querying in a proposed `dnskit-mdns` crate; their stubs sit in `dnskit`'s
-stub file until that crate exists.
+2026-12-27) plan mDNS, DNS-SD and LLMNR querying as optional `mdns` and `llmnr` features of `dnskit`; their
+stubs sit in `dnskit`'s stub file.
 
 Status:
 
@@ -212,9 +212,9 @@ verified erratum 2130 choosing unsigned.
   implementation would. Recommended: use namespy as a test-time oracle (Python 3.12, test-only, never a dependency of
   the crate), plus the RFC 8906 battery (`conf.rfc8906`) and captures. Also decide whether to fetch the IANA root zone
   as a large zone-loader corpus (an outbound download; recommended: not now).
-- **D15, the link-local crate.** Proposed: a workspace member `crates/dnskit-mdns` for mDNS, DNS-SD and LLMNR, sans-I/O,
-  `publish = false` until decided. Alternatives: a name that does not say mDNS, since LLMNR is in it, or modules inside
-  `dnskit`, which would publish them with the library.
+- **D15, where link-local discovery lives. Decided 2026-12-27:** optional features of the `dnskit` crate, `mdns` (with
+  DNS-SD) and `llmnr`, both off by default; no separate crate. The owner's answer, "Use features", was given in another
+  session and reported here by it.
 - **D16, additive hooks in `dnskit`.** Needed: a way to decode a message with a zero-length TXT RDATA, and to decode
   compressed names in NSEC, DNAME and KX RDATA (`mdns.rdata`). Not needed: header flags, which all pass through, or the
   class top bit, which `Class` keeps; helper methods for the bit are optional. `dnskit` is published, so the shape of
@@ -225,4 +225,4 @@ verified erratum 2130 choosing unsigned.
   and SHOULD send a second query with C set. That is a packet the caller did not ask for. Recommended: report the
   conflict and send it only when the caller asks, recorded as a departure from a SHOULD.
 - **D19, live tests.** Where, if anywhere, a query may be sent on a real link. Until the owner says, none is.
-- **D20, publishing.** Whether and when the new crate, and any `dnskit` release carrying the hooks, goes to crates.io.
+- **D20, publishing.** Whether and when a `dnskit` release carrying the `mdns` and `llmnr` features goes to crates.io.
