@@ -1,6 +1,6 @@
 use super::name::Compressor;
-use super::rdata::read_u16;
-use super::{Class, Counts, Edns, Error, HEADER_LEN, Header, Name, Rcode, Record, Type};
+use super::rdata::{RdataDecoder, read_u16};
+use super::{Class, Counts, Edns, Error, HEADER_LEN, Header, Name, Rcode, Rdata, Record, Type};
 
 /// Smallest possible question: a root name (1), QTYPE (2), QCLASS (2).
 const MIN_QUESTION: usize = 5;
@@ -78,6 +78,11 @@ impl Message {
     /// # Errors
     /// Any [`Error`] describing the first problem found.
     pub fn decode(buf: &[u8]) -> Result<Self, Error> {
+        Self::decode_with(buf, Rdata::decode)
+    }
+
+    /// [`Message::decode`] with the reading of each record's RDATA chosen by the caller.
+    pub(super) fn decode_with(buf: &[u8], rdata: RdataDecoder) -> Result<Self, Error> {
         let (header, counts) = Header::decode(buf)?;
         let remaining = buf.len().saturating_sub(HEADER_LEN);
         let (qd, an, ns, ar) = (
@@ -106,7 +111,7 @@ impl Message {
         let mut section = |n: usize| -> Result<Vec<Record>, Error> {
             let mut v = Vec::with_capacity(n);
             for _ in 0..n {
-                v.push(Record::decode(buf, &mut pos)?);
+                v.push(Record::decode(buf, &mut pos, rdata)?);
             }
             Ok(v)
         };

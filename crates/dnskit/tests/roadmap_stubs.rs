@@ -121,9 +121,7 @@ fn mdns_source() {}
 #[ignore = "mdns.receive: not built"]
 fn mdns_receive() {}
 
-#[test]
-#[ignore = "mdns.rdata: not built"]
-fn mdns_rdata() {}
+// mdns.rdata: built, see crates/dnskit/src/wire/lenient.rs
 
 #[test]
 #[ignore = "sd.browse: not built"]
@@ -133,9 +131,7 @@ fn sd_browse() {}
 #[ignore = "sd.resolve: not built"]
 fn sd_resolve() {}
 
-#[test]
-#[ignore = "sd.txt: not built"]
-fn sd_txt() {}
+// sd.txt: built, see crates/dnskit/tests/dnssd_txt.rs
 
 #[test]
 #[ignore = "sd.types: not built"]

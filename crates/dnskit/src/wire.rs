@@ -7,6 +7,8 @@
 mod codes;
 mod error;
 mod header;
+#[cfg(feature = "mdns")]
+mod lenient;
 mod message;
 mod name;
 mod rdata;

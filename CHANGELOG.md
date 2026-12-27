@@ -15,6 +15,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `dnskit` has two cargo features, `mdns` and `llmnr`, both off by default. With `mdns`, `dnssd_txt` reads DNS-SD TXT
+  strings as keys and values, and the crate has a lenient message decoding for the mDNS code to come (a zero-length
+  TXT record, and compressed names in NSEC, DNAME and KX). `Message::decode` is the same with the features on or off.
 - `dnskit-dnssec` (not published) has a registry check, `tests/iana_registry.rs`: algorithm, digest, record type, DNSKEY
   flag and NSEC3 numbers against IANA's files, and the built-in root anchors against `root-anchors.xml`. It skips, saying
   so, where a file is absent; `DNSKIT_IANA_DIR` points it elsewhere.

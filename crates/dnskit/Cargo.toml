@@ -11,5 +11,9 @@ keywords = ["dns", "sans-io", "codec", "nameserver", "protocol"]
 categories = ["network-programming", "parser-implementations"]
 include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
 
+[features]
+mdns = []
+llmnr = []
+
 [lints]
 workspace = true

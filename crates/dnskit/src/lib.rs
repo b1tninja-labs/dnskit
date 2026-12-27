@@ -41,6 +41,8 @@
 //! ```
 
 pub mod client;
+#[cfg(feature = "mdns")]
+pub mod dnssd_txt;
 pub mod server;
 pub mod stream;
 pub mod wire;

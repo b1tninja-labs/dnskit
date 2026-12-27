@@ -155,7 +155,7 @@ pub(crate) fn names_arity(t: Type) -> Option<usize> {
 
 /// One field of the RDATA of a type that stays opaque although it holds names.
 #[derive(Clone, Copy)]
-enum Field {
+pub(super) enum Field {
     /// A fixed number of octets.
     Octets(usize),
     /// A domain name, which may arrive compressed.
@@ -185,9 +185,19 @@ fn layout(t: Type) -> Option<&'static [Field]> {
 /// The RDATA window `msg[start..end]` of a type with a [`layout`], with every name written out in full. `Ok(None)` for
 /// any other type. No sender may compress these names (RFC 3597 4), so the result is what gets sent on.
 fn expand(msg: &[u8], start: usize, end: usize, rtype: Type) -> Result<Option<Vec<u8>>, Error> {
-    let Some(fields) = layout(rtype) else {
-        return Ok(None);
-    };
+    layout(rtype)
+        .map(|fields| expand_fields(msg, start, end, rtype, fields))
+        .transpose()
+}
+
+/// The RDATA window `msg[start..end]`, laid out as `fields`, with every name written out in full.
+pub(super) fn expand_fields(
+    msg: &[u8],
+    start: usize,
+    end: usize,
+    rtype: Type,
+    fields: &[Field],
+) -> Result<Vec<u8>, Error> {
     let mismatch = Error::RdataLengthMismatch { rtype: rtype.0 };
     let mut pos = start;
     let mut out = Vec::new();
@@ -216,7 +226,7 @@ fn expand(msg: &[u8], start: usize, end: usize, rtype: Type) -> Result<Option<Ve
     if out.len() > usize::from(u16::MAX) && out.len() > end - start {
         return Err(Error::RdataTooLong);
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 /// Whether `data` may be sent or stored as the opaque RDATA of `rtype`: it must be what a decoder hands back, so valid
@@ -301,6 +311,9 @@ fn decode_mail(msg: &[u8], pos: &mut usize, end: usize, rtype: Type) -> Result<R
         target,
     })
 }
+
+/// How the RDATA window `msg[start..start + len]` of a record of the given type is read.
+pub(super) type RdataDecoder = fn(&[u8], usize, usize, Type) -> Result<Rdata, Error>;
 
 impl Rdata {
     /// The record type this RDATA belongs to.
@@ -526,7 +539,11 @@ impl Record {
     }
 
     /// Decode at `*pos`, advancing it past the record.
-    pub(super) fn decode(msg: &[u8], pos: &mut usize) -> Result<Self, Error> {
+    pub(super) fn decode(
+        msg: &[u8],
+        pos: &mut usize,
+        decode_rdata: RdataDecoder,
+    ) -> Result<Self, Error> {
         let (name, mut p) = Name::decode(msg, *pos, msg.len())?;
         let end = msg.len();
         let rtype = Type(read_u16(msg, &mut p, end)?);
@@ -536,7 +553,7 @@ impl Record {
         if p + rdlen > end {
             return Err(Error::RdataLengthOverrun);
         }
-        let rdata = Rdata::decode(msg, p, rdlen, rtype)?;
+        let rdata = decode_rdata(msg, p, rdlen, rtype)?;
         *pos = p + rdlen;
         Ok(Self {
             name,
