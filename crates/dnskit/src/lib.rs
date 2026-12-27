@@ -43,6 +43,8 @@
 pub mod client;
 #[cfg(feature = "mdns")]
 pub mod dnssd_txt;
+#[cfg(feature = "llmnr")]
+pub mod llmnr;
 pub mod server;
 pub mod stream;
 pub mod wire;

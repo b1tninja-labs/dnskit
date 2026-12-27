@@ -15,7 +15,7 @@ CLI and DNS over TLS crate exist and `ROADMAP.md` records which rows are `[ok]` 
 `CHANGELOG.md` for 0.1.1 and the unreleased changes).
 
 **Scope added 2026-12-27 (owner):** mDNS, DNS-SD and LLMNR move from the sibling project `lankit` (read at its commit
-`77df7dd`) into dnskit. This is plan text only; none of it is built. See "Link-local names and service discovery".
+`77df7dd`) into dnskit. The `llmnr` feature is built (`dnskit::llmnr`); mDNS and DNS-SD are plan text only here. See "Link-local names and service discovery".
 
 ## Why a lab needs DNS at all
 
@@ -67,7 +67,7 @@ answer: it handles all of those cases.
 
 ## Link-local names and service discovery
 
-Planned 2026-12-27, **not built**. The questions "which hosts and services are on this link" are asked with the DNS
+Planned 2026-12-27; of it, LLMNR querying is **built**. The questions "which hosts and services are on this link" are asked with the DNS
 message format over multicast. dnskit takes the querying side of mDNS (RFC 6762), DNS-SD (RFC 6763) and LLMNR
 (RFC 4795); the rows are `mdns.*`, `sd.*`, `link.*` and `llmnr.*` in `ROADMAP.md`, and what was read is in
 `docs/rfc-map.md`.
@@ -209,7 +209,7 @@ of answers gives a bounded set, not unbounded memory.
 | `stream` | TCP length-prefix reassembler and writer | `wire` |
 
 The library is one crate, `dnskit`, with these modules (D1 in `ROADMAP.md`); `dnskit-cli` and `dnskit-tls` are separate
-crates beside it. mDNS, DNS-SD and LLMNR are planned as optional features of the library (not built; D15).
+crates beside it. mDNS, DNS-SD and LLMNR are optional features of the library (D15); `llmnr` is built.
 
 ## Name
 

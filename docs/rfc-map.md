@@ -138,7 +138,7 @@ reported them that day.
 |---|---|---|---|
 | RFC 6762, Multicast DNS | Proposed Standard, current | 0 verified; 1 held (4977, 6.1, the NSEC next name under compression); 1 rejected (4529, appendix G) | read: 3 (¶1 to ¶7), 5, 6.1 (¶1 to ¶14), 6 ¶11 (by search: responses come from port 5353, others are ignored), 6.7, 7.1, 7.2, 10, 11, 16, 17, 18 |
 | RFC 6763, DNS-Based Service Discovery | Proposed Standard, current; updated by RFC 8553 | 0 verified; 1 held (6312, 7.1, editorial) | read: 4, 5, 6, 9, 12 |
-| RFC 4795, LLMNR | **Informational**, current | 6 verified, all editorial (846 to 850 wording; 851, 4.2, a stray blank line, whose text carries the MUST and SHOULD of D18) | read: 2 (all of 2.1 to 2.9), 7, errata |
+| RFC 4795, LLMNR | **Informational**, current | 6 verified, all editorial (846 to 850 wording; 851, 4.2, a stray blank line, whose text carries the MUST and SHOULD of D18) | read: 2 (all of 2.1 to 2.9), 3, 4, 5, 7, errata |
 | RFC 8553 (BCP 222), DNS Attrleaf Changes | Best Current Practice, current; updates RFC 2782, 6763 and others | none | status, and 2.1: it lists RFC 6763 among documents using a TXT RRset under underscored names, which are to be registered; no row changes |
 
 What did not hold as first drafted, from `lankit`'s plan:

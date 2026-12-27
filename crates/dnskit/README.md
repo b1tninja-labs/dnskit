@@ -32,7 +32,8 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 ## What it is not
 
 Not a resolver and not an I/O framework. Not built: recursion, forwarding and caching; DNSSEC; zone transfer,
-NOTIFY and UPDATE; DoT, DoH and DSO; DNS Cookies; delegation; mDNS and LLMNR; dynamic answers. The reasons are in
+NOTIFY and UPDATE; DoT, DoH and DSO; DNS Cookies; delegation; mDNS; an LLMNR responder (querying is the `llmnr` feature,
+off by default); dynamic answers. The reasons are in
 `PLAN.md` in the repository.
 
 ## Usage

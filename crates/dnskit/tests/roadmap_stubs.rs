@@ -161,10 +161,6 @@ fn mdns_known_answer() {}
 #[ignore = "mdns.cache: not built"]
 fn mdns_cache() {}
 
-#[test]
-#[ignore = "llmnr.query: not built"]
-fn llmnr_query() {}
+// llmnr.query: built, see crates/dnskit/tests/llmnr.rs
 
-#[test]
-#[ignore = "llmnr.accept: not built"]
-fn llmnr_accept() {}
+// llmnr.accept: built, see crates/dnskit/tests/llmnr.rs
