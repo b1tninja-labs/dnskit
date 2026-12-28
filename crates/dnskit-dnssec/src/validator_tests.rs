@@ -803,6 +803,37 @@ fn a_dname_asked_for_at_its_owner_is_the_answer() {
 }
 
 #[test]
+fn a_dname_repeated_with_two_ttls_has_the_lowest_in_either_order() {
+    // RFC 2181 5.2: differing TTLs in an RRset are all taken as the lowest. A synthesised CNAME may not outlast that.
+    for dname_ttls in [[300, 100], [100, 300]] {
+        for (cname_ttl, accepted) in [(100, true), (200, false)] {
+            let mut answers: Vec<Record> = dname_ttls
+                .map(|ttl| dname("bar.example.com", "bar.example.net", ttl))
+                .into();
+            answers.push(cname(
+                "foo.bar.example.com",
+                "foo.bar.example.net",
+                cname_ttl,
+            ));
+            answers.push(a_rec("foo.bar.example.net", [192, 0, 2, 1]));
+            let mut net = Net::captured();
+            net.put(&reply("foo.bar.example.com", Type::A, answers));
+            let mut v = validator(TrustAnchors::new());
+            let got = ask(&mut net, &mut v, "foo.bar.example.com", Type::A);
+            if accepted {
+                let got = got.unwrap();
+                assert!(got.records.iter().all(|r| r.ttl.get() <= 100), "{got:?}");
+            } else {
+                assert!(
+                    matches!(bogus(got), BogusReason::DnameMismatch { .. }),
+                    "{dname_ttls:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_record_below_a_dname_does_not_shadow_the_redirect() {
     // RFC 6672 2.4: data below a DNAME is occluded, so an A record the response adds at the name is not an answer.
     let mut net = Net::captured();

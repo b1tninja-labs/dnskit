@@ -839,7 +839,12 @@ impl Validation {
             return Ok(None);
         };
         let mut set = rrset_of(&resp.message.answers, &owner, DNAME);
+        // Repeats whose TTLs differ are all taken as the lowest (RFC 2181 5.2), whichever came first.
+        let ttl = set.iter().map(|r| r.ttl.get()).min().map(Ttl::from_wire);
         remove_repeats(&mut set);
+        if let (Some(ttl), Some(first)) = (ttl, set.first_mut()) {
+            first.ttl = ttl;
+        }
         let [dname] = set.as_slice() else {
             return Err(BogusReason::Malformed(CanonicalError::Mixed).into());
         };
