@@ -26,14 +26,18 @@
 //!
 //! What one host can do to another's answers is bounded, by the source address each message came from:
 //!
-//! - a goodbye (RFC 6762 10.1) takes back only what its sender said itself;
-//! - a full result list makes room for a sender that holds less of it than another;
+//! - a goodbye (RFC 6762 10.1) takes back only what its sender said itself, and does not remove what has had more
+//!   senders than the eight remembered;
+//! - a full result list makes room for a sender that holds less of it than another, but what was listed in its first
+//!   half is never evicted, however many addresses send;
 //! - only the sender of an SRV record can stop the address query for its target;
 //! - the address queries of [`Resolve::follow_up`] and the TCP retries are limited for each sender.
 //!
 //! That is no defence against a host that forges source addresses, which any host on the link can do. It can add
 //! false records and addresses, say goodbye or deny a type in the owner's name, answer first so that its message is the
-//! one listed, fill a list under many addresses, and use up the address queries or TCP retries, the queries until
+//! one listed, fill a list under many addresses (all of it if it is first, else the half that is shared out, so that
+//! a later answer finds no place), keep a record from being said goodbye to by sending it from eight addresses first,
+//! and use up the address queries or TCP retries, the queries until
 //! `start` is called again. A false CNAME record brings the records of its target into a [`OneShot`] result. A goodbye
 //! removes at once: the one-second wait of RFC 6762 10.1 and the cache-flush bit (10.2) belong to the cache, which is
 //! not built. A host that sends from two addresses has to say goodbye from each it used.
@@ -60,6 +64,7 @@
 //! ```
 
 mod engine;
+mod fair;
 mod negative;
 mod oneshot;
 mod sd;

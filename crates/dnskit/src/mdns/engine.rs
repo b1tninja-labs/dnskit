@@ -1,11 +1,10 @@
 //! What every lookup shares: the questions it has sent, the checks a message has to pass, and the bounded lists the
 //! results are kept in.
 
-use core::cmp::Reverse;
-use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
+use super::fair::{Ledger, sender};
 use super::{
     Accepted, Datagram, Error, Family, GROUP_V4, GROUP_V6, Ignore, Link, MAX_DATAGRAM, Options,
     Outgoing, PORT, Protocol, Provenance, SourcePort, Transport, question_class, record_class,
@@ -413,20 +412,28 @@ macro_rules! sourced {
 }
 pub(super) use sourced;
 
-/// Who sent something: the address and the interface. The port is 5353 for every message taken in.
-fn sender(provenance: Provenance) -> (IpAddr, u32) {
-    (provenance.source.ip(), provenance.interface)
+/// What a list remembers of an item beside the item: its number, the senders after the first, and whether it has had
+/// more senders than are remembered or holds a protected place.
+struct Meta {
+    id: u64,
+    others: Vec<Provenance>,
+    overflowed: bool,
+    protected: bool,
 }
 
 /// A list that never holds more than its limit, and that no one sender can keep the others out of.
 ///
 /// An item is listed once, under the first sender of it. Later senders are remembered beside it: a goodbye takes back
 /// only what its own sender said (RFC 6762 10.1 has the owner of a record send it), and the item goes when no sender is
-/// left. A full list makes room for a sender that holds fewer items than another by dropping one of that other's.
+/// left. An item with more senders than are remembered is not removed by goodbyes, since one that was not may still
+/// have it. A full list makes room for a sender that holds fewer items than another by dropping one of that other's,
+/// but never one of those in the first half of the limit ([`super::fair`]).
 pub(super) struct Bounded<T> {
     pub(super) items: Vec<T>,
-    /// The other senders of each item, in step with `items`.
-    others: Vec<Vec<Provenance>>,
+    /// In step with `items`, the numbers rising.
+    meta: Vec<Meta>,
+    ledger: Ledger,
+    next: u64,
     limit: usize,
     pub(super) dropped: usize,
 }
@@ -435,17 +442,19 @@ impl<T: Sourced> Bounded<T> {
     pub(super) fn new(limit: usize) -> Self {
         Self {
             items: Vec::new(),
-            others: Vec::new(),
+            meta: Vec::new(),
+            ledger: Ledger::new(limit),
+            next: 0,
             limit,
             dropped: 0,
         }
     }
 
-    /// Every sender of the item at `index`, the listed one first.
+    /// Every remembered sender of the item at `index`, the listed one first.
     pub(super) fn senders(&self, index: usize) -> impl Iterator<Item = Provenance> + '_ {
         let first = self.items.get(index).map(Sourced::provenance);
-        let others = self.others.get(index).into_iter().flatten().copied();
-        first.into_iter().chain(others)
+        let others = self.meta.get(index).into_iter().flat_map(|m| &m.others);
+        first.into_iter().chain(others.copied())
     }
 
     /// Add `item` unless `same` finds it there already; with `withdrawn` (a TTL of zero, RFC 6762 10.1) take back
@@ -456,64 +465,74 @@ impl<T: Sourced> Bounded<T> {
             self.withdraw(&item, same);
         } else if let Some(at) = self.items.iter().position(|have| same(have, &item)) {
             let known = self.senders(at).any(|p| sender(p) == sender(from));
-            if let Some(others) = self.others.get_mut(at) {
-                if !known && others.len() < MAX_OTHER_SENDERS {
-                    others.push(from);
-                }
+            let (Some(have), Some(meta)) = (self.items.get(at), self.meta.get_mut(at)) else {
+                return;
+            };
+            if known {
+            } else if meta.others.len() < MAX_OTHER_SENDERS {
+                let listed = sender(have.provenance());
+                self.ledger.remove(listed, meta.id, meta.others.len());
+                meta.others.push(from);
+                self.ledger
+                    .add(listed, meta.id, meta.others.len(), meta.protected);
+            } else {
+                meta.overflowed = true;
             }
         } else {
             if self.items.len() >= self.limit {
                 self.dropped = self.dropped.saturating_add(1);
-                if !self.make_room(sender(from)) {
+                let victim = self.ledger.victim(sender(from));
+                let at = victim.and_then(|id| self.meta.binary_search_by_key(&id, |m| m.id).ok());
+                let Some(at) = at else {
                     return;
-                }
+                };
+                self.remove(at);
             }
+            let meta = Meta {
+                id: self.next,
+                others: Vec::new(),
+                overflowed: false,
+                protected: self.ledger.protect(),
+            };
+            self.next += 1;
+            self.ledger.add(sender(from), meta.id, 0, meta.protected);
             self.items.push(item);
-            self.others.push(Vec::new());
+            self.meta.push(meta);
         }
+    }
+
+    fn remove(&mut self, at: usize) {
+        if at >= self.items.len() || at >= self.meta.len() {
+            return;
+        }
+        let item = self.items.remove(at);
+        let meta = self.meta.remove(at);
+        self.ledger
+            .remove(sender(item.provenance()), meta.id, meta.others.len());
+        self.ledger.release(meta.protected);
     }
 
     fn withdraw(&mut self, item: &T, same: impl Fn(&T, &T) -> bool) {
         let from = sender(item.provenance());
         let mut at = 0;
-        while let (Some(have), Some(others)) = (self.items.get_mut(at), self.others.get_mut(at)) {
+        while let (Some(have), Some(meta)) = (self.items.get_mut(at), self.meta.get_mut(at)) {
             if same(have, item) {
-                if sender(have.provenance()) != from {
-                    others.retain(|&p| sender(p) != from);
-                } else if others.is_empty() {
-                    self.items.remove(at);
-                    self.others.remove(at);
+                let listed = sender(have.provenance());
+                let before = meta.others.len();
+                if listed != from {
+                    meta.others.retain(|&p| sender(p) != from);
+                } else if !meta.others.is_empty() {
+                    have.set_provenance(meta.others.remove(0));
+                } else if !meta.overflowed {
+                    self.remove(at);
                     continue;
-                } else {
-                    have.set_provenance(others.remove(0));
                 }
+                let now_listed = sender(have.provenance());
+                self.ledger.remove(listed, meta.id, before);
+                self.ledger
+                    .add(now_listed, meta.id, meta.others.len(), meta.protected);
             }
             at += 1;
-        }
-    }
-
-    /// Drop one item of the sender that holds the most, when that leaves it no fewer than `newcomer` then has: of
-    /// those, one with the fewest other senders, the newest.
-    fn make_room(&mut self, newcomer: (IpAddr, u32)) -> bool {
-        let mut held: BTreeMap<(IpAddr, u32), usize> = BTreeMap::new();
-        for item in &self.items {
-            *held.entry(sender(item.provenance())).or_default() += 1;
-        }
-        let of = |item: &T| held.get(&sender(item.provenance())).copied().unwrap_or(0);
-        let victim = self
-            .items
-            .iter()
-            .zip(&self.others)
-            .enumerate()
-            .max_by_key(|&(at, (item, others))| (of(item), Reverse(others.len()), at));
-        let mine = held.get(&newcomer).copied().unwrap_or(0);
-        match victim {
-            Some((at, (item, _))) if of(item) > mine + 1 => {
-                self.items.remove(at);
-                self.others.remove(at);
-                true
-            }
-            _ => false,
         }
     }
 }

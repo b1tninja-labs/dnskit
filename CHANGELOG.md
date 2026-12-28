@@ -26,7 +26,8 @@ All notable changes to this project are recorded here. The format follows
   resolution (`Resolve`) and service type enumeration (`Types`), with the source and destination checks, bounded
   results, each result's origin and the NSEC negative answers of `OneShot` and `Resolve`. No responder, no continuous querying, no cache. What one
   host can do to another's answers is bounded: a goodbye takes back only what its own sender said, and full result
-  lists, address queries and TCP retries are shared out between senders. `OneShot` follows CNAME records, and names
+  lists, address queries and TCP retries are shared out between senders. A record with more senders than are remembered is not removed by goodbyes, and what a list took in its first
+  half is never evicted. `OneShot` follows CNAME records, and names
   that are not UTF-8 are not asked.
 - `dnskit-dnssec` (not published) has a registry check, `tests/iana_registry.rs`: algorithm, digest, record type, DNSKEY
   flag and NSEC3 numbers against IANA's files. It skips, saying so, where a file is absent; `DNSKIT_IANA_DIR` points

@@ -406,3 +406,47 @@ fn a_tcp_answer_is_taken_only_for_a_while() {
         Ok(())
     );
 }
+
+#[test]
+fn goodbyes_do_not_remove_a_record_with_more_senders_than_are_remembered() {
+    let (mut browse, _) = browser(Options::default());
+    let shared = "one._ipp._tcp.local";
+    // Nine hosts share a record and eight say goodbye: the ninth still has it.
+    for last in 100..109 {
+        hear!(browse, last, vec![ptr(shared)]);
+    }
+    for last in 100..108 {
+        hear!(browse, last, vec![gone(ptr(shared))]);
+    }
+    assert_eq!(browse.instances().len(), 1);
+    // With no more senders than are remembered, the goodbyes of all of them remove it.
+    let few = "two._ipp._tcp.local";
+    for last in 100..108 {
+        hear!(browse, last, vec![ptr(few)]);
+    }
+    for last in 100..108 {
+        hear!(browse, last, vec![gone(ptr(few))]);
+    }
+    assert_eq!(browse.instances().len(), 1);
+}
+
+#[test]
+fn many_addresses_do_not_evict_what_was_listed_first() {
+    let options = Options {
+        max_results: 16,
+        ..Options::default()
+    };
+    let (mut browse, _) = browser(options);
+    let real: Vec<String> = (0..8).map(|n| format!("r{n}._ipp._tcp.local")).collect();
+    hear!(browse, 20, real.iter().map(|r| ptr(r)).collect());
+    for last in 100..160 {
+        let two = (0..2).map(|n| ptr(&format!("f{last}-{n}._ipp._tcp.local")));
+        hear!(browse, last, two.collect());
+    }
+    assert_eq!(browse.instances().len(), 16);
+    let kept = browse.instances().iter();
+    assert_eq!(
+        kept.filter(|i| i.provenance().source == from(20)).count(),
+        8
+    );
+}
