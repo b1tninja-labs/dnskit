@@ -593,6 +593,46 @@ fn a_long_chain_with_a_generous_link_limit_runs_into_the_query_budget() {
 }
 
 #[test]
+fn the_default_query_budget_allows_exactly_64_queries() {
+    // A chain of `links` unsigned CNAMEs ending in an address takes `links + 1` queries.
+    let chain = |links: usize| {
+        let mut net = Net::new();
+        for i in 0..links {
+            let q = format!("c{i}.example.test");
+            let mut m = unsigned_answer(&q, Rdata::A([192, 0, 2, 1].into()), Type::A);
+            m.answers = vec![record(
+                &q,
+                300,
+                Rdata::Cname(name(&format!("c{}.example.test", i + 1))),
+            )];
+            net.put(&m);
+        }
+        let end = format!("c{links}.example.test");
+        net.put(&unsigned_answer(
+            &end,
+            Rdata::A([192, 0, 2, 1].into()),
+            Type::A,
+        ));
+        let mut config = ValidatorConfig::default();
+        config.max_cname_links = 1000;
+        let mut v = validator_with(TrustAnchors::new(), config);
+        ask(&net, &mut v, "c0.example.test", Type::A, 1)
+    };
+    let run = chain(63);
+    assert!(
+        matches!(ended(&run), Ok(v) if v.queries == 64),
+        "{:?}",
+        ended(&run)
+    );
+    let run = chain(64);
+    assert_eq!(
+        *bogus(&run),
+        dnskit_dnssec::BogusReason::Limit(LimitKind::Queries)
+    );
+    assert_eq!(run.distinct, 64, "{:?}", run.asked);
+}
+
+#[test]
 fn every_query_budget_from_one_to_five_is_kept_and_five_is_enough() {
     let net = Net::captured();
     for budget in 1..=6usize {
