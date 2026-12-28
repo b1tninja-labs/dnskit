@@ -468,6 +468,38 @@ mod module {
     }
 
     #[test]
+    fn accept_takes_a_tcp_reply_only_from_the_port_asked() {
+        let mut l = lookup();
+        send_at(&mut l, 0);
+        let truncated = flagged(1, |h| h.tc = true);
+        assert_eq!(l.receive(peer(1), Transport::Udp, &truncated), Ok(()));
+        send_at(&mut l, 1);
+        let other = SocketAddr::new(peer(1).ip(), 40000);
+        assert_eq!(
+            l.receive(other, Transport::Tcp, &reply(1)),
+            Err(Ignored::WrongPeer)
+        );
+        assert!(l.replies()[0].truncated);
+        assert_eq!(l.receive(peer(1), Transport::Tcp, &reply(1)), Ok(()));
+    }
+
+    #[test]
+    fn accept_counts_a_responder_whose_tcp_reply_is_an_error_for_conflicts() {
+        // It claimed the name with its truncated datagram (RFC 4795 2.1.1), and 4.2 counts every response; 2.2 only
+        // leaves the error out of the answer.
+        let mut l = lookup();
+        send_at(&mut l, 0);
+        assert_eq!(l.receive(peer(1), Transport::Udp, &reply(1)), Ok(()));
+        let truncated = flagged(2, |h| h.tc = true);
+        assert_eq!(l.receive(peer(2), Transport::Udp, &truncated), Ok(()));
+        send_at(&mut l, 1);
+        let error = flagged(2, |h| h.rcode = Rcode(2));
+        assert_eq!(l.receive(peer(2), Transport::Tcp, &error), Ok(()));
+        assert!(l.conflict());
+        assert_eq!(l.answers(), [&a(1)]);
+    }
+
+    #[test]
     fn accept_keeps_the_truncated_reply_when_tcp_does_not_answer() {
         let mut l = lookup();
         send_at(&mut l, 0);

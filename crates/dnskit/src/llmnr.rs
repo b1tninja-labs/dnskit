@@ -30,7 +30,8 @@
 //!
 //! * Only single-label names are asked, and reverse names of a unicast address ([`Options::any_name`] lifts this; 3
 //!   says SHOULD).
-//! * A UDP reply is taken only from port 5355 (2.3 (b) binds the responder to that; a sender rule is not stated).
+//! * A UDP reply is taken only from port 5355 (2.3 (b) binds the responder to that; a sender rule is not stated), and
+//!   a TCP reply only from the port its query went to.
 //! * The wait after a reply with C set (2.7, `LLMNR_TIMEOUT + JITTER_INTERVAL`) is measured from the latest send.
 //! * A conflict is reported ([`Lookup::conflict`]) and the query with C set is sent only when the caller asks
 //!   ([`Lookup::report_conflict`]). This departs from the SHOULD of 4.2 (erratum 851), by owner decision D18.
@@ -557,14 +558,18 @@ impl Lookup {
             Transport::Udp if self.sends == 0 => Err(Ignored::NotAsked),
             Transport::Udp if !usable || !family_ok => Err(Ignored::WrongPeer),
             Transport::Udp => Ok(()),
-            Transport::Tcp
-                if self.tcp.iter().any(|q| {
-                    q.peer.ip() == source.ip() && matches!(q.state, TcpState::Sent(_))
-                }) =>
-            {
-                Ok(())
+            Transport::Tcp => {
+                let asked = self
+                    .tcp
+                    .iter()
+                    .find(|q| q.peer.ip() == source.ip() && matches!(q.state, TcpState::Sent(_)));
+                match asked {
+                    // The reply comes on the connection the query opened (RFC 4795 2.4), so from the port asked.
+                    Some(q) if q.peer.port() != source.port() => Err(Ignored::WrongPeer),
+                    Some(_) => Ok(()),
+                    None => Err(Ignored::NotAsked),
+                }
             }
-            Transport::Tcp => Err(Ignored::NotAsked),
         }
     }
 
@@ -641,7 +646,8 @@ impl Lookup {
     }
 
     /// Whether more than one responder answered and at least one of them holds the name as unique (C clear), which
-    /// RFC 4795 4.2 calls a possible conflict.
+    /// RFC 4795 4.2 calls a possible conflict. A responder whose TCP reply is an error is still one of them: its
+    /// truncated datagram claimed the name (2.1.1), though [`Lookup::answering`] leaves the error out (2.2).
     #[must_use]
     pub fn conflict(&self) -> bool {
         self.replies.len() > 1 && self.replies.iter().any(|r| !r.conflict)
