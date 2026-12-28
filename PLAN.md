@@ -195,7 +195,7 @@ QDCOUNT above one on a standard query is FORMERR (RFC 9619 4).
   and connection the query arrived on, RFC 7766 5), and the cost is bounded by the caller's connection cap and idle
   timer (RFC 7766 6.2.2, 6.2.3: reset the idle timer on a full message, not on any segment).
 
-**Link-local replies** (planned). Any host on the link can forge any mDNS or LLMNR reply. A result is a hint and never
+**Link-local replies.** Any host on the link can forge any mDNS or LLMNR reply. A result is a hint and never
 an identity; it carries its source address and interface and is marked unauthenticated, and a client must not send
 credentials to a discovered host unless the user picks it. The parsers and caches are bounded like every other: a flood
 of answers gives a bounded set, not unbounded memory.

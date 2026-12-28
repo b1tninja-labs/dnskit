@@ -16,7 +16,7 @@ All notable changes to this project are recorded here. The format follows
 ### Added
 
 - `dnskit` has two cargo features, `mdns` and `llmnr`, both off by default. With `mdns`, `dnssd_txt` reads DNS-SD TXT
-  strings as keys and values, and the crate has a lenient message decoding for the mDNS code to come (a zero-length
+  strings as keys and values, and the crate has a lenient message decoding for the `mdns` code (a zero-length
   TXT record, and compressed names in NSEC, DNAME and KX). `Message::decode` is the same with the features on or off.
 - `dnskit`: LLMNR querying (RFC 4795), in the module `llmnr` behind the `llmnr` cargo feature, off by default.
   Sans-I/O and query only: no responder, nothing sent until the caller starts a lookup, and a conflict query only when
@@ -24,7 +24,10 @@ All notable changes to this project are recorded here. The format follows
 - The `mdns` feature of `dnskit`, off by default: `dnskit::mdns`, the querying side of multicast DNS (RFC 6762) and
   DNS-based service discovery (RFC 6763), sans-I/O. One-shot queries (`OneShot`), browsing (`Browse`), instance
   resolution (`Resolve`) and service type enumeration (`Types`), with the source and destination checks, bounded
-  results, each result's origin and the NSEC negative answers of `OneShot` and `Resolve`. No responder, no continuous querying, no cache.
+  results, each result's origin and the NSEC negative answers of `OneShot` and `Resolve`. No responder, no continuous querying, no cache. What one
+  host can do to another's answers is bounded: a goodbye takes back only what its own sender said, and full result
+  lists, address queries and TCP retries are shared out between senders. `OneShot` follows CNAME records, and names
+  that are not UTF-8 are not asked.
 - `dnskit-dnssec` (not published) has a registry check, `tests/iana_registry.rs`: algorithm, digest, record type, DNSKEY
   flag and NSEC3 numbers against IANA's files, and the built-in root anchors against `root-anchors.xml`. It skips, saying
   so, where a file is absent; `DNSKIT_IANA_DIR` points it elsewhere.

@@ -44,7 +44,7 @@ asks, and never answers: `OneShot` for the records of a `.local` name, `Browse` 
 caller supplies the datagrams with their addresses, ports and interface, the on-link prefixes, the time and the random
 numbers, and sends what `start` returns from a port other than 5353. Nothing is sent until the caller asks. Any host on
 the link can forge a reply, so a result names its source and is never authenticated. Continuous querying, known-answer
-suppression, a record cache and LLMNR are not built.
+suppression and a record cache are not built. LLMNR querying is the separate `llmnr` feature (`dnskit::llmnr`).
 
 ## Usage
 
