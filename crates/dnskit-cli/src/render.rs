@@ -105,6 +105,61 @@ fn rdata_text(r: &Rdata) -> String {
     }
 }
 
+/// Past this many octets RDATA text goes on several lines: the zone loader bounds a line.
+const WRAP_AT: usize = 2000;
+/// Past this many character-strings a TXT record is written generically: the zone loader bounds the words of an entry.
+const MOST_STRINGS: usize = 500;
+
+/// `words` in parentheses after `head`, several to a line (RFC 1035 5.1).
+fn parenthesised(head: &str, words: impl Iterator<Item = String>) -> String {
+    let mut s = format!("{head} (\n\t");
+    let mut line = 0;
+    for w in words {
+        if line > 0 && line + w.len() < WRAP_AT {
+            s.push(' ');
+            line += 1;
+        } else if line > 0 {
+            s.push_str("\n\t");
+            line = 0;
+        }
+        line += w.len();
+        s.push_str(&w);
+    }
+    s.push_str(" )");
+    s.trim_start().to_string()
+}
+
+/// [`rdata_text`], laid out so that the zone loader takes it however long it is.
+fn wrapped_rdata_text(r: &Rdata) -> String {
+    let words = |data: &[u8]| data.chunks(512).map(hex).collect::<Vec<_>>().into_iter();
+    let generic = |data: &[u8]| parenthesised(&format!("\\# {}", data.len()), words(data));
+    let short = rdata_text(r);
+    match r {
+        Rdata::Txt(parts) if parts.len() > MOST_STRINGS => {
+            let data: Vec<u8> = parts
+                .iter()
+                .flat_map(|p| {
+                    let len = u8::try_from(p.len()).unwrap_or(u8::MAX);
+                    std::iter::once(len).chain(p.iter().copied())
+                })
+                .collect();
+            generic(&data)
+        }
+        _ if short.len() <= WRAP_AT => short,
+        Rdata::Txt(parts) => {
+            parenthesised("", parts.iter().map(|p| txt_text(std::slice::from_ref(p))))
+        }
+        Rdata::Tlsa {
+            usage,
+            selector,
+            matching,
+            data,
+        } => parenthesised(&format!("{usage} {selector} {matching}"), words(data)),
+        Rdata::Unknown { data, .. } => generic(data),
+        _ => short,
+    }
+}
+
 fn ttl_text(t: Ttl) -> String {
     if t.is_valid() {
         t.get().to_string()
@@ -125,9 +180,9 @@ fn type_and_rdata_text(r: &Rdata) -> String {
         } else {
             type_text(t)
         };
-        return format!("{name}\t{}", rdata_text(r));
+        return format!("{name}\t{}", wrapped_rdata_text(r));
     };
-    let mut line = format!("TYPE{}\t{}\t; {mnemonic}", t.0, rdata_text(r));
+    let mut line = format!("TYPE{}\t{}\t; {mnemonic}", t.0, wrapped_rdata_text(r));
     if let Rdata::Names { names, .. } = r {
         for n in names {
             let _ = write!(line, " {}", name_text(n));
@@ -428,6 +483,43 @@ mod tests {
             answers.contains("TYPE13\t\\# 7 03637075026f73\t; HINFO"),
             "{answers}"
         );
+    }
+
+    #[test]
+    fn long_records_are_wrapped_so_they_read_back() {
+        let owner = Name::from_dotted("a.test").unwrap();
+        let sent = [
+            Rdata::Tlsa {
+                usage: 3,
+                selector: 0,
+                matching: 0,
+                data: vec![0xab; 9000],
+            },
+            Rdata::Unknown {
+                rtype: Type(65280),
+                data: vec![0xcd; 9000],
+            },
+            Rdata::Txt(vec![vec![0; 255]; 40]),
+            // More strings than one zone text entry may hold words.
+            Rdata::Txt(vec![b"x".to_vec(); 600]),
+        ];
+        for rdata in sent {
+            let line = record_line(&Record {
+                name: owner.clone(),
+                class: dnskit::wire::Class::IN,
+                ttl: Ttl::from_wire(60),
+                rdata: rdata.clone(),
+            });
+            let text = format!("$ORIGIN test.\n@ 60 SOA ns h 1 2 3 4 5\n{line}\n");
+            let zone = dnskit::zone::text::parse(text.as_bytes()).unwrap_or_else(|e| panic!("{e}"));
+            let read: Vec<&Rdata> = zone
+                .node(&owner)
+                .unwrap()
+                .rrsets()
+                .flat_map(dnskit::zone::RrSet::rdata)
+                .collect();
+            assert_eq!(read, [&rdata]);
+        }
     }
 
     #[test]

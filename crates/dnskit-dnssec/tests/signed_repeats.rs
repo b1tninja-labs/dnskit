@@ -5,7 +5,7 @@ mod common;
 
 use common::name;
 use common::net::validator;
-use common::signer::{Alg, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, message};
+use common::signer::{Alg, DNAME, SIGN_NOW, World, ZoneBuilder, anchor_dnskey, ask, message};
 use dnskit::wire::{Rdata, Record, Ttl, Type};
 use dnskit_dnssec::{Security, Validated};
 
@@ -120,5 +120,61 @@ fn a_repeat_in_another_case_of_the_owner_or_a_name_in_the_data_is_a_repeat() {
             got.records[0].name.to_string(),
             name("mail.ex.net").to_string()
         );
+    }
+}
+
+/// `net.` signed, `ex.net.` with a CNAME `alias` to `www` and a DNAME at `d` onto `ex.net.`. Ask for the address of
+/// `owner`, every record of `rtype` in the answer sent twice.
+fn repeated_alias(owner: &str, rtype: Type, signed: bool) -> Validated {
+    let child = if signed {
+        ZoneBuilder::new("ex.net", Alg::EcdsaP256, 61)
+    } else {
+        ZoneBuilder::unsigned("ex.net")
+    };
+    let child = child
+        .a("www.ex.net", [192, 0, 2, 1])
+        .add("alias.ex.net", Rdata::Cname(name("www.ex.net")))
+        .dname("d.ex.net", "ex.net")
+        .build();
+    let net_zone = ZoneBuilder::new("net", Alg::EcdsaP256, 62);
+    let net_zone = if signed {
+        net_zone.delegate(&child)
+    } else {
+        net_zone.delegate_insecure("ex.net")
+    };
+    let w = World::new().with(net_zone.build()).with(child);
+    let mut net = w.net(&[owner]);
+    let mut v = validator(anchor_dnskey(w.zone("net")));
+    let mut m = message(&net, owner, Type::A);
+    copy_all(&mut m.answers, rtype, 3600);
+    net.put(&m);
+    ask(&mut net, &mut v, owner, Type::A, SIGN_NOW).unwrap()
+}
+
+fn types(v: &Validated) -> Vec<Type> {
+    v.records.iter().map(Record::rtype).collect()
+}
+
+#[test]
+fn a_repeated_cname_is_one_link() {
+    for signed in [true, false] {
+        let got = repeated_alias("alias.ex.net", Type::CNAME, signed);
+        assert_eq!(got.security == Security::Secure, signed);
+        assert_eq!(types(&got), [Type::CNAME, Type::A], "signed: {signed}");
+    }
+}
+
+#[test]
+fn a_repeated_dname_or_synthesised_cname_is_one_redirection() {
+    for signed in [true, false] {
+        for repeat in [DNAME, Type::CNAME] {
+            let got = repeated_alias("www.d.ex.net", repeat, signed);
+            assert_eq!(got.security == Security::Secure, signed);
+            assert_eq!(
+                types(&got),
+                [DNAME, Type::CNAME, Type::A],
+                "signed: {signed}, {repeat:?}"
+            );
+        }
     }
 }

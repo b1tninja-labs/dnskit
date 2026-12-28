@@ -838,7 +838,8 @@ impl Validation {
         let Some((resp, owner)) = self.find_dname(current) else {
             return Ok(None);
         };
-        let set = rrset_of(&resp.message.answers, &owner, DNAME);
+        let mut set = rrset_of(&resp.message.answers, &owner, DNAME);
+        remove_repeats(&mut set);
         let [dname] = set.as_slice() else {
             return Err(BogusReason::Malformed(CanonicalError::Mixed).into());
         };
@@ -856,15 +857,11 @@ impl Validation {
             return Ok(Some(Redirect::TooLong(resp)));
         };
         let synthesised = rrset_of(&resp.message.answers, current, Type::CNAME);
-        let acceptable = match synthesised.as_slice() {
-            [] => true,
-            // The TTL is the DNAME's, or lower in a cache, or zero from older servers (RFC 6672 3.1).
-            [one] => {
-                matches!(&one.rdata, Rdata::Cname(t) if *t == next)
-                    && one.ttl.get() <= dname.ttl.get()
-            }
-            _ => false,
-        };
+        // Every copy must be the one the DNAME implies. The TTL is the DNAME's, or lower in a cache, or zero from older
+        // servers (RFC 6672 3.1).
+        let acceptable = synthesised.iter().all(|one| {
+            matches!(&one.rdata, Rdata::Cname(t) if *t == next) && one.ttl.get() <= dname.ttl.get()
+        });
         if !acceptable {
             return Err(BogusReason::DnameMismatch {
                 owner: current.clone(),
@@ -937,7 +934,8 @@ impl Validation {
                     let set = self.validate_set(v, &resp, &current, Type::CNAME)?;
                     walk.security = weaker(walk.security, set.security);
                     walk.ttl = walk.ttl.min(set.ttl);
-                    let links = rrset_of(&resp.message.answers, &current, Type::CNAME);
+                    let mut links = rrset_of(&resp.message.answers, &current, Type::CNAME);
+                    remove_repeats(&mut links);
                     let target = match links.as_slice() {
                         [one] => match &one.rdata {
                             Rdata::Cname(t) => t.clone(),

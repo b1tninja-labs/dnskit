@@ -36,7 +36,8 @@ www.example.test.	IN	AAAA
 `decode` takes the message as a hex string (whitespace is allowed), as `@file` holding raw bytes, or as `-` for hex on
 standard input. It prints the header, flags, counts, the EDNS OPT record, and every record. A type the zone format has no
 text for prints in the RFC 3597 form (`TYPE13 \# 3 010203`), with its mnemonic and any names in a comment, so that the
-record lines read back as zone text. A TTL with the top bit set is printed raw and marked `(high-bit)`.
+record lines read back as zone text; long RDATA goes on several lines in parentheses. The loader still refuses MD, MF and
+DNAME records, which a zone here cannot hold. A TTL with the top bit set is printed raw and marked `(high-bit)`.
 
 `encode-query` prints the query as hex. `<type>` is a mnemonic, `TYPEnnn` or a number. `--rd` sets
 the recursion-desired flag (it is clear otherwise), `--id` sets the message ID (default 0, because this tool never picks

@@ -169,11 +169,13 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit-dnssec` (not published): a `Validated` with a `ttl_cap` of 0 (a record TTL of all ones with no trust anchor to
   bound it) now has its record TTLs clamped to 0 as well; they were left above the cap.
 - `dnskit-dnssec`: a record the resolver repeats is returned once in `Validated::records`. The signature was already
-  checked over one copy, but every copy came back.
+  checked over one copy, but every copy came back. A repeated CNAME, DNAME or CNAME made from a DNAME no longer makes
+  the answer `Bogus`.
 - `--help` works on every `dnskit` subcommand, and the README lists the type mnemonics. `examples/resolve` exits non-zero\
   when a lookup fails, and `dnskit-dot` and `dnskit-doh` print their usage for command-line errors only.
 - `dnskit` CLI: record lines read back as zone text. Types the zone format has no text for print as `TYPEnnn \\# ...` with\
-  their mnemonic in a comment, and the zone loader takes a TLSA with no association data in that generic form.
+  their mnemonic in a comment, and the zone loader takes a TLSA with no association data in that generic form. Long RDATA goes on several lines. The
+  loader still refuses MD, MF and DNAME records, which a zone here cannot hold.
 - A zone load error reads as a sentence (`zone: z.test. SOA: there is no SOA record at the zone origin`) where it was a
   debug dump; `ZoneErrorKind` implements `Display`. `dnskit answer` documents that a finding about the whole zone has
   no line number.
