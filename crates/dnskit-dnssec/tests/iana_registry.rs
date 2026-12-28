@@ -9,12 +9,14 @@
 //!   `tests/denial_nsec3.rs`);
 //! * registry tests that scan the XML files (std only) and check the same numbers: `dns-sec-alg-numbers.xml`,
 //!   `ds-rr-types.xml`, `dnskey-flags.xml`, `dnssec-nsec3-parameters.xml`, `dns-parameters.xml` and, for the built-in
-//!   anchors, `root-anchors.xml`. Each is SKIPPED, with a message and a passing result, when the file is absent from the
-//!   default directory (CI machines). `DNSKIT_IANA_DIR` points at another directory, and every file asked for there
-//!   must be readable, except `root-anchors.xml`, which is skipped when absent either way. A passing run therefore does
-//!   not show that a file was read: run with `--nocapture` and look for `SKIPPED`. Without `root-anchors.xml` the built-in
-//!   anchors are not compared with IANA's current list, only with the copy pinned here and the root keys captured when
-//!   they were taken (`tests/anchors.rs`).
+//!   anchors, `root-anchors.xml`. Each but the last is SKIPPED, with a message and a passing result, when the file is
+//!   absent from the default directory (CI machines). `DNSKIT_IANA_DIR` points at another directory, and every file
+//!   asked for there must be readable. A passing run therefore does not show that a file was read: run with
+//!   `--nocapture` and look for `SKIPPED`.
+//! * `iana_root_anchors` is `#[ignore]`d, so that a run reports it as not run instead of passed: `root-anchors.xml` is
+//!   not part of the usual download. Run it with `-- --ignored` when you have the file; it fails without it. Until then
+//!   the built-in anchors are not compared with IANA's current list, only with the copy pinned here and the root keys
+//!   captured when they were taken (`tests/anchors.rs`).
 //!
 //! The release workflow does not run these: `dnskit-dnssec` is not published (`publish = false`), so a release ships
 //! none of these numbers.
@@ -163,12 +165,12 @@ fn the_built_in_anchors_are_pinned() {
 }
 
 /// The text of the file, or `None` after saying why the check is skipped.
-fn registry(file: &str, optional: bool) -> Option<String> {
+fn registry(file: &str) -> Option<String> {
     let chosen = std::env::var("DNSKIT_IANA_DIR").ok();
     let path = std::path::Path::new(chosen.as_deref().unwrap_or(DEFAULT_DIR)).join(file);
     match std::fs::read_to_string(&path) {
         Ok(text) => Some(text),
-        Err(e) if optional || chosen.is_none() => {
+        Err(e) if chosen.is_none() => {
             eprintln!(
                 "SKIPPED {file}: not checked against IANA, this test passes without it: {} ({e})",
                 path.display()
@@ -213,7 +215,7 @@ fn row<'a>(rows: &[&'a str], key: &str, value: &str) -> &'a str {
 
 #[test]
 fn iana_algorithm_numbers() {
-    let Some(xml) = registry("dns-sec-alg-numbers.xml", false) else {
+    let Some(xml) = registry("dns-sec-alg-numbers.xml") else {
         return;
     };
     let rows = records(&xml, "dns-sec-alg-numbers-1");
@@ -252,7 +254,7 @@ fn iana_algorithm_numbers() {
 
 #[test]
 fn iana_ds_digest_types() {
-    let Some(xml) = registry("ds-rr-types.xml", false) else {
+    let Some(xml) = registry("ds-rr-types.xml") else {
         return;
     };
     let rows = records(&xml, "ds-rr-types-1");
@@ -285,7 +287,7 @@ fn iana_ds_digest_types() {
 
 #[test]
 fn iana_flags_and_nsec3_parameters() {
-    if let Some(xml) = registry("dnskey-flags.xml", false) {
+    if let Some(xml) = registry("dnskey-flags.xml") {
         let rows = records(&xml, "dnskey-flags-1");
         // Bit 0 is the most significant of the 16.
         for (name, mask) in [
@@ -301,7 +303,7 @@ fn iana_flags_and_nsec3_parameters() {
             );
         }
     }
-    if let Some(xml) = registry("dnssec-nsec3-parameters.xml", false) {
+    if let Some(xml) = registry("dnssec-nsec3-parameters.xml") {
         let flags = records(&xml, "dnssec-nsec3-parameters-1");
         let bit = tag(row(&flags, "description", "Opt-Out"), "value").expect("bit");
         assert_eq!(
@@ -318,7 +320,7 @@ fn iana_flags_and_nsec3_parameters() {
 
 #[test]
 fn iana_record_types() {
-    let Some(xml) = registry("dns-parameters.xml", false) else {
+    let Some(xml) = registry("dns-parameters.xml") else {
         return;
     };
     let rows = records(&xml, "dns-parameters-4");
@@ -343,12 +345,8 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
-/// Every anchor built in is a `KeyDigest` IANA lists and has not ended, and every such digest is built in.
-#[test]
-fn iana_root_anchors() {
-    let Some(xml) = registry("root-anchors.xml", true) else {
-        return;
-    };
+/// Key tag, algorithm, digest type and digest of each `KeyDigest` with no `validUntil`, sorted.
+fn current_anchors(xml: &str) -> Vec<(u16, u8, u8, String)> {
     let mut current: Vec<(u16, u8, u8, String)> = xml
         .split("<KeyDigest")
         .skip(1)
@@ -375,5 +373,39 @@ fn iana_root_anchors() {
         })
         .collect();
     current.sort();
-    assert_eq!(built_in_anchors(), current);
+    current
+}
+
+/// The reading `iana_root_anchors` relies on, over made-up entries, since that test needs a file.
+#[test]
+fn an_ended_key_digest_is_not_a_current_anchor() {
+    let entry = |attributes: &str, tag: u16| {
+        format!(
+            "<KeyDigest {attributes}><KeyTag>{tag}</KeyTag><Algorithm>8</Algorithm>\
+             <DigestType>2</DigestType><Digest>ab{tag}</Digest></KeyDigest>"
+        )
+    };
+    let xml = format!(
+        "<TrustAnchor>{}{}{}</TrustAnchor>",
+        entry("id=\"b\" validFrom=\"2024-07-18\"", 3),
+        entry(
+            "id=\"a\" validFrom=\"2010-07-15\" validUntil=\"2019-01-11\"",
+            2
+        ),
+        entry("id=\"c\" validFrom=\"2017-02-02\"", 1),
+    );
+    assert_eq!(
+        current_anchors(&xml),
+        [(1, 8, 2, "AB1".to_owned()), (3, 8, 2, "AB3".to_owned())]
+    );
+}
+
+/// Every anchor built in is a `KeyDigest` IANA lists and has not ended, and every such digest is built in.
+#[test]
+#[ignore = "needs IANA's root-anchors.xml in DNSKIT_IANA_DIR or the default directory"]
+fn iana_root_anchors() {
+    let dir = std::env::var("DNSKIT_IANA_DIR").unwrap_or_else(|_| DEFAULT_DIR.to_owned());
+    let path = std::path::Path::new(&dir).join("root-anchors.xml");
+    let xml = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    assert_eq!(built_in_anchors(), current_anchors(&xml));
 }

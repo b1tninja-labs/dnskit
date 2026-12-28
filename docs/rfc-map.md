@@ -215,9 +215,9 @@ The IANA registries are not RFCs. The protocol numbers the code takes from them 
 with the registries by `tests/iana_registry.rs` in `crates/dnskit` (`src.iana`), by `tests/iana_registry.rs`,
 `tests/iana_canonical_types.rs` and the `iana_*` unit tests of `crates/dnskit-dnssec`, and by the `iana_*` unit test and
 `tests/iana_registry.rs` of `crates/dnskit-tls`. The pins run everywhere. The comparisons with the XML files are skipped,
-and pass, where a file is absent; `dnskit-tls` and `tests/iana_canonical_types.rs` read no file and hold a dated snapshot.
+and pass, where a file is absent (`iana_root_anchors` is ignored instead); `dnskit-tls` and `tests/iana_canonical_types.rs` read no file and hold a dated snapshot.
 The release workflow fetches and compares only `dns-parameters.xml`, for the published `dnskit`. The built-in root anchors
-are compared with `root-anchors.xml` only where that file is supplied. UEFI 2.11 is on disk but not served by a tool; see [sources.md](sources.md). DNS cookie and
+are compared with `root-anchors.xml` only by that ignored test, run by hand where the file is supplied. UEFI 2.11 is on disk but not served by a tool; see [sources.md](sources.md). DNS cookie and
 zone-transfer behaviours are listed above for status only, as are DoT and DoH for the library and the responder.
 
 ## Not read

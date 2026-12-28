@@ -29,8 +29,8 @@ All notable changes to this project are recorded here. The format follows
   lists, address queries and TCP retries are shared out between senders. `OneShot` follows CNAME records, and names
   that are not UTF-8 are not asked.
 - `dnskit-dnssec` (not published) has a registry check, `tests/iana_registry.rs`: algorithm, digest, record type, DNSKEY
-  flag and NSEC3 numbers against IANA's files, and the built-in root anchors against `root-anchors.xml`. It skips, saying
-  so, where a file is absent; `DNSKIT_IANA_DIR` points it elsewhere.
+  flag and NSEC3 numbers against IANA's files. It skips, saying so, where a file is absent; `DNSKIT_IANA_DIR` points
+  it elsewhere. The comparison of the built-in root anchors with `root-anchors.xml` is ignored unless asked for.
 - A saved fuzz corpus with recorded verdicts for message decoding, TCP framing, the responder, the client parser, zone
   text and the validator, replayed by `cargo test`, and a long seeded run on demand (`docs/fuzzing.md`).
 - `docs/dnssec-usage.md`: the DANE section reads the TLSA table per candidate base domain (RFC 7672 section 2.2.3: the
