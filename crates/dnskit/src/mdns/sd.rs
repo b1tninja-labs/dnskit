@@ -170,8 +170,9 @@ impl Browse {
         message: &[u8],
         peer: SocketAddr,
         interface: u32,
+        now: Duration,
     ) -> Result<(), Ignore> {
-        let inbound = self.engine.receive_tcp(message, peer, interface)?;
+        let inbound = self.engine.receive_tcp(message, peer, interface, now)?;
         inbound.deliver(|records, from| self.take(records, from));
         Ok(())
     }
@@ -367,8 +368,9 @@ impl Resolve {
         message: &[u8],
         peer: SocketAddr,
         interface: u32,
+        now: Duration,
     ) -> Result<(), Ignore> {
-        let inbound = self.engine.receive_tcp(message, peer, interface)?;
+        let inbound = self.engine.receive_tcp(message, peer, interface, now)?;
         inbound.deliver(|records, from| self.take(records, from));
         Ok(())
     }
@@ -497,33 +499,77 @@ impl Resolve {
     /// `random` is given a sum of weights and returns a number chosen uniformly from 0 to that sum, both included; a
     /// larger one is read as the sum.
     pub fn ordered(&self, mut random: impl FnMut(u64) -> u64) -> Vec<&Server> {
-        let mut left: Vec<&Server> = self
+        let mut servers: Vec<&Server> = self
             .servers
             .items
             .iter()
             .filter(|s| !s.target.is_root())
             .collect();
         // Weight 0 goes to the front of the list being drawn from.
-        left.sort_by_key(|s| (s.priority, s.weight != 0));
-        let mut ordered = Vec::with_capacity(left.len());
-        while let Some(priority) = left.first().map(|s| s.priority) {
-            let group = left.iter().take_while(|s| s.priority == priority);
-            let sum: u64 = group.clone().map(|s| u64::from(s.weight)).sum();
-            let count = group.count();
-            let chosen = random(sum).min(sum);
-            let mut running = 0;
-            let at = left
-                .iter()
-                .take(count)
-                .position(|s| {
-                    running += u64::from(s.weight);
-                    running >= chosen
-                })
-                .unwrap_or(0);
-            ordered.push(left.remove(at));
+        servers.sort_by_key(|s| (s.priority, s.weight != 0));
+        let mut ordered = Vec::with_capacity(servers.len());
+        for group in servers.chunk_by(|a, b| a.priority == b.priority) {
+            let weights: Vec<u16> = group.iter().map(|s| s.weight).collect();
+            let drawn = draw(&weights, &mut random);
+            ordered.extend(drawn.into_iter().filter_map(|at| group.get(at).copied()));
         }
         ordered
     }
+}
+
+/// The order in which the entries of one priority are drawn, as positions in `weights` (RFC 2782, "Weight"): the
+/// first of those left whose running sum of weights reaches the number drawn. A Fenwick tree of the weights left finds
+/// it without walking the list, which a large group would make quadratic.
+fn draw(weights: &[u16], random: &mut impl FnMut(u64) -> u64) -> Vec<usize> {
+    // `tree[n - 1]` sums the weights of the positions from `n` less its lowest set bit up to `n`, counted from 1.
+    let mut tree: Vec<u64> = weights.iter().map(|&w| u64::from(w)).collect();
+    for n in 1..=tree.len() {
+        let above = n + (n & n.wrapping_neg());
+        let value = tree.get(n - 1).copied().unwrap_or(0);
+        if let Some(slot) = tree.get_mut(above - 1) {
+            *slot += value;
+        }
+    }
+    let mut sum: u64 = weights.iter().map(|&w| u64::from(w)).sum();
+    let mut taken = vec![false; weights.len()];
+    let mut first = 0;
+    let mut order = Vec::with_capacity(weights.len());
+    for _ in weights {
+        while taken.get(first) == Some(&true) {
+            first += 1;
+        }
+        let chosen = random(sum).min(sum);
+        let at = if chosen == 0 {
+            // Every running sum reaches 0.
+            first
+        } else {
+            // The longest prefix that sums to less than `chosen`: the position after it is the one.
+            let (mut at, mut rest) = (0, chosen);
+            let mut step = tree.len().checked_ilog2().map_or(0, |bit| 1 << bit);
+            while step != 0 {
+                if let Some(&part) = tree.get(at + step - 1) {
+                    if part < rest {
+                        at += step;
+                        rest -= part;
+                    }
+                }
+                step /= 2;
+            }
+            at
+        };
+        let weight = u64::from(weights.get(at).copied().unwrap_or(0));
+        if let Some(slot) = taken.get_mut(at) {
+            *slot = true;
+        }
+        sum -= weight;
+        let mut n = at + 1;
+        while let Some(slot) = tree.get_mut(n - 1) {
+            *slot -= weight;
+            n += n & n.wrapping_neg();
+        }
+        order.push(at);
+    }
+    order
 }
 
 sourced!(Instance, Server, Text, Address, FoundType);
@@ -587,8 +633,9 @@ impl Types {
         message: &[u8],
         peer: SocketAddr,
         interface: u32,
+        now: Duration,
     ) -> Result<(), Ignore> {
-        let inbound = self.engine.receive_tcp(message, peer, interface)?;
+        let inbound = self.engine.receive_tcp(message, peer, interface, now)?;
         inbound.deliver(|records, from| self.take(records, from));
         Ok(())
     }
@@ -624,5 +671,67 @@ impl Types {
     #[must_use]
     pub fn dropped(&self) -> usize {
         self.found.dropped
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::draw;
+
+    /// The same draw, walking the list.
+    fn walked(weights: &[u16], random: &mut impl FnMut(u64) -> u64) -> Vec<usize> {
+        let mut left: Vec<usize> = (0..weights.len()).collect();
+        let mut order = Vec::new();
+        while !left.is_empty() {
+            let chosen = {
+                let sum = left.iter().map(|&at| u64::from(weights[at])).sum();
+                random(sum).min(sum)
+            };
+            let mut running = 0;
+            let reaches = |&at: &usize| {
+                running += u64::from(weights[at]);
+                running >= chosen
+            };
+            let at = left.iter().position(reaches).unwrap_or(0);
+            order.push(left.remove(at));
+        }
+        order
+    }
+
+    #[test]
+    fn the_draw_is_that_of_a_walk_along_the_list() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..3000 {
+            let len = next() % 20;
+            let weights: Vec<u16> = (0..len).map(|_| (next() % 4) as u16).collect();
+            let seed = next();
+            // Both ends of the range come up as often as the middle.
+            let pick = |mut n: u64| {
+                move |sum: u64| {
+                    n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    [0, sum, (n >> 33) % (sum + 1)][(n >> 61) as usize % 3]
+                }
+            };
+            assert_eq!(
+                draw(&weights, &mut pick(seed)),
+                walked(&weights, &mut pick(seed)),
+                "{weights:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_large_group_is_drawn_without_walking_it() {
+        // Drawing the last of what is left every time is the longest walk: at this size a walk takes hours, so a
+        // quadratic draw shows as a test that does not end.
+        let weights = vec![1; 1_000_000];
+        let order = draw(&weights, &mut |sum| sum);
+        assert!(order.iter().rev().enumerate().all(|(a, &b)| a == b));
     }
 }

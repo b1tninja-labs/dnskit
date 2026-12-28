@@ -415,7 +415,7 @@ fn link_hostile() {
             let _ = types.receive(&d, NOW);
             let _ = one.receive(&d, NOW);
         }
-        let _ = browse.receive_tcp(bytes, from(20), IF);
+        let _ = browse.receive_tcp(bytes, from(20), IF, NOW);
         let _ = resolve.ordered(|sum| sum / 2).len();
         let _ = resolve.follow_up(NOW).len();
         for found in browse.instances() {

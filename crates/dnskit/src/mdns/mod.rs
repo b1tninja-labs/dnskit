@@ -9,7 +9,7 @@
 //! 2. call `start` with the [`Link`]s to ask on, and send each [`Outgoing`] from a source port that is **not** 5353
 //!    ([`SourcePort`]);
 //! 3. give every datagram that arrives to `receive`, as a [`Datagram`]; when it says [`Accepted::Truncated`], send
-//!    that query over TCP and give the answer to `receive_tcp`;
+//!    that query over TCP and give the answer to `receive_tcp` within [`Options::tcp_window`];
 //! 4. stop listening when you have waited long enough (RFC 6762 5.1 suggests two or three seconds) and read what was
 //!    found.
 //!
@@ -23,6 +23,22 @@
 //!
 //! **Every result is a hint.** Any host on the link can forge any reply. Each result says where it came from
 //! ([`Provenance`]) and none is authenticated: do not send credentials to a discovered host unless the user picks it.
+//!
+//! What one host can do to another's answers is bounded, by the source address each message came from:
+//!
+//! - a goodbye (RFC 6762 10.1) takes back only what its sender said itself;
+//! - a full result list makes room for a sender that holds less of it than another;
+//! - only the sender of an SRV record can stop the address query for its target;
+//! - the address queries of [`Resolve::follow_up`] and the TCP retries are limited for each sender.
+//!
+//! That is no defence against a host that forges source addresses, which any host on the link can do. It can add
+//! false records and addresses, say goodbye or deny a type in the owner's name, answer first so that its message is the
+//! one listed, fill a list under many addresses, and use up the address queries or TCP retries, the queries until
+//! `start` is called again. A false CNAME record brings the records of its target into a [`OneShot`] result. A goodbye
+//! removes at once: the one-second wait of RFC 6762 10.1 and the cache-flush bit (10.2) belong to the cache, which is
+//! not built. A host that sends from two addresses has to say goodbye from each it used.
+//!
+//! Names are asked only when they are UTF-8 (RFC 6762 16); that they are precomposed is not checked.
 //!
 //! What one lookup holds is bounded by [`Options::max_results`], and a datagram over [`MAX_DATAGRAM`] octets is not
 //! read.
@@ -244,7 +260,10 @@ pub struct Options {
     /// How long after a query was sent a unicast reply to it is taken. RFC 6762 6 gives two seconds as the example of
     /// a recently sent query.
     pub reply_window: Duration,
-    /// The most results of one kind a lookup keeps. Those past it are counted and left out.
+    /// How long after a TCP query was asked for ([`Accepted::Truncated`]) its answer is taken.
+    pub tcp_window: Duration,
+    /// The most results of one kind a lookup keeps. Those past it are counted and left out, one of the sender with
+    /// the most of the list going first when the newcomer's sender has less.
     pub max_results: usize,
 }
 
@@ -253,6 +272,7 @@ impl Default for Options {
         Self {
             id: 0,
             reply_window: Duration::from_secs(2),
+            tcp_window: Duration::from_secs(10),
             max_results: 256,
         }
     }

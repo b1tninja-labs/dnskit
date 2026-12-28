@@ -77,8 +77,9 @@ impl OneShot {
         message: &[u8],
         peer: SocketAddr,
         interface: u32,
+        now: Duration,
     ) -> Result<(), Ignore> {
-        let inbound = self.engine.receive_tcp(message, peer, interface)?;
+        let inbound = self.engine.receive_tcp(message, peer, interface, now)?;
         inbound.deliver(|records, from| self.take(records, from));
         Ok(())
     }

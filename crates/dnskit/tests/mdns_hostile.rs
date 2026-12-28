@@ -6,6 +6,7 @@
 mod mdns_common;
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use dnskit::mdns::{
     Accepted, Browse, Datagram, Family, Ignore, Link, OneShot, Options, Outgoing, Resolve,
@@ -257,7 +258,7 @@ fn a_tcp_answer_does_not_earn_the_peer_another_retry() {
     let first = truncated(|d| browse.receive(d, NOW), &query, from(20));
     assert!(matches!(first, Ok(Accepted::Truncated(_))));
     let whole = legacy(&query, vec![ptr("one._ipp._tcp.local")], vec![]);
-    assert_eq!(browse.receive_tcp(&whole, from(20), IF), Ok(()));
+    assert_eq!(browse.receive_tcp(&whole, from(20), IF, NOW), Ok(()));
     assert_eq!(
         truncated(|d| browse.receive(d, NOW), &query, from(20)),
         Err(Ignore::RetryPending)
@@ -386,4 +387,22 @@ fn names_that_are_not_utf8_are_not_asked() {
         )]
     );
     assert_eq!(resolve.follow_up(NOW).len(), 0);
+}
+
+#[test]
+fn a_tcp_answer_is_taken_only_for_a_while() {
+    let (mut browse, query) = browser(Options::default());
+    let asked = truncated(|d| browse.receive(d, NOW), &query, from(20));
+    assert!(matches!(asked, Ok(Accepted::Truncated(_))));
+    let whole = legacy(&query, vec![ptr("one._ipp._tcp.local")], vec![]);
+    let window = Options::default().tcp_window;
+    let late = NOW + window + Duration::from_millis(1);
+    assert_eq!(
+        browse.receive_tcp(&whole, from(20), IF, late),
+        Err(Ignore::Unsolicited)
+    );
+    assert_eq!(
+        browse.receive_tcp(&whole, from(20), IF, NOW + window),
+        Ok(())
+    );
 }

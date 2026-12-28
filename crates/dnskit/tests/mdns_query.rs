@@ -188,20 +188,20 @@ fn mdns_oneshot_truncated_reply_asks_over_tcp() {
     let whole = legacy(&query, vec![a("host.local", 20)], vec![]);
     let stranger = SocketAddr::new(v4(192, 0, 2, 99), 5353);
     assert_eq!(
-        lookup.receive_tcp(&whole, stranger, IF),
+        lookup.receive_tcp(&whole, stranger, IF, NOW),
         Err(Ignore::Unsolicited)
     );
     let mut wrong = whole.clone();
     wrong[1] ^= 1;
     assert_eq!(
-        lookup.receive_tcp(&wrong, peer(), IF),
+        lookup.receive_tcp(&wrong, peer(), IF, NOW),
         Err(Ignore::Unsolicited)
     );
-    assert_eq!(lookup.receive_tcp(&whole, peer(), IF), Ok(()));
+    assert_eq!(lookup.receive_tcp(&whole, peer(), IF, NOW), Ok(()));
     assert_eq!(lookup.records().len(), 1);
     assert_eq!(lookup.records()[0].provenance.source, peer());
     assert_eq!(
-        lookup.receive_tcp(&whole, peer(), IF),
+        lookup.receive_tcp(&whole, peer(), IF, NOW),
         Err(Ignore::Unsolicited)
     );
 }
@@ -430,7 +430,7 @@ fn link_explicit() {
         Err(Ignore::NotStarted)
     );
     assert_eq!(
-        lookup.receive_tcp(&reply, peer(), IF),
+        lookup.receive_tcp(&reply, peer(), IF, NOW),
         Err(Ignore::Unsolicited)
     );
     assert_eq!(lookup.start(&[], NOW).len(), 0);

@@ -2,7 +2,7 @@
 //! results are kept in.
 
 use core::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
@@ -35,6 +35,7 @@ struct Retry {
     peer: IpAddr,
     interface: u32,
     question: usize,
+    at: Duration,
     answered: bool,
 }
 
@@ -301,13 +302,21 @@ impl Engine {
             return Err(Ignore::Unsolicited);
         }
         if header.tc {
-            return self.retry(index, datagram).map(Inbound::Truncated);
+            return self.retry(index, datagram, now).map(Inbound::Truncated);
         }
         Ok(Inbound::Response(decode(datagram.payload)?, provenance))
     }
 
     /// The TCP query that follows a truncated reply, once for each peer and question.
-    fn retry(&mut self, index: usize, datagram: &Datagram<'_>) -> Result<Outgoing, Ignore> {
+    fn retry(
+        &mut self,
+        index: usize,
+        datagram: &Datagram<'_>,
+        now: Duration,
+    ) -> Result<Outgoing, Ignore> {
+        // One whose answer would no longer be taken makes room.
+        let window = self.options.tcp_window;
+        self.retries.retain(|r| now.saturating_sub(r.at) <= window);
         let peer = datagram.source.ip();
         let interface = datagram.interface;
         let of_peer = self.retries.iter().filter(|r| r.peer == peer);
@@ -324,6 +333,7 @@ impl Engine {
             peer,
             interface,
             question: index,
+            at: now,
             answered: false,
         });
         let mut destination = datagram.source;
@@ -347,11 +357,18 @@ impl Engine {
         message: &[u8],
         peer: SocketAddr,
         interface: u32,
+        now: Duration,
     ) -> Result<Inbound, Ignore> {
         if message.len() > usize::from(u16::MAX) {
             return Err(Ignore::TooLarge);
         }
-        let waiting = |r: &Retry| !r.answered && r.peer == peer.ip() && r.interface == interface;
+        let window = self.options.tcp_window;
+        let waiting = |r: &Retry| {
+            !r.answered
+                && r.peer == peer.ip()
+                && r.interface == interface
+                && now.saturating_sub(r.at) <= window
+        };
         if !self.retries.iter().any(waiting) {
             return Err(Ignore::Unsolicited);
         }
@@ -478,7 +495,7 @@ impl<T: Sourced> Bounded<T> {
     /// Drop one item of the sender that holds the most, when that leaves it no fewer than `newcomer` then has: of
     /// those, one with the fewest other senders, the newest.
     fn make_room(&mut self, newcomer: (IpAddr, u32)) -> bool {
-        let mut held: HashMap<(IpAddr, u32), usize> = HashMap::new();
+        let mut held: BTreeMap<(IpAddr, u32), usize> = BTreeMap::new();
         for item in &self.items {
             *held.entry(sender(item.provenance())).or_default() += 1;
         }
