@@ -663,3 +663,119 @@ fn mdns_cache_is_bounded_and_shared_between_senders() {
     hear(&mut querier, 20, vec![ptr(999, 4500)], secs(4500));
     assert_eq!(querier.records(NOW + secs(4500)).count(), 1);
 }
+
+fn link(interface: u32, family: Family) -> Link {
+    Link { interface, family }
+}
+
+/// The IPv6 group on `interface`.
+fn group6_on(interface: u32) -> SocketAddr {
+    let SocketAddr::V6(mut group) = group6() else {
+        unreachable!()
+    };
+    group.set_scope_id(interface);
+    group.into()
+}
+
+/// Watch `HOST` A on `link` at `at` after the start, with the least delay.
+fn watch_host(querier: &mut Continuous, link: Link, at: Duration) {
+    querier
+        .watch(name(HOST), Type::A, &[link], NOW + at, low)
+        .unwrap();
+}
+
+/// The interface, destination and whether a unicast reply is asked, of each query sent at `at` after the start.
+fn queries(querier: &mut Continuous, at: Duration) -> Vec<(u32, SocketAddr, bool)> {
+    querier
+        .poll(NOW + at, low)
+        .iter()
+        .map(|o| {
+            let unicast = message(o).questions[0].qclass.0 & 0x8000 != 0;
+            (o.interface, o.destination, unicast)
+        })
+        .collect()
+}
+
+#[test]
+fn mdns_continuous_a_link_added_to_a_running_watch_is_asked_at_once() {
+    let options = ContinuousOptions {
+        unicast_first: true,
+        ..ContinuousOptions::default()
+    };
+    let mut querier = watching_with(HOST, Type::A, options);
+    run(&mut querier, secs(10_000), low);
+    let t = secs(10_000);
+    // Watching it again on the same link changes nothing.
+    let before = querier.next_deadline();
+    assert!(before > Some(NOW + t + secs(1)));
+    watch_host(&mut querier, link(IF, Family::V4), t);
+    assert_eq!(querier.next_deadline(), before);
+    watch_host(&mut querier, link(IF + 1, Family::V4), t);
+    assert_eq!(querier.next_deadline(), Some(NOW + t + ms(20)));
+    let asked = queries(&mut querier, t + ms(20));
+    assert_eq!(asked, [(IF + 1, group4(), true)]);
+    // Its own series: the next a second later, then two.
+    assert_eq!(querier.next_deadline(), Some(NOW + t + ms(1020)));
+    assert_eq!(
+        queries(&mut querier, t + ms(1020)),
+        [(IF + 1, group4(), false)]
+    );
+    assert_eq!(querier.next_deadline(), Some(NOW + t + ms(3020)));
+}
+
+#[test]
+fn mdns_continuous_a_link_watched_again_after_being_forgotten_is_asked_at_once() {
+    let options = ContinuousOptions {
+        unicast_first: true,
+        ..ContinuousOptions::default()
+    };
+    let mut querier = watching_with(HOST, Type::A, options);
+    run(&mut querier, secs(10_000), low);
+    let t = secs(10_000);
+    querier.forget_interface(IF);
+    watch_host(&mut querier, link(IF, Family::V4), t);
+    assert_eq!(querier.next_deadline(), Some(NOW + t + ms(20)));
+    assert_eq!(queries(&mut querier, t + ms(20)), [(IF, group4(), true)]);
+    assert_eq!(querier.next_deadline(), Some(NOW + t + ms(1020)));
+    // Once only.
+    watch_host(&mut querier, link(IF, Family::V4), t + ms(30));
+    assert_eq!(querier.next_deadline(), Some(NOW + t + ms(1020)));
+    // Not twice within a second, however soon the interface is back.
+    querier.forget_interface(IF);
+    watch_host(&mut querier, link(IF, Family::V4), t + ms(40));
+    assert_eq!(querier.next_deadline(), Some(NOW + t + ms(1020)));
+}
+
+#[test]
+fn mdns_cache_each_family_of_an_interface_asks_again() {
+    let mut querier = watching(HOST, Type::A);
+    querier.poll(NOW + ms(20), low);
+    hear(&mut querier, 20, vec![host(20, 1000)], secs(1));
+    // Added with a record cached that is past its first maintenance time: its delay still holds.
+    let t = secs(820);
+    querier.poll(NOW + secs(801), low);
+    watch_host(&mut querier, link(IF, Family::V6), t);
+    assert_eq!(queries(&mut querier, t), []);
+    assert_eq!(
+        queries(&mut querier, t + ms(20)),
+        [(IF, group6_on(IF), false)]
+    );
+    // Both are asked at 85 percent.
+    let mut asked = queries(&mut querier, secs(851));
+    asked.sort_unstable();
+    assert_eq!(asked, [(IF, group4(), false), (IF, group6_on(IF), false)]);
+}
+
+#[test]
+fn mdns_cache_names_no_sender_whose_ttl_has_run_out() {
+    let mut querier = watching(HOST, Type::A);
+    hear(&mut querier, 20, vec![plain(host(20, 10))], secs(0));
+    hear(&mut querier, 21, vec![plain(host(20, 100))], secs(0));
+    let named = |at| {
+        let cached: Vec<_> = querier.records(NOW + at).collect();
+        assert_eq!(cached.len(), 1);
+        cached[0].provenance.source
+    };
+    assert_eq!(named(ms(9_999)), from(20));
+    assert_eq!(named(secs(10)), from(21));
+}

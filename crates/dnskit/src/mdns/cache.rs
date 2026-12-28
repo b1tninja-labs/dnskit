@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use super::Provenance;
 use super::fair::{Ledger, sender};
+use super::{Family, Provenance};
 use crate::wire::{Name, Record, Type};
 
 /// How long a goodbye or a cache flush leaves a record (RFC 6762 10.1, 10.2).
@@ -45,13 +45,19 @@ pub(super) struct Entry {
     protected: bool,
     /// The last sender of it set the cache-flush bit.
     pub(super) unique: bool,
-    /// How many maintenance queries have gone for the present lifetime.
-    steps: u8,
+    /// How many maintenance queries have gone for the present lifetime, over IPv4 and over IPv6.
+    steps: [u8; 2],
 }
 
 impl Entry {
     pub(super) fn provenance(&self) -> Option<Provenance> {
         self.holders.first().map(|h| h.provenance)
+    }
+
+    /// The first sender that still holds the record at `now`.
+    pub(super) fn provenance_at(&self, now: Duration) -> Option<Provenance> {
+        let held = self.holders.iter().find(|h| h.expires > now);
+        held.map(|h| h.provenance)
     }
 
     /// The holder that keeps the record longest.
@@ -69,19 +75,20 @@ impl Entry {
         Some((h.expires.saturating_sub(now), h.ttl))
     }
 
-    /// When the next maintenance query for this record is due, `jitter` thousandths of its life added.
-    pub(super) fn maintenance(&self, jitter: u32) -> Option<Duration> {
+    /// When the next maintenance query over `family` for this record is due, `jitter` thousandths of its life added.
+    pub(super) fn maintenance(&self, jitter: u32, family: Family) -> Option<Duration> {
         let h = self.longest().filter(|h| !h.leaving)?;
-        (self.steps < STEPS).then(|| {
-            let permille = 800 + 50 * u32::from(self.steps) + jitter;
+        let steps = self.steps[family as usize];
+        (steps < STEPS).then(|| {
+            let permille = 800 + 50 * u32::from(steps) + jitter;
             h.received + h.ttl * permille / 1000
         })
     }
 
-    /// Count every maintenance query due by `now` as sent.
-    pub(super) fn asked(&mut self, jitter: u32, now: Duration) {
-        while self.maintenance(jitter).is_some_and(|at| at <= now) {
-            self.steps += 1;
+    /// Count every maintenance query over `family` due by `now` as sent.
+    pub(super) fn asked(&mut self, jitter: u32, family: Family, now: Duration) {
+        while self.maintenance(jitter, family).is_some_and(|at| at <= now) {
+            self.steps[family as usize] += 1;
         }
     }
 }
@@ -177,7 +184,7 @@ impl Cache {
         let expired = entry.expires();
         edit(entry);
         if entry.expires() != expired {
-            entry.steps = 0;
+            entry.steps = [0; 2];
         }
         if let Some(before) = before {
             self.ledger.remove(before, id, others);
@@ -337,7 +344,7 @@ impl Cache {
             overflowed: false,
             protected,
             unique: flush,
-            steps: 0,
+            steps: [0; 2],
         };
         self.entries.insert(id, entry);
     }

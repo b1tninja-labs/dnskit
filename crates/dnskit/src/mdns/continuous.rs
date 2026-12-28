@@ -74,11 +74,11 @@ pub struct Cached {
     pub cache_flush: bool,
 }
 
-/// A question being watched.
+/// A question being watched on one link: each link has its own series of queries.
 struct Watch {
     name: Name,
     qtype: Type,
-    links: Vec<Link>,
+    link: Link,
     /// When the next query of the series is due.
     next: Duration,
     /// The interval of the series, zero before its second query.
@@ -91,6 +91,8 @@ struct Watch {
     unicast: Option<Duration>,
     /// The random part of the maintenance times, in thousandths.
     jitter: u32,
+    /// Its interface was forgotten, so that watching it again starts it over.
+    forgotten: bool,
 }
 
 /// Continuous querying (RFC 6762 5.2): the questions watched, the queries due for them and the records heard.
@@ -100,12 +102,14 @@ struct Watch {
 /// [`next_deadline`](Self::next_deadline). All times are on one clock of the caller's, and `random` is given a number
 /// and returns one chosen uniformly from 0 to it, both included (a larger one is read as that number).
 ///
-/// - The first query of a question goes 20 to 120 ms after it is watched; the next a second later, and each interval
-///   after at least twice the one before, up to [`ContinuousOptions::max_interval`].
-/// - Once an answer for a name and type has come with the cache-flush bit, the series pauses, since no other host is
-///   expected to answer (5.2). It resumes when no such record is left.
-/// - A cached record is asked for again at 80, 85, 90 and 95 percent of its life, up to 2 percent later. No question
-///   is asked twice within a second.
+/// - Each link a question is watched on has its own series: the first query goes 20 to 120 ms after the question is
+///   first watched on that link, or watched on it again after [`forget_interface`](Self::forget_interface); the next a
+///   second later, and each interval after at least twice the one before, up to
+///   [`ContinuousOptions::max_interval`].
+/// - Once an answer for a name and type has come with the cache-flush bit on an interface, the series of its links
+///   pause, since no other host is expected to answer (5.2). They resume when no such record is left.
+/// - A cached record is asked for again at 80, 85, 90 and 95 percent of its life, up to 2 percent later, on the links
+///   of the interface it was heard on. No question is asked twice within a second on a link.
 /// - Each query lists what is cached with at least half its life left (7.1).
 ///
 /// Queries of other hosts are not read: there is no duplicate question suppression (7.3) and no passive observation of
@@ -126,39 +130,33 @@ fn covers(watch: &Watch, record: &Record, interface: u32) -> bool {
         && (watch.qtype == Type::ANY
             || watch.qtype == record.rtype()
             || record.rtype() == Type::CNAME && watch.qtype != Type::CNAME)
-        && watch.links.iter().any(|l| l.interface == interface)
+        && watch.link.interface == interface
 }
 
-/// The records of `watch` in the cache, on each of its interfaces once.
+/// The records of `watch` in the cache.
 fn cached<'a>(cache: &'a Cache, watch: &'a Watch) -> impl Iterator<Item = u64> + 'a {
-    let new = |at: usize, l: &Link| !watch.links[..at].iter().any(|o| o.interface == l.interface);
-    watch
-        .links
-        .iter()
-        .enumerate()
-        .filter(move |&(at, l)| new(at, l))
-        .flat_map(move |(_, l)| cache.answers(&watch.name, watch.qtype, l.interface))
+    cache.answers(&watch.name, watch.qtype, watch.link.interface)
 }
 
-/// Whether a unique answer is in hand on every interface asked, so that no other is expected (RFC 6762 5.2).
+/// Whether a unique answer is in hand on the interface asked, so that no other is expected (RFC 6762 5.2).
 fn settled(cache: &Cache, watch: &Watch) -> bool {
     watch.series.is_some()
         && watch.qtype != Type::ANY
         && !shared(&watch.name, watch.qtype)
-        && watch.links.iter().all(|l| {
-            cache
-                .answers(&watch.name, watch.qtype, l.interface)
-                .filter_map(|id| cache.get(id))
-                .any(|e| e.unique && e.record.rtype() == watch.qtype)
-        })
+        && cached(cache, watch)
+            .filter_map(|id| cache.get(id))
+            .any(|e| e.unique && e.record.rtype() == watch.qtype)
 }
 
 /// When `watch` next has something to send.
 fn due(cache: &Cache, watch: &Watch) -> Option<Duration> {
     let series = (!settled(cache, watch)).then_some(watch.next);
-    let maintenance = cached(cache, watch)
-        .filter_map(|id| cache.get(id)?.maintenance(watch.jitter))
-        .min();
+    // Nothing goes before the first query of the series, whatever is already cached.
+    let maintenance = watch.series.and_then(|_| {
+        cached(cache, watch)
+            .filter_map(|id| cache.get(id)?.maintenance(watch.jitter, watch.link.family))
+            .min()
+    });
     let at = series.into_iter().chain(maintenance).min()?;
     Some(watch.sent.map_or(at, |sent| at.max(sent + MIN_INTERVAL)))
 }
@@ -248,11 +246,15 @@ impl Continuous {
     }
 
     /// Watch `name` and `qtype` on `links`. Nothing is returned here: the first query is due 20 to 120 ms from `now`.
-    /// Watching the same again adds the links it was not watched on.
+    /// Watching the same again adds the links it was not watched on, and starts over those whose interface was
+    /// forgotten since; the first query of each is due 20 to 120 ms from `now`, but not within a second of the last one
+    /// sent on that link.
     ///
     /// # Errors
     /// [`Error::NotLinkLocal`] for a name multicast DNS does not serve, [`Error::NotUtf8`] for a label that is not
     /// UTF-8, [`Error::InvalidQtype`] for 0, OPT, TKEY, TSIG, IXFR and AXFR.
+    // The name is taken by value in the public signature; each link added keeps a copy.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn watch(
         &mut self,
         name: Name,
@@ -265,31 +267,30 @@ impl Continuous {
         if matches!(qtype.0, 0 | 41 | 249..=252) {
             return Err(Error::InvalidQtype(qtype));
         }
-        let have = self
-            .watches
-            .iter_mut()
-            .find(|w| w.qtype == qtype && w.name == name);
-        let watch = if let Some(watch) = have {
-            watch
-        } else {
+        for &link in links {
+            let have = self
+                .watches
+                .iter()
+                .position(|w| w.qtype == qtype && w.link == link && w.name == name);
+            if have.is_some_and(|at| !self.watches[at].forgotten) {
+                continue;
+            }
             let delay = DELAY + draw(&mut random, DELAY_SPREAD);
-            self.watches.push(Watch {
-                name,
+            let watch = Watch {
+                name: name.clone(),
                 qtype,
-                links: Vec::new(),
+                link,
                 next: now + Duration::from_millis(delay),
                 interval: Duration::ZERO,
                 series: None,
-                sent: None,
+                sent: have.and_then(|at| self.watches[at].sent),
                 unicast: None,
                 jitter: u32::try_from(draw(&mut random, JITTER)).unwrap_or(0),
-            });
-            let last = self.watches.len() - 1;
-            &mut self.watches[last]
-        };
-        for &link in links {
-            if !watch.links.contains(&link) {
-                watch.links.push(link);
+                forgotten: false,
+            };
+            match have {
+                Some(at) => self.watches[at] = watch,
+                None => self.watches.push(watch),
             }
         }
         Ok(())
@@ -305,8 +306,12 @@ impl Continuous {
         before != self.watches.len()
     }
 
-    /// Drop every record heard on `interface`, as when its cable is pulled (RFC 6762 10.3).
+    /// Drop every record heard on `interface`, as when its cable is pulled (RFC 6762 10.3). Its links stay watched;
+    /// [watch](Self::watch) them again when it is back, so that they are asked at once.
     pub fn forget_interface(&mut self, interface: u32) {
+        for watch in &mut self.watches {
+            watch.forgotten |= watch.link.interface == interface;
+        }
         self.cache.retain(|_, on| on != interface);
     }
 
@@ -318,38 +323,37 @@ impl Continuous {
         let cap = self.options.max_interval.max(MIN_CAP);
         let mut out = Vec::new();
         for watch in &mut self.watches {
-            if due(&self.cache, watch).is_none_or(|at| at > now) || watch.links.is_empty() {
+            if due(&self.cache, watch).is_none_or(|at| at > now) {
                 continue;
             }
             let series = !settled(&self.cache, watch) && watch.next <= now;
-            let unicast = self.options.unicast_first && watch.sent.is_none();
+            let unicast = self.options.unicast_first && watch.series.is_none();
             let question = Question {
                 name: watch.name.clone(),
                 qtype: watch.qtype,
                 qclass: Class(Class::IN.0 | if unicast { UNICAST } else { 0 }),
             };
-            for &link in &watch.links {
-                let destination = match link.family {
-                    Family::V4 => SocketAddr::new(GROUP_V4.into(), PORT),
-                    Family::V6 => SocketAddrV6::new(GROUP_V6, PORT, 0, link.interface).into(),
-                };
-                let known = known(&self.cache, watch, link.interface, now);
-                out.extend(
-                    packets(&question, &known, limit)
-                        .into_iter()
-                        .map(|payload| Outgoing {
-                            payload,
-                            destination,
-                            interface: link.interface,
-                            transport: Transport::Udp,
-                            source_port: SourcePort::Mdns,
-                        }),
-                );
-            }
+            let link = watch.link;
+            let destination = match link.family {
+                Family::V4 => SocketAddr::new(GROUP_V4.into(), PORT),
+                Family::V6 => SocketAddrV6::new(GROUP_V6, PORT, 0, link.interface).into(),
+            };
+            let known = known(&self.cache, watch, link.interface, now);
+            out.extend(
+                packets(&question, &known, limit)
+                    .into_iter()
+                    .map(|payload| Outgoing {
+                        payload,
+                        destination,
+                        interface: link.interface,
+                        transport: Transport::Udp,
+                        source_port: SourcePort::Mdns,
+                    }),
+            );
             let asked: Vec<u64> = cached(&self.cache, watch).collect();
             for id in asked {
                 if let Some(entry) = self.cache.get_mut(id) {
-                    entry.asked(watch.jitter, now);
+                    entry.asked(watch.jitter, watch.link.family, now);
                 }
             }
             if series {
@@ -373,7 +377,6 @@ impl Continuous {
     pub fn next_deadline(&self) -> Option<Duration> {
         self.watches
             .iter()
-            .filter(|w| !w.links.is_empty())
             .filter_map(|w| due(&self.cache, w))
             .chain(self.cache.iter().map(super::cache::Entry::expires))
             .min()
@@ -384,7 +387,7 @@ impl Continuous {
     pub fn records(&self, now: Duration) -> impl Iterator<Item = Cached> + '_ {
         self.cache.iter().filter_map(move |entry| {
             let expires = entry.expires();
-            let provenance = entry.provenance().filter(|_| expires > now)?;
+            let provenance = entry.provenance_at(now)?;
             let mut record = entry.record.clone();
             let left = expires.saturating_sub(now).as_secs();
             record.ttl = Ttl::from_wire(u32::try_from(left).unwrap_or(Ttl::MAX));
@@ -437,15 +440,11 @@ impl Continuous {
         let open: Vec<&Watch> = self
             .watches
             .iter()
-            .filter(|w| w.links.iter().any(|l| l.interface == interface))
+            .filter(|w| w.link.interface == interface)
             .filter(|w| {
                 to_group
-                    || w.unicast.is_some_and(|at| {
-                        now.saturating_sub(at) <= window
-                            && w.links
-                                .iter()
-                                .any(|l| l.interface == interface && l.family == via)
-                    })
+                    || w.unicast
+                        .is_some_and(|at| now.saturating_sub(at) <= window && w.link.family == via)
             })
             .collect();
         if open.is_empty() {
