@@ -12,7 +12,7 @@ directory under `crates/`.
 The members:
 
 - `crates/dnskit`: the library, published. No dependency on the other members, and no cryptography. The `mdns`
-  feature adds `src/mdns/`: `engine` (questions sent, message checks, bounded lists), `oneshot`, `sd`
+  feature adds `src/mdns/`: `engine` (questions sent, message checks, bounded lists), `oneshot`, `continuous` (with `cache`), `fair` (who holds what of a bounded list), `sd`
   and `negative` (the NSEC form of a negative answer).
 - `crates/dnskit-cli`: the `dnskit` command-line tool.
 - `crates/dnskit-tls`: the stub resolver over DNS over TLS and HTTPS. Not published.

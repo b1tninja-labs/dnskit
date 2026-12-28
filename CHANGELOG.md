@@ -21,10 +21,14 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit`: LLMNR querying (RFC 4795), in the module `llmnr` behind the `llmnr` cargo feature, off by default.
   Sans-I/O and query only: no responder, nothing sent until the caller starts a lookup, and a conflict query only when
   the caller asks for one.
+- `dnskit::mdns::Continuous` (feature `mdns`): continuous querying (RFC 6762 5.2) from port 5353, known-answer
+  suppression (7.1, 7.2) and a bounded record cache with TTL expiry, maintenance queries, goodbyes (10.1) and the
+  cache-flush bit (10.2). Sans-I/O: `watch`, `poll`, `next_deadline`, `receive`, `records`. `SourcePort::Mdns` marks a
+  query that must leave from port 5353.
 - The `mdns` feature of `dnskit`, off by default: `dnskit::mdns`, the querying side of multicast DNS (RFC 6762) and
   DNS-based service discovery (RFC 6763), sans-I/O. One-shot queries (`OneShot`), browsing (`Browse`), instance
   resolution (`Resolve`) and service type enumeration (`Types`), with the source and destination checks, bounded
-  results, each result's origin and the NSEC negative answers of `OneShot` and `Resolve`. No responder, no continuous querying, no cache. What one
+  results, each result's origin and the NSEC negative answers of `OneShot` and `Resolve`. No responder. What one
   host can do to another's answers is bounded: a goodbye takes back only what its own sender said, and full result
   lists, address queries and TCP retries are shared out between senders. A record with more senders than are remembered is not removed by goodbyes, and what a list took in its first
   half is never evicted. `OneShot` follows CNAME records, and names

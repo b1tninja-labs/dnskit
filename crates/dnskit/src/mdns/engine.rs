@@ -90,7 +90,7 @@ pub(super) fn askable(name: &Name) -> Result<(), Error> {
     }
 }
 
-fn family(address: IpAddr) -> Family {
+pub(super) fn family(address: IpAddr) -> Family {
     if address.to_canonical().is_ipv4() {
         Family::V4
     } else {
@@ -99,7 +99,7 @@ fn family(address: IpAddr) -> Family {
 }
 
 /// The one place a received message is decoded. The lenient decoding of row `mdns.rdata` belongs here.
-fn decode(payload: &[u8]) -> Result<Message, Ignore> {
+pub(super) fn decode(payload: &[u8]) -> Result<Message, Ignore> {
     let message = Message::decode_mdns(payload).map_err(Ignore::Malformed)?;
     // The header's four bits were checked already: an OPT record holds the upper eight (RFC 6762 18.11).
     if message.rcode() == Rcode::NOERROR {
@@ -110,7 +110,7 @@ fn decode(payload: &[u8]) -> Result<Message, Ignore> {
 }
 
 /// QR, OPCODE and RCODE: a message that is not a successful response to a standard query is ignored.
-fn check_header(payload: &[u8]) -> Result<Header, Ignore> {
+pub(super) fn check_header(payload: &[u8]) -> Result<Header, Ignore> {
     let (header, _) = Header::decode(payload).map_err(Ignore::Malformed)?;
     if !header.qr {
         Err(Ignore::Query)

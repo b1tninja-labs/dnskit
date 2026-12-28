@@ -17,9 +17,14 @@
 //! and [`Resolve::negatives`] give those, as [`Negative`]. Browsing and type enumeration ask for shared records, whose
 //! absence is only ever silence.
 //!
-//! These are one-shot queries (RFC 6762 5.1): responders reply by unicast, as to an ordinary DNS client. Multicast
-//! responses that the caller happens to receive (it joined the group on port 5353) are read too. Continuous querying,
-//! known-answer suppression and a record cache are not built.
+//! Those are one-shot queries (RFC 6762 5.1): responders reply by unicast, as to an ordinary DNS client. Multicast
+//! responses that the caller happens to receive (it joined the group on port 5353) are read too.
+//!
+//! [`Continuous`] is the other kind (5.2): it keeps watching names, asks again at growing intervals and as records near
+//! their end, lists what it knows so that it is not told again (7.1, 7.2), and keeps the records in a cache that honours
+//! TTLs, goodbyes (10.1) and the cache-flush bit (10.2). Its queries go from port 5353 and its replies come to it. It
+//! follows no CNAME record and reads no NSEC: watch the target of a CNAME as its own question. Records for a name not
+//! watched, additional records included, are dropped.
 //!
 //! **Every result is a hint.** Any host on the link can forge any reply. Each result says where it came from
 //! ([`Provenance`]) and none is authenticated: do not send credentials to a discovered host unless the user picks it.
@@ -38,9 +43,21 @@
 //! one listed, fill a list under many addresses (all of it if it is first, else the half that is shared out, so that
 //! a later answer finds no place), keep a record from being said goodbye to by sending it from eight addresses first,
 //! and use up the address queries or TCP retries, the queries until
-//! `start` is called again. A false CNAME record brings the records of its target into a [`OneShot`] result. A goodbye
-//! removes at once: the one-second wait of RFC 6762 10.1 and the cache-flush bit (10.2) belong to the cache, which is
-//! not built. A host that sends from two addresses has to say goodbye from each it used.
+//! `start` is called again. A false CNAME record brings the records of its target into a [`OneShot`] result. In the
+//! one-shot lookups a goodbye removes at once and the cache-flush bit is ignored. A host that sends from two addresses
+//! has to say goodbye from each it used.
+//!
+//! In the cache of [`Continuous`] a record lasts as long as the longest any of its senders said, so one host cannot cut
+//! short what another said, and a goodbye takes effect a second later. The protocol itself does let any host end
+//! another's records there: a response with the cache-flush bit ends every record of that name and type on the
+//! interface that was last heard more than a second before (10.2), and its owner gets them back only when it is heard
+//! again. The bit is not obeyed on the DNS-SD PTR records, which many hosts share and on which it must not be set.
+//! A host can also pause the series of queries for a name and type by answering with the bit, as RFC 6762 5.2 has a
+//! querier do, until its record ends (at most [`ContinuousOptions::max_ttl`]); the maintenance queries go on. It can
+//! make a watched name be asked once a second with records of very short life, and make each query up to sixteen
+//! messages long with many or large records. Past sixteen messages known answers are left out, the largest first.
+//! That cache is shared out between senders as the lists are, its first half first come: who is there first can hold
+//! that half for as long as it keeps saying so.
 //!
 //! Names are asked only when they are UTF-8 (RFC 6762 16); that they are precomposed is not checked.
 //!
@@ -63,6 +80,8 @@
 //! }
 //! ```
 
+mod cache;
+mod continuous;
 mod engine;
 mod fair;
 mod negative;
@@ -75,6 +94,7 @@ use std::time::Duration;
 
 use crate::wire::{self, Class, Question, Record, Type};
 
+pub use continuous::{Cached, Continuous, ContinuousOptions};
 pub use negative::Negative;
 pub use oneshot::{Found, OneShot};
 pub use sd::{Address, Browse, FoundType, Instance, Resolve, Server, ServiceType, Text, Types};
@@ -203,6 +223,8 @@ pub enum SourcePort {
     /// Any port but 5353: RFC 6762 5.1 has a one-shot query never sent from it, since that says the sender is a full
     /// multicast DNS querier.
     NotMdns,
+    /// Port 5353 only: a continuous query is sent from it, and takes its replies on it (RFC 6762 5.2).
+    Mdns,
 }
 
 impl SourcePort {
@@ -211,6 +233,7 @@ impl SourcePort {
     pub const fn allows(self, port: u16) -> bool {
         match self {
             Self::NotMdns => port != PORT,
+            Self::Mdns => port == PORT,
         }
     }
 }

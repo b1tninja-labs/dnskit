@@ -36,7 +36,7 @@ of the brief would assume:
 | RFC 9715, RFC 9267 | UDP size and parser anti-patterns | In primarysource, **Informational**: recommendations and a catalogue of failures, not requirements. The "pointer strictly earlier" rule is dnskit's design, justified by RFC 1035 4.1.4 ("prior occurance") and by the failures in RFC 9267 2 |
 | RFC 8482 | ANY | In primarysource; **optional** behaviour (its section 7), so `resp.any` is policy, not conformance |
 | RFC 2132 3.8 | DHCP option 6 | In primarysource; the same document `pxekit` cites; needed only for `int.dhcp-option6` |
-| RFC 6762, RFC 6763, RFC 4795, RFC 8553 | mDNS, DNS-SD and LLMNR querying (rows `mdns.*`, `sd.*`, `link.*`, built in `src/mdns/` except the M8 rows; `llmnr.*`, built in `src/llmnr.rs`) | In primarysource, read 2026-12-27; sections and errata in `docs/rfc-map.md`. RFC 4795 is **Informational**. The obligations were first drafted in `lankit` at `77df7dd` and re-read here |
+| RFC 6762, RFC 6763, RFC 4795, RFC 8553 | mDNS, DNS-SD and LLMNR querying (rows `mdns.*`, `sd.*`, `link.*`, built in `src/mdns/`; `llmnr.*`, built in `src/llmnr.rs`) | In primarysource, read 2026-12-27; sections and errata in `docs/rfc-map.md`. RFC 4795 is **Informational**. The obligations were first drafted in `lankit` at `77df7dd` and re-read here |
 
 ## UEFI specification 2.11 (in D:\reference, not in primarysource)
 

@@ -129,17 +129,11 @@ fn int_limits() {}
 
 // link.hostile: built, see crates/dnskit/tests/mdns_sd.rs
 
-#[test]
-#[ignore = "mdns.continuous: not built"]
-fn mdns_continuous() {}
+// mdns.continuous: built, see crates/dnskit/tests/mdns_continuous.rs
 
-#[test]
-#[ignore = "mdns.known-answer: not built"]
-fn mdns_known_answer() {}
+// mdns.known-answer: built, see crates/dnskit/tests/mdns_continuous.rs
 
-#[test]
-#[ignore = "mdns.cache: not built"]
-fn mdns_cache() {}
+// mdns.cache: built, see crates/dnskit/tests/mdns_continuous.rs
 
 // llmnr.query: built, see crates/dnskit/tests/llmnr.rs
 

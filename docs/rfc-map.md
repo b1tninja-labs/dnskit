@@ -129,7 +129,7 @@ down to `max_nsec3_iterations`, and the caller can attach Extended DNS Error 27 
 threshold inside the validator: the DS answers that stay Secure (above) are not caught, and an answer through a CNAME
 chain reports the first Insecure reason only, so an earlier link that is Insecure for another reason hides this one.
 
-## Link-local names and service discovery (`PLAN.md`; built except M8)
+## Link-local names and service discovery (`PLAN.md`; all built)
 
 Read through the `rfc_*` tools on 2026-12-27; no number, section or wording here is from memory. Errata are as the tool
 reported them that day.
@@ -142,6 +142,19 @@ reported them that day.
 | RFC 8553 (BCP 222), DNS Attrleaf Changes | Best Current Practice, current; updates RFC 2782, 6763 and others | none | status, and 2.1: it lists RFC 6763 among documents using a TXT RRset under underscored names, which are to be registered; no row changes |
 
 Since then the M7 rows are built as the `mdns` feature and the M9 rows as the `llmnr` feature (`ROADMAP.md`).
+
+The M8 rows were built after a second reading on 2026-12-27: RFC 6762 2, 5.2, 5.4, 6, 7, 8.3, 10, 11, 15, 17 and 18,
+RFC 2181 8, and the errata of both (none on those sections that changes a rule). Points the rows do not say:
+
+- A querier that gets an answer with the cache-flush bit SHOULD stop its series and wait for 80 percent of the TTL (5.2).
+- A cache-flush bit ends records heard more than a second before whoever sent them (10.2): no rule keeps it to their
+  sender. It MUST NOT be set on shared records (10.2), and the DNS-SD PTR records are given as shared (8.3), so the
+  cache does not obey it on them.
+- A TTL with the top bit set is read as zero, and a receiver may cap any TTL (RFC 2181 8).
+- Known answers are said by 7.1 to apply generally to shared records only; a unique record with half its life left is
+  listed too.
+- Not built, and not in the rows: duplicate question suppression (7.3, SHOULD), passive observation of failures (10.5,
+  SHOULD), reconfirmation of a record on a failure (10.4; its MUST is for a cache that takes such a hint).
 
 What did not hold as first drafted, from `lankit`'s plan:
 
