@@ -11,9 +11,7 @@ use dnskit::client::stub::{Failure, Policy};
 use dnskit::stream::{self, Reassembler};
 use dnskit::wire::{Class, EncodeOptions, Message, Name, Rdata, Record, Ttl, Type};
 use dnskit_tls::{DotClient, Error, ExchangeError, Pin, Refusal};
-use tlskit::record::{ContentType, Tls13Sender, Tls13Suite};
 use tlskit::signer::EcdsaSigner;
-use tlskit::tls13::CipherSuite;
 use tlskit::tls13_server::{Server, ServerConfig};
 use tlskit_io::clock::MonotonicClock;
 use tlskit_io::random;
@@ -294,88 +292,6 @@ fn dot_gives_up_on_time_when_an_unauthenticated_server_floods() {
     client_thread.join().unwrap();
     assert!(got.is_err(), "{got:?}");
     assert!(took < Duration::from_secs(10), "took {took:?}");
-}
-
-#[test]
-fn dot_gives_up_on_time_when_the_pinned_server_asks_for_key_updates_and_reads_none() {
-    // After the query, KeyUpdates that each ask for one back, and nothing is read: the client's answers fill the
-    // socket until a write of its own blocks. The records are made here, since the server engine asks for one KeyUpdate
-    // at a time.
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    let (done, finished) = mpsc::channel::<()>();
-    let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let key::PrivateKey::P256(key) = key::from_pem(KEY).unwrap() else {
-            panic!("a P-256 key");
-        };
-        let config = ServerConfig {
-            certificate_chain: vec![certificate()],
-            cipher_suites: vec![CipherSuite::AES_128_GCM_SHA256],
-            ..ServerConfig::default()
-        };
-        let inputs = random::server_inputs(&config.groups).unwrap();
-        let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
-        let mut driver =
-            TcpDriver::new(server, stream.try_clone().unwrap(), MonotonicClock::new()).unwrap();
-        driver.handshake(PATIENT).unwrap();
-        driver.recv(PATIENT).unwrap().expect("the query");
-        let secrets = driver.engine().handshake().secrets();
-        let mut sender = Tls13Sender::new();
-        sender
-            .install(
-                Tls13Suite::from_code(CipherSuite::AES_128_GCM_SHA256.0).unwrap(),
-                secrets.server_application_traffic_secret().unwrap(),
-            )
-            .unwrap();
-        stream
-            .set_write_timeout(Some(Duration::from_millis(100)))
-            .unwrap();
-        let mut batch = Vec::new();
-        let mut sent = 0;
-        let mut taken = Instant::now();
-        let mut longest_stall = Duration::ZERO;
-        while finished.try_recv() == Err(mpsc::TryRecvError::Empty) {
-            if sent == batch.len() {
-                batch.clear();
-                sent = 0;
-                for _ in 0..256 {
-                    // A KeyUpdate with `update_requested`; what follows it is under the next key.
-                    sender
-                        .write(ContentType::Handshake, &[24, 0, 0, 1, 1], &mut batch)
-                        .unwrap();
-                    sender.key_update().unwrap();
-                }
-            }
-            match stream.write(&batch[sent..]) {
-                Ok(n) => {
-                    sent += n;
-                    taken = Instant::now();
-                }
-                Err(_) => thread::sleep(Duration::from_millis(10)),
-            }
-            longest_stall = longest_stall.max(taken.elapsed());
-        }
-        longest_stall
-    });
-    let budget = Duration::from_secs(20);
-    let (ended, end) = mpsc::channel();
-    let client_thread = thread::spawn(move || {
-        let mut client = client(address, Pin::of_certificate(&certificate()).unwrap());
-        let got = client.exchange(&query_for(1), budget);
-        ended
-            .send((got.is_err(), client.last_error().map(str::to_owned)))
-            .unwrap();
-    });
-    // A write with no time limit never returns.
-    let (failed, error) = end.recv_timeout(PATIENT).expect("the client gives up");
-    done.send(()).unwrap();
-    let stalled = server.join().unwrap();
-    client_thread.join().unwrap();
-    assert!(failed);
-    assert_eq!(error.as_deref(), Some("Timeout"));
-    // The client took nothing for this long while the connection was open: it was not reading because it was writing.
-    assert!(stalled > Duration::from_secs(1), "stalled {stalled:?}");
 }
 
 #[test]

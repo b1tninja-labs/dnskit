@@ -205,3 +205,94 @@ impl Session {
             && matches!(seen, Err(e) if e.kind() == ErrorKind::WouldBlock)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{ErrorKind, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use tlskit::signer::EcdsaSigner;
+    use tlskit::tls::Config;
+    use tlskit::tls13_server::{Server, ServerConfig};
+    use tlskit_io::clock::MonotonicClock;
+    use tlskit_io::tcp::TcpDriver;
+    use tlskit_io::{DriveError, random};
+    use tlskit_pki::{key, pem};
+
+    use super::Session;
+    use crate::pin::{Pin, Pinned};
+
+    const PATIENT: Duration = Duration::from_secs(60);
+
+    /// How much a socket holds differs from system to system (megabytes on Linux), and so does how long it takes to
+    /// make that much TLS. So the socket is filled directly, until it takes no more, and only then does the client
+    /// write. A write with no time limit never returns.
+    #[test]
+    fn a_write_to_a_peer_that_reads_nothing_ends_at_the_deadline() {
+        let certificate = pem::parse_one(include_str!("../tests/data/server.pem"))
+            .unwrap()
+            .data
+            .clone();
+        let pin = Pin::of_certificate(&certificate).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (ready, handshaken) = mpsc::channel::<()>();
+        let (done, finished) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let key = key::from_pem(include_str!("../tests/data/server.key")).unwrap();
+            let key::PrivateKey::P256(key) = key else {
+                panic!("a P-256 key");
+            };
+            let config = ServerConfig {
+                certificate_chain: vec![certificate],
+                ..ServerConfig::default()
+            };
+            let inputs = random::server_inputs(&config.groups).unwrap();
+            let server = Server::new(config, inputs, EcdsaSigner::p256(key)).unwrap();
+            let (stream, _) = listener.accept().unwrap();
+            let mut driver = TcpDriver::new(server, stream, MonotonicClock::new()).unwrap();
+            driver.handshake(PATIENT).unwrap();
+            ready.send(()).unwrap();
+            // The connection stays open, unread, until the client is done.
+            let _ = finished.recv();
+        });
+        let (ended, end) = mpsc::channel();
+        let client = thread::spawn(move || {
+            let config = Config::builder().build().unwrap();
+            let connected = Instant::now() + PATIENT;
+            let auth = Pinned::new(vec![pin]);
+            let Ok(mut session) = Session::connect(address, config, auth, connected) else {
+                panic!("a handshake");
+            };
+
+            // Not before: the server would read the filling along with the end of the handshake and refuse it.
+            handshaken.recv_timeout(PATIENT).unwrap();
+            let junk = vec![0; 64 * 1024];
+            session.socket.set_nonblocking(true).unwrap();
+            let mut taken = Instant::now();
+            while taken.elapsed() < Duration::from_millis(500) {
+                match session.socket.write(&junk) {
+                    Ok(_) => taken = Instant::now(),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("filling the socket: {e}"),
+                }
+            }
+            session.socket.set_nonblocking(false).unwrap();
+
+            let started = Instant::now();
+            let sent = session.send(&junk, started + Duration::from_secs(1));
+            ended.send((sent, started.elapsed())).unwrap();
+        });
+        let (sent, took) = end.recv_timeout(PATIENT).expect("the write gives up");
+        done.send(()).unwrap();
+        server.join().unwrap();
+        client.join().unwrap();
+        assert!(matches!(sent, Err(DriveError::Timeout)), "{sent:?}");
+        assert!(took < Duration::from_secs(10), "took {took:?}");
+    }
+}
