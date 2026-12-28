@@ -102,7 +102,8 @@ pub enum Refusal {
     Certificate,
     /// Its public key has this pin, which is not one of those given.
     PinMismatch(Pin),
-    /// The key is pinned, but the handshake signature does not verify: the peer does not hold the private key.
+    /// The key is pinned, but the handshake signature does not verify, so the peer has not shown that it holds the
+    /// private key, or it is of a scheme that the key's type does not allow.
     Signature,
 }
 
@@ -157,6 +158,11 @@ impl Pinned {
         }
         self.seen = Some(pin);
         let key = spki::public_key_of_certificate(leaf).map_err(|_| unusable)?;
+        // RFC 9846 4.3.3: the key must be of the type the scheme needs. `sigverify` is given the bare RSA numbers and
+        // cannot tell an `rsaEncryption` key from an `id-RSASSA-PSS` one, so that is asked here.
+        if !key.admits_scheme(auth.scheme) {
+            return Err((Refusal::Signature, Alert::IllegalParameter));
+        }
         sigverify::verify(
             auth.scheme,
             &key.material(),
@@ -177,5 +183,39 @@ impl Authenticator for Pinned {
                 Verdict::Reject(alert)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use tlskit::auth::ProtocolVersion;
+    use tlskit::auth::SignatureScheme;
+
+    use super::*;
+
+    /// An `id-RSASSA-PSS` certificate, and its key's signature (SHA-256, salt of 32) over `CONTENT`.
+    const CERTIFICATE: &[u8] = include_bytes!("../tests/data/rsa-pss.der");
+    const SIGNATURE: &[u8] = include_bytes!("../tests/data/rsa-pss.sig");
+    const CONTENT: &[u8] = b"the signed content of a pin test";
+
+    fn check(scheme: u16) -> Result<(), (Refusal, Alert)> {
+        Pinned::new(vec![Pin::of_certificate(CERTIFICATE).unwrap()]).check(&ServerAuth {
+            version: ProtocolVersion::Tls13,
+            server_name: None,
+            certificates: vec![CERTIFICATE],
+            scheme: SignatureScheme(scheme),
+            signed_content: CONTENT,
+            signature: SIGNATURE,
+        })
+    }
+
+    /// RFC 9846 4.3.3: an `id-RSASSA-PSS` key signs with `rsa_pss_pss_*`, never with `rsa_pss_rsae_*`.
+    #[test]
+    fn a_pss_key_is_not_taken_under_an_rsae_scheme() {
+        assert_eq!(check(0x0809), Ok(()));
+        assert_eq!(
+            check(0x0804),
+            Err((Refusal::Signature, Alert::IllegalParameter))
+        );
     }
 }

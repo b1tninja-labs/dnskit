@@ -10,7 +10,8 @@ All notable changes to this project are recorded here. The format follows
 
 - `dnskit-tls` (not published) takes `tlskit`, `tlskit-io` and `tlskit-pki` 0.2.0 from crates.io, up from 0.1.0. That
   release holds fixes to the TLS client: a server's repeated `HelloRequest` no longer makes it queue output without end,
-  and an ALPN protocol that was not offered ends the handshake. The pin check is unchanged.
+  and an ALPN protocol that was not offered ends the handshake. It also reads RSASSA-PSS keys, so the pin check now
+  refuses a signature scheme that the key's type does not allow (`rsa_pss_rsae_*` with such a key).
 
 ### Added
 
