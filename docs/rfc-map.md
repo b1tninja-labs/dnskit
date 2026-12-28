@@ -129,7 +129,7 @@ down to `max_nsec3_iterations`, and the caller can attach Extended DNS Error 27 
 threshold inside the validator: the DS answers that stay Secure (above) are not caught, and an answer through a CNAME
 chain reports the first Insecure reason only, so an earlier link that is Insecure for another reason hides this one.
 
-## Link-local names and service discovery (planned, `PLAN.md`; nothing built)
+## Link-local names and service discovery (`PLAN.md`; built except M8)
 
 Read through the `rfc_*` tools on 2026-12-27; no number, section or wording here is from memory. Errata are as the tool
 reported them that day.
@@ -141,7 +141,7 @@ reported them that day.
 | RFC 4795, LLMNR | **Informational**, current | 6 verified, all editorial (846 to 850 wording; 851, 4.2, a stray blank line, whose text carries the MUST and SHOULD of D18) | read: 2 (all of 2.1 to 2.9), 3, 4, 5, 7, errata |
 | RFC 8553 (BCP 222), DNS Attrleaf Changes | Best Current Practice, current; updates RFC 2782, 6763 and others | none | status, and 2.1: it lists RFC 6763 among documents using a TXT RRset under underscored names, which are to be registered; no row changes |
 
-Since then the M7 querying rows are built as the `mdns` feature (`ROADMAP.md`).
+Since then the M7 rows are built as the `mdns` feature and the M9 rows as the `llmnr` feature (`ROADMAP.md`).
 
 What did not hold as first drafted, from `lankit`'s plan:
 

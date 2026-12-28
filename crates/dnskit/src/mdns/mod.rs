@@ -76,7 +76,7 @@ pub fn question_class(question: &Question) -> (Class, bool) {
     split(question.qclass)
 }
 
-/// Split the class field of a record in a multicast response into the class and the cache-flush bit (RFC 6762 10.2).
+/// Split the class field of a record in a response sent to port 5353 into the class and the cache-flush bit (RFC 6762 10.2).
 ///
 /// A pseudo-record (OPT, TKEY, TSIG) is returned as it is, with the bit false: its class field is not a class.
 #[must_use]

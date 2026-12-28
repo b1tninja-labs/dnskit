@@ -242,7 +242,7 @@ impl Engine {
             interface: datagram.interface,
         };
         if to_group {
-            // The ID, the question section and the TC, RD, RA, Z, AD and CD bits change nothing here.
+            // The ID, the question section and the AA, TC, RD, RA, Z, AD and CD bits change nothing here.
             let asked_there = self
                 .asked
                 .iter()

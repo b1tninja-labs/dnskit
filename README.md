@@ -40,7 +40,7 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 
 The full table, with reasons, is in `PLAN.md`. In short, not built: recursion, forwarding and caching; DNSSEC;
 zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO in the library; DNS Cookies; delegation and referrals; an mDNS or LLMNR
-responder, LLMNR queries; dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
+responder (querying is the `mdns` and `llmnr` features, off by default); dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
 
 ## Usage
 
@@ -101,7 +101,7 @@ asks, and never answers: `OneShot` for the records of a `.local` name, `Browse` 
 caller supplies the datagrams with their addresses, ports and interface, the on-link prefixes, the time and the random
 numbers, and sends what `start` returns from a port other than 5353. Nothing is sent until the caller asks. Any host on
 the link can forge a reply, so a result names its source and is never authenticated. Continuous querying, known-answer
-suppression, a record cache and LLMNR are not built.
+suppression and a record cache are not built. LLMNR querying is the separate `llmnr` feature (`dnskit::llmnr`).
 
 ## Develop
 

@@ -15,7 +15,7 @@ CLI and DNS over TLS crate exist and `ROADMAP.md` records which rows are `[ok]` 
 `CHANGELOG.md` for 0.1.1 and the unreleased changes).
 
 **Scope added 2026-12-27 (owner):** mDNS, DNS-SD and LLMNR move from the sibling project `lankit` (read at its commit
-`77df7dd`) into dnskit. The `llmnr` feature is built (`dnskit::llmnr`); mDNS and DNS-SD are plan text only here. See "Link-local names and service discovery".
+`77df7dd`) into dnskit. The `mdns` and `llmnr` features are built, except continuous mDNS querying (M8). See "Link-local names and service discovery".
 
 ## Why a lab needs DNS at all
 
@@ -93,8 +93,8 @@ from which kind of source port, and what it learned. Sockets, multicast group me
 (decided, D17: `lankit` owns them). Turning a feature on must not change how ordinary DNS is decoded, because Cargo unifies features across a
 dependency graph: the lenient decoding mDNS needs is chosen by the call, never by the feature.
 
-**What the existing code needs**, as read on 2026-12-27 (additive hooks, decided in D16; with the features inside the crate
-these may stay crate-private):
+**What the existing code needed**, as read on 2026-12-27 before the features were built (the additive hooks of D16 are now
+`Message::decode_mdns`, crate-private):
 
 - Header: nothing. `Header` keeps every bit on decode and encode, so LLMNR's differing flags pass through under the
   DNS field names: `aa` is LLMNR's C (conflict), `tc` is TC, `rd` is T (tentative), and `ra`, `z`, `ad`, `cd` are its
@@ -211,7 +211,7 @@ of answers gives a bounded set, not unbounded memory.
 | `stream` | TCP length-prefix reassembler and writer | `wire` |
 
 The library is one crate, `dnskit`, with these modules (D1 in `ROADMAP.md`); `dnskit-cli` and `dnskit-tls` are separate
-crates beside it. mDNS, DNS-SD and LLMNR are optional features of the library (D15); `llmnr` is built.
+crates beside it. mDNS, DNS-SD and LLMNR are optional features of the library (D15); both are built, except M8.
 
 ## Name
 
