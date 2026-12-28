@@ -38,7 +38,8 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit::mdns::Continuous` (feature `mdns`): continuous querying (RFC 6762 5.2) from port 5353, known-answer
   suppression (7.1, 7.2) and a bounded record cache with TTL expiry, maintenance queries, goodbyes (10.1) and the
   cache-flush bit (10.2). Sans-I/O: `watch`, `poll`, `next_deadline`, `receive`, `records`. `SourcePort::Mdns` marks a
-  query that must leave from port 5353.
+  query that must leave from port 5353. Each link a question is watched on has its own series of queries, started when
+  it is first watched there, or watched again after `forget_interface`.
 - The `mdns` feature of `dnskit`, off by default: `dnskit::mdns`, the querying side of multicast DNS (RFC 6762) and
   DNS-based service discovery (RFC 6763), sans-I/O. One-shot queries (`OneShot`), browsing (`Browse`), instance
   resolution (`Resolve`) and service type enumeration (`Types`), with the source and destination checks, bounded
@@ -128,7 +129,7 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit-tls` (not published) has a DNS over HTTPS client (RFC 8484), `DohClient` and the `dnskit-doh` binary: `POST`
   over HTTP/1.1 to a server authenticated by a pinned key, with the same padding, time limits and connection reuse as its
   DNS over TLS client, and TTLs reduced by the response's `Age`.
-- `client::Query::authentic_data` and `Query::dnssec_ok` set AD and DO in a query. Nothing validates DNSSEC.
+- `client::Query::authentic_data` and `Query::dnssec_ok` set AD and DO in a query. `dnskit` itself validates nothing; DNSSEC validation is in `dnskit-dnssec` (not published).
 - `wire::Rdata::Srv` and `wire::Rdata::Tlsa`, `wire::Type::SRV` and `wire::Type::TLSA`, and their zone-text forms. This
   breaks an exhaustive match on `Rdata`. Records of types 33 and 52 are no longer `Rdata::Unknown`: code matching that
   variant for them stops matching, the builder refuses it (`InvalidType`), and a message holding a malformed SRV or a

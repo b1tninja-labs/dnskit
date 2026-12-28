@@ -6,7 +6,7 @@ and no source of randomness; the caller supplies bytes, the peer class and the t
 
 ## Status
 
-**0.1.1.** What exists and is tested (see `ROADMAP.md` for the row-by-row matrix):
+**0.1.1, which is not published to crates.io** (see `CHANGELOG.md`). What exists and is tested (see `ROADMAP.md` for the row-by-row matrix):
 
 - `dnskit::wire`: header, names with compression on read and write (a pointer must target a strictly earlier offset),
   questions, resource records, typed RDATA for A, AAAA, NS, CNAME, PTR, MX, SOA, TXT and opaque RDATA for every
@@ -38,7 +38,8 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 
 ## What it is not
 
-The full table, with reasons, is in `PLAN.md`. In short, not built: recursion, forwarding and caching; DNSSEC;
+The full table, with reasons, is in `PLAN.md`. In short, not built: recursion, forwarding and the caching of DNS
+responses (the one record cache is the mDNS continuous watch's); DNSSEC in the `dnskit` library;
 zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO in the library; DNS Cookies; an mDNS or LLMNR
 responder (querying is the `mdns` and `llmnr` features, off by default); dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
 

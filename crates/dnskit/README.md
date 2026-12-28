@@ -6,7 +6,7 @@ and no source of randomness.
 
 ## Status
 
-**0.1.1.** What exists and is tested (see `ROADMAP.md` for the row-by-row matrix):
+**0.1.1, which is not published to crates.io** (see the changelog). What exists and is tested (see `ROADMAP.md` for the row-by-row matrix):
 
 - `dnskit::wire`: header, names with compression on read and write (a pointer must target a strictly earlier offset),
   questions, resource records, typed RDATA for A, AAAA, NS, CNAME, PTR, MX, SOA, TXT and opaque RDATA for every
@@ -31,10 +31,13 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 
 ## What it is not
 
-Not a resolver and not an I/O framework. Not built: recursion, forwarding and caching; DNSSEC; zone transfer,
-NOTIFY and UPDATE; DoT, DoH and DSO; DNS Cookies; delegation; an mDNS or LLMNR responder (querying is the `mdns` and
-`llmnr` features, off by default); dynamic answers. The reasons are in
-`PLAN.md` in the repository.
+Not a resolver and not an I/O framework. Not built: recursion, forwarding and the caching of DNS responses (the one
+record cache is the mDNS continuous watch's); DNSSEC validation or signing in this crate; zone transfer, NOTIFY and
+UPDATE; DoT, DoH and DSO; DNS Cookies; an mDNS or LLMNR responder (querying is the `mdns` and `llmnr` features, off by
+default); dynamic answers. The reasons are in `PLAN.md` in the repository.
+
+A zone can delegate a subdomain to other name servers, which the responder then refers to with glue. It is off until
+asked for (`ZoneBuilder::enable_delegation`).
 
 ## Link-local discovery (`mdns` feature)
 
@@ -43,8 +46,9 @@ asks, and never answers: `OneShot` for the records of a `.local` name, `Browse` 
 `Resolve` for one instance's SRV, TXT and addresses, `Types` for the service types on the link. It is sans-I/O: the
 caller supplies the datagrams with their addresses, ports and interface, the on-link prefixes, the time and the random
 numbers, and sends what `start` returns from a port other than 5353. Nothing is sent until the caller asks. Any host on
-the link can forge a reply, so a result names its source and is never authenticated. Continuous querying, known-answer
-suppression and a record cache are not built. LLMNR querying is the separate `llmnr` feature (`dnskit::llmnr`).
+the link can forge a reply, so a result names its source and is never authenticated. `Continuous` keeps watching names
+(continuous querying, with known-answer suppression and a record cache); its queries go from port 5353. LLMNR querying
+is the separate `llmnr` feature (`dnskit::llmnr`).
 
 ## Usage
 
