@@ -259,6 +259,8 @@ pub struct Lookup {
     sent_at: Duration,
     collect_until: Option<Duration>,
     finished_empty: bool,
+    /// How many replies were held when the lookup first had nothing left to do: those are the answer.
+    settled: Option<usize>,
     tcp: Vec<TcpQuery>,
     replies: Vec<Reply>,
     conflict_reported: bool,
@@ -398,6 +400,7 @@ impl Lookup {
             sent_at: Duration::ZERO,
             collect_until: None,
             finished_empty: false,
+            settled: None,
             tcp,
             replies: Vec::new(),
             conflict_reported: false,
@@ -488,6 +491,9 @@ impl Lookup {
             wake(end);
         }
 
+        if until.is_none() {
+            self.settled.get_or_insert(self.replies.len());
+        }
         until.map_or(Step::Done, |until| Step::Wait { until })
     }
 
@@ -586,7 +592,7 @@ impl Lookup {
             let window = self.options.timeout.saturating_add(JITTER_INTERVAL);
             self.collect_until = Some(self.sent_at.saturating_add(window));
         }
-        if reply.truncated {
+        if reply.truncated && self.settled.is_none() {
             self.tcp.push(TcpQuery {
                 peer: reply.source,
                 state: TcpState::Waiting,
@@ -610,10 +616,12 @@ impl Lookup {
     }
 
     /// The replies that make up the result (RFC 4795 2.2): error replies are left out when there is a good one, and
-    /// when any of the rest has C set only those are returned.
+    /// when any of the rest has C set only those are returned. A reply taken in after [`Lookup::step`] first returned
+    /// [`Step::Done`] is not part of the result: it is kept for [`Lookup::conflict`] only (RFC 4795 2.7).
     #[must_use]
     pub fn answering(&self) -> Vec<&Reply> {
-        let mut chosen: Vec<&Reply> = self.replies.iter().collect();
+        let settled = self.settled.unwrap_or(self.replies.len());
+        let mut chosen: Vec<&Reply> = self.replies.iter().take(settled).collect();
         if chosen.iter().any(|r| r.rcode == Rcode::NOERROR) {
             chosen.retain(|r| r.rcode == Rcode::NOERROR);
         }
@@ -650,6 +658,10 @@ impl Lookup {
         }
         let mut records: Vec<Record> = Vec::new();
         for record in self.replies.iter().flat_map(|r| &r.message.answers) {
+            // No more than this can fit the query, and the bound keeps the duplicate check linear in the replies.
+            if records.len() == MAX_QUERY_LEN / 11 {
+                break;
+            }
             if record.rtype() != Type::OPT && !records.contains(record) {
                 records.push(record.clone());
             }

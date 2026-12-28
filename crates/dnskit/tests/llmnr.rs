@@ -536,6 +536,19 @@ mod module {
     }
 
     #[test]
+    fn accept_a_reply_after_done_counts_for_conflicts_and_leaves_the_answer() {
+        let mut l = lookup();
+        send_at(&mut l, 0);
+        assert_eq!(l.receive(peer(1), Transport::Udp, &reply(1)), Ok(()));
+        assert_eq!(l.step(ms(10), Jitter::ZERO), Step::Done);
+        let late = flagged(2, |h| (h.aa, h.tc) = (true, true));
+        assert_eq!(l.receive(peer(2), Transport::Udp, &late), Ok(()));
+        assert!(l.conflict());
+        assert_eq!(l.answers(), [&a(1)]);
+        assert_eq!(l.step(ms(9000), Jitter::ZERO), Step::Done, "no TCP retry");
+    }
+
+    #[test]
     fn accept_sees_no_conflict_among_replies_that_all_have_c_set() {
         let mut l = lookup();
         send_at(&mut l, 0);
