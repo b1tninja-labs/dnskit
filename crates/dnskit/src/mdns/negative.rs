@@ -1,7 +1,7 @@
 //! Negative answers: the restricted form of the NSEC record that RFC 6762 6.1 has a querier parse.
 
 use super::Provenance;
-use super::engine::Bounded;
+use super::engine::{Bounded, sourced};
 use crate::wire::{Name, Rdata, Record, Ttl, Type};
 
 /// The longest bitmap of the one block read.
@@ -18,6 +18,8 @@ pub struct Negative {
     ttl: Ttl,
     provenance: Provenance,
 }
+
+sourced!(Negative);
 
 impl Negative {
     /// Read `record` as the restricted form: one block, number 0, of 1 to 32 octets. `None` for any other record,

@@ -3,9 +3,12 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use super::engine::{self, Bounded, Engine};
+use super::engine::{self, Bounded, Engine, sourced};
 use super::{Accepted, Datagram, Error, Ignore, Link, Negative, Options, Outgoing, Provenance};
-use crate::wire::{Name, Record, Type};
+use crate::wire::{Name, Rdata, Record, Type};
+
+/// The most names a chain of CNAME records is followed through, the one asked for included.
+const MAX_ALIASES: usize = 8;
 
 /// A record and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +18,8 @@ pub struct Found {
     /// Where it came from.
     pub provenance: Provenance,
 }
+
+sourced!(Found);
 
 /// A one-shot query for the records of a name, such as the addresses of `host.local` (RFC 6762 5.1).
 pub struct OneShot {
@@ -29,10 +34,10 @@ impl OneShot {
     /// Prepare the query. Nothing is sent until [`OneShot::start`].
     ///
     /// # Errors
-    /// [`Error::NotLinkLocal`] for a name that multicast DNS does not serve, [`Error::InvalidQtype`] for 0, OPT, TKEY,
-    /// TSIG, IXFR and AXFR.
+    /// [`Error::NotLinkLocal`] for a name that multicast DNS does not serve, [`Error::NotUtf8`] for a label that is not
+    /// UTF-8, [`Error::InvalidQtype`] for 0, OPT, TKEY, TSIG, IXFR and AXFR.
     pub fn new(name: Name, qtype: Type, options: Options) -> Result<Self, Error> {
-        engine::link_local(&name)?;
+        engine::askable(&name)?;
         if matches!(qtype.0, 0 | 41 | 249..=252) {
             return Err(Error::InvalidQtype(qtype));
         }
@@ -78,7 +83,36 @@ impl OneShot {
         Ok(())
     }
 
+    /// The name asked for and, when a CNAME record was not what was asked for, the targets the CNAME records heard on
+    /// `interface` lead to, those in `records` included.
+    fn aliases(&self, records: &[Record], interface: u32) -> Vec<Name> {
+        let mut names = vec![self.name.clone()];
+        if self.qtype == Type::CNAME {
+            return names;
+        }
+        let mut at = 0;
+        while let Some(owner) = names.get(at).cloned() {
+            let heard = self
+                .found
+                .items
+                .iter()
+                .filter(|f| f.provenance.interface == interface)
+                .map(|f| &f.record);
+            for record in heard.chain(records.iter().filter(|r| r.ttl.get() != 0)) {
+                if let Rdata::Cname(target) = &record.rdata {
+                    if record.name == owner && names.len() < MAX_ALIASES && !names.contains(target)
+                    {
+                        names.push(target.clone());
+                    }
+                }
+            }
+            at += 1;
+        }
+        names
+    }
+
     fn take(&mut self, records: &[Record], provenance: Provenance) {
+        let names = self.aliases(records, provenance.interface);
         for record in records {
             if record.name == self.name {
                 if let Some(negative) = Negative::read(record, provenance) {
@@ -88,20 +122,28 @@ impl OneShot {
             let wanted = self.qtype == Type::ANY
                 || record.rtype() == self.qtype
                 || record.rtype() == Type::CNAME;
-            if record.name != self.name || !wanted {
+            let withdrawn = record.ttl.get() == 0;
+            // A goodbye is read whatever it is for: the CNAME that led there may be gone already.
+            if !wanted || !(withdrawn || names.contains(&record.name)) {
                 continue;
             }
             let found = Found {
                 record: record.clone(),
                 provenance,
             };
-            self.found.update(found, record.ttl.get() == 0, |a, b| {
-                a.provenance.interface == b.provenance.interface && a.record.rdata == b.record.rdata
+            self.found.update(found, withdrawn, |a, b| {
+                a.provenance.interface == b.provenance.interface
+                    && a.record.name == b.record.name
+                    && a.record.rdata == b.record.rdata
             });
         }
     }
 
     /// What was found, in the order it arrived. The same data from a second sender is listed once, under the first.
+    /// Unless CNAME was asked for, the records at the target of a CNAME are listed too, under the target's name.
+    ///
+    /// A goodbye (RFC 6762 10.1) takes back only what its own sender said. When the list is full, a sender that holds
+    /// less of it than another takes a place from that other.
     #[must_use]
     pub fn records(&self) -> &[Found] {
         &self.found.items

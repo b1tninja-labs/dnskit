@@ -4,12 +4,14 @@ use core::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use super::engine::{self, Bounded, Engine};
+use super::engine::{self, Bounded, Engine, sourced};
 use super::{Accepted, Datagram, Error, Ignore, Link, Negative, Options, Outgoing, Provenance};
 use crate::wire::{Name, Rdata, Record, Type};
 
-/// The most hosts whose addresses [`Resolve::follow_up`] asks for.
-const MAX_HOSTS_ASKED: usize = 16;
+/// The most address queries [`Resolve::follow_up`] makes between two calls of [`Resolve::start`].
+const MAX_ADDRESS_QUERIES: usize = 32;
+/// The most of them for the SRV records of one sender.
+const MAX_QUERIES_PER_SENDER: usize = 8;
 /// The most TXT records [`Resolve`] keeps.
 const MAX_TEXTS: usize = 16;
 
@@ -130,10 +132,11 @@ impl Browse {
     /// Prepare the PTR query for `service` in `domain`. Nothing is sent until [`Browse::start`].
     ///
     /// # Errors
-    /// [`Error::NotLinkLocal`] for a domain multicast DNS does not serve, [`Error::Name`] for too long a name.
+    /// [`Error::NotLinkLocal`] for a domain multicast DNS does not serve, [`Error::NotUtf8`] for a label that is not
+    /// UTF-8, [`Error::Name`] for too long a name.
     pub fn new(service: &ServiceType, domain: &Name, options: Options) -> Result<Self, Error> {
         let name = service.in_domain(domain)?;
-        engine::link_local(&name)?;
+        engine::askable(&name)?;
         let mut engine = Engine::new(options);
         engine.add(name.clone(), Type::PTR);
         let found = Bounded::new(engine.max_results());
@@ -193,6 +196,9 @@ impl Browse {
     }
 
     /// The instances, each once for each interface, in the order first heard of.
+    ///
+    /// A goodbye (RFC 6762 10.1) takes back only what its own sender said. When the list is full, a sender that holds
+    /// less of it than another takes a place from that other.
     #[must_use]
     pub fn instances(&self) -> &[Instance] {
         &self.found.items
@@ -249,7 +255,8 @@ pub struct Resolve {
     texts: Bounded<Text>,
     addresses: Bounded<Address>,
     negatives: Bounded<Negative>,
-    hosts_asked: usize,
+    /// The sender charged for each address query since the last start.
+    queried_for: Vec<(IpAddr, u32)>,
 }
 
 impl Resolve {
@@ -257,12 +264,12 @@ impl Resolve {
     ///
     /// # Errors
     /// [`Error::Instance`] for a name of one label or none, [`Error::NotLinkLocal`] for a name multicast DNS does not
-    /// serve.
+    /// serve, [`Error::NotUtf8`] for a label that is not UTF-8.
     pub fn new(name: &Name, options: Options) -> Result<Self, Error> {
         if name.labels().nth(1).is_none() {
             return Err(Error::Instance);
         }
-        engine::link_local(name)?;
+        engine::askable(name)?;
         let mut engine = Engine::new(options);
         engine.add(name.clone(), Type::SRV);
         engine.add(name.clone(), Type::TXT);
@@ -274,54 +281,72 @@ impl Resolve {
             texts: Bounded::new(max.min(MAX_TEXTS)),
             addresses: Bounded::new(max),
             negatives: Bounded::new(max),
-            hosts_asked: 0,
+            queried_for: Vec::new(),
         })
     }
 
-    /// The SRV and TXT queries for each link. Calling it again sends those two again.
+    /// The SRV and TXT queries for each link. Calling it again sends those two again, and lets
+    /// [`Resolve::follow_up`] make as many queries again.
     pub fn start(&mut self, links: &[Link], now: Duration) -> Vec<Outgoing> {
+        self.queried_for.clear();
         let mut out = self.engine.send(0, links, now);
         out.extend(self.engine.send(1, links, now));
         out
     }
 
     /// The A and AAAA queries for targets whose addresses no reply has given or denied ([`Resolve::negatives`]), each
-    /// once. Call it after taking in replies and send what it returns; give the additional records of other replies
+    /// once. Only the sender of an SRV record can say so for its target: what another host claims does not stop the
+    /// query. The number of queries is bounded, and the records of one sender get a part of it only. Call it after taking in replies and send what it returns; give the additional records of other replies
     /// the time to arrive first.
     ///
     /// A target outside the link-local domains is not asked about over multicast: resolve it with
     /// [`crate::client::stub`].
     pub fn follow_up(&mut self, now: Duration) -> Vec<Outgoing> {
         let mut out = Vec::new();
-        for server in &self.servers.items {
+        for (at, server) in self.servers.items.iter().enumerate() {
             let host = &server.target;
             let interface = server.provenance.interface;
-            if host.is_root() || engine::link_local(host).is_err() {
+            if host.is_root() || engine::askable(host).is_err() {
                 continue;
             }
             for qtype in [Type::A, Type::AAAA] {
-                let known = self.addresses.items.iter().any(|a| {
-                    a.provenance.interface == interface
-                        && a.host == *host
-                        && a.ip.is_ipv4() == (qtype == Type::A)
-                });
-                let denied = self.negatives.items.iter().any(|n| {
-                    n.provenance().interface == interface && n.name() == host && n.denies(qtype)
-                });
-                if known
-                    || denied
-                    || self.hosts_asked >= 2 * MAX_HOSTS_ASKED
-                    || self.engine.was_asked(host, qtype, interface)
-                {
+                if self.engine.was_asked(host, qtype, interface) {
                     continue;
+                }
+                // The first sender of the SRV record that has not answered this and has some of its share left.
+                let charged = self.servers.senders(at).find_map(|p| {
+                    let sender = (p.source.ip(), interface);
+                    let spent = self.queried_for.iter().filter(|&&q| q == sender).count();
+                    (spent < MAX_QUERIES_PER_SENDER && !self.answered(host, qtype, p))
+                        .then_some(sender)
+                });
+                let Some(sender) = charged else {
+                    continue;
+                };
+                if self.queried_for.len() >= MAX_ADDRESS_QUERIES {
+                    return out;
                 }
                 let links = self.engine.links_on(interface);
                 let index = self.engine.add(host.clone(), qtype);
                 out.extend(self.engine.send(index, &links, now));
-                self.hosts_asked += 1;
+                self.queried_for.push(sender);
             }
         }
         out
+    }
+
+    /// Whether the sender `by` has given an address of `host` of type `qtype`, or said it has none.
+    fn answered(&self, host: &Name, qtype: Type, by: Provenance) -> bool {
+        let by = |p: Provenance| p.source.ip() == by.source.ip() && p.interface == by.interface;
+        let known = self.addresses.items.iter().enumerate().any(|(at, a)| {
+            a.host == *host
+                && a.ip.is_ipv4() == (qtype == Type::A)
+                && self.addresses.senders(at).any(by)
+        });
+        known
+            || self.negatives.items.iter().enumerate().any(|(at, n)| {
+                n.name() == host && n.denies(qtype) && self.negatives.senders(at).any(by)
+            })
     }
 
     /// Take in a datagram.
@@ -388,8 +413,12 @@ impl Resolve {
             }
         }
         for record in records {
+            // A goodbye is read whatever it is for: the SRV record naming the host may be gone in the same message.
+            let withdrawn = record.ttl.get() == 0;
             if let Some(negative) = Negative::read(record, provenance) {
-                if negative.name() == &self.name || self.targets(&record.name, provenance.interface)
+                if withdrawn
+                    || negative.name() == &self.name
+                    || self.targets(&record.name, provenance.interface)
                 {
                     negative.keep(&mut self.negatives);
                 }
@@ -400,7 +429,7 @@ impl Resolve {
                 Rdata::Aaaa(a) => IpAddr::V6(*a),
                 _ => continue,
             };
-            if !self.targets(&record.name, provenance.interface) {
+            if !withdrawn && !self.targets(&record.name, provenance.interface) {
                 continue;
             }
             let address = Address {
@@ -408,12 +437,9 @@ impl Resolve {
                 ip,
                 provenance,
             };
-            self.addresses
-                .update(address, record.ttl.get() == 0, |a, b| {
-                    a.provenance.interface == b.provenance.interface
-                        && a.ip == b.ip
-                        && a.host == b.host
-                });
+            self.addresses.update(address, withdrawn, |a, b| {
+                a.provenance.interface == b.provenance.interface && a.ip == b.ip && a.host == b.host
+            });
         }
     }
 
@@ -457,10 +483,12 @@ impl Resolve {
             .saturating_add(self.negatives.dropped)
     }
 
-    /// Whether the only SRV record says the service is not available: its target is the root (RFC 2782).
+    /// Whether every SRV record says the service is not available: there is one, and no target but the root
+    /// (RFC 2782), on any interface.
     #[must_use]
     pub fn unavailable(&self) -> bool {
-        matches!(self.servers.items.as_slice(), [only] if only.target.is_root())
+        let servers = &self.servers.items;
+        !servers.is_empty() && servers.iter().all(|s| s.target.is_root())
     }
 
     /// The servers in the order to contact them (RFC 2782): by priority, lowest first, and within one priority drawn
@@ -498,6 +526,8 @@ impl Resolve {
     }
 }
 
+sourced!(Instance, Server, Text, Address, FoundType);
+
 /// A service type found by enumeration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundType {
@@ -518,11 +548,12 @@ impl Types {
     /// Prepare the PTR query for `_services._dns-sd._udp` in `domain`. Nothing is sent until [`Types::start`].
     ///
     /// # Errors
-    /// [`Error::NotLinkLocal`] for a domain multicast DNS does not serve, [`Error::Name`] for too long a name.
+    /// [`Error::NotLinkLocal`] for a domain multicast DNS does not serve, [`Error::NotUtf8`] for a label that is not
+    /// UTF-8, [`Error::Name`] for too long a name.
     pub fn new(domain: &Name, options: Options) -> Result<Self, Error> {
         let meta: [&[u8]; 3] = [b"_services", b"_dns-sd", b"_udp"];
         let name = Name::from_labels(meta.into_iter().chain(domain.labels()))?;
-        engine::link_local(&name)?;
+        engine::askable(&name)?;
         let mut engine = Engine::new(options);
         engine.add(name.clone(), Type::PTR);
         let found = Bounded::new(engine.max_results());

@@ -144,11 +144,13 @@ fn sd_browse() {
         vec![],
     );
     assert_eq!(browse.instances().len(), 3);
-    // A goodbye takes the instance out.
+    // A goodbye takes the instance out once everyone who said it has taken it back.
     let mut bye = ptr(owner, odd_name);
     bye.ttl = dnskit::wire::Ttl::from_wire(0);
     let bye = multicast(vec![bye], vec![]);
     records_accepted(browse.receive(&datagram(&bye, from(20), group4(), &[]), NOW));
+    assert_eq!(browse.instances().len(), 3);
+    records_accepted(browse.receive(&datagram(&bye, from(21), group4(), &[]), NOW));
     assert_eq!(browse.instances().len(), 2);
 
     assert!(Browse::new(&service(), &name("example.com"), Options::default()).is_err());

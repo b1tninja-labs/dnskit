@@ -328,6 +328,8 @@ pub enum Error {
     Service,
     /// Not a service instance name: it has no instance label before the rest.
     Instance,
+    /// A label is not UTF-8, which every name in multicast DNS is (RFC 6762 16).
+    NotUtf8,
     /// The labels do not make a name.
     Name(wire::Error),
 }
@@ -339,6 +341,7 @@ impl fmt::Display for Error {
             Self::InvalidQtype(t) => write!(f, "type {} cannot be queried", t.0),
             Self::Service => f.write_str("not a service type"),
             Self::Instance => f.write_str("not a service instance name"),
+            Self::NotUtf8 => f.write_str("a label is not UTF-8"),
             Self::Name(e) => write!(f, "{e}"),
         }
     }

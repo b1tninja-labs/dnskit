@@ -1,6 +1,8 @@
 //! What every lookup shares: the questions it has sent, the checks a message has to pass, and the bounded lists the
 //! results are kept in.
 
+use core::cmp::Reverse;
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr, SocketAddrV6};
 use std::time::Duration;
 
@@ -14,8 +16,12 @@ use crate::wire::{
     peek_question,
 };
 
-/// The most TCP retries outstanding at once in one lookup.
-const MAX_RETRIES: usize = 16;
+/// The most TCP retries one lookup asks for between two sends of a question, all peers together.
+const MAX_RETRIES: usize = 64;
+/// The most of them for one peer address.
+const MAX_RETRIES_PER_PEER: usize = 4;
+/// The most senders remembered for one result beside the first.
+const MAX_OTHER_SENDERS: usize = 7;
 
 /// A question and where and when it was last sent.
 struct Asked {
@@ -24,11 +30,18 @@ struct Asked {
     sent: Vec<(Link, Duration)>,
 }
 
+/// A TCP retry asked for. It stays after it is answered, so that the answer does not earn the peer another.
+struct Retry {
+    peer: IpAddr,
+    interface: u32,
+    question: usize,
+    answered: bool,
+}
+
 pub(super) struct Engine {
     options: Options,
     asked: Vec<Asked>,
-    /// TCP retries asked for: the peer, the interface and the question.
-    retries: Vec<(IpAddr, u32, usize)>,
+    retries: Vec<Retry>,
 }
 
 /// What passed the checks.
@@ -66,12 +79,14 @@ pub(super) fn records(message: Message) -> Vec<Record> {
         .collect()
 }
 
-/// Refuse a name that is not asked over multicast.
-pub(super) fn link_local(name: &Name) -> Result<(), Error> {
-    if SpecialUse::of(name) == Some(SpecialUse::Local) {
-        Ok(())
-    } else {
+/// Refuse a name that is not asked over multicast, or that is not UTF-8 (RFC 6762 16).
+pub(super) fn askable(name: &Name) -> Result<(), Error> {
+    if SpecialUse::of(name) != Some(SpecialUse::Local) {
         Err(Error::NotLinkLocal)
+    } else if name.labels().any(|l| core::str::from_utf8(l).is_err()) {
+        Err(Error::NotUtf8)
+    } else {
+        Ok(())
     }
 }
 
@@ -85,7 +100,13 @@ fn family(address: IpAddr) -> Family {
 
 /// The one place a received message is decoded. The lenient decoding of row `mdns.rdata` belongs here.
 fn decode(payload: &[u8]) -> Result<Message, Ignore> {
-    Message::decode_mdns(payload).map_err(Ignore::Malformed)
+    let message = Message::decode_mdns(payload).map_err(Ignore::Malformed)?;
+    // The header's four bits were checked already: an OPT record holds the upper eight (RFC 6762 18.11).
+    if message.rcode() == Rcode::NOERROR {
+        Ok(message)
+    } else {
+        Err(Ignore::Rcode)
+    }
 }
 
 /// QR, OPCODE and RCODE: a message that is not a successful response to a standard query is ignored.
@@ -115,8 +136,13 @@ impl Engine {
         self.options.max_results
     }
 
-    /// Add a question, to be sent by [`Engine::send`].
+    /// Add a question, to be sent by [`Engine::send`]. One already there is not added again, so that a reply finds
+    /// every link it was sent on.
     pub(super) fn add(&mut self, name: Name, qtype: Type) -> usize {
+        let same = |a: &Asked| a.qtype == qtype && a.name == name;
+        if let Some(index) = self.asked.iter().position(same) {
+            return index;
+        }
         self.asked.push(Asked {
             name,
             qtype,
@@ -171,7 +197,8 @@ impl Engine {
             return Vec::new();
         };
         // Asking again allows one more TCP retry for each peer.
-        self.retries.retain(|&(_, _, question)| question != index);
+        self.retries
+            .retain(|r| r.question != index || links.iter().all(|l| l.interface != r.interface));
         links
             .iter()
             .map(|&link| {
@@ -281,12 +308,24 @@ impl Engine {
 
     /// The TCP query that follows a truncated reply, once for each peer and question.
     fn retry(&mut self, index: usize, datagram: &Datagram<'_>) -> Result<Outgoing, Ignore> {
-        let key = (datagram.source.ip(), datagram.interface, index);
-        if self.retries.len() >= MAX_RETRIES || self.retries.contains(&key) {
+        let peer = datagram.source.ip();
+        let interface = datagram.interface;
+        let of_peer = self.retries.iter().filter(|r| r.peer == peer);
+        if self.retries.len() >= MAX_RETRIES
+            || of_peer.clone().count() >= MAX_RETRIES_PER_PEER
+            || of_peer
+                .clone()
+                .any(|r| r.interface == interface && r.question == index)
+        {
             return Err(Ignore::RetryPending);
         }
         let payload = self.payload(index).ok_or(Ignore::Unsolicited)?;
-        self.retries.push(key);
+        self.retries.push(Retry {
+            peer,
+            interface,
+            question: index,
+            answered: false,
+        });
         let mut destination = datagram.source;
         if let SocketAddr::V6(six) = &mut destination {
             if six.ip().is_unicast_link_local() && six.scope_id() == 0 {
@@ -312,11 +351,8 @@ impl Engine {
         if message.len() > usize::from(u16::MAX) {
             return Err(Ignore::TooLarge);
         }
-        if !self
-            .retries
-            .iter()
-            .any(|&(ip, on, _)| ip == peer.ip() && on == interface)
-        {
+        let waiting = |r: &Retry| !r.answered && r.peer == peer.ip() && r.interface == interface;
+        if !self.retries.iter().any(waiting) {
             return Err(Ignore::Unsolicited);
         }
         let header = check_header(message)?;
@@ -324,13 +360,13 @@ impl Engine {
         let index = self
             .matching(&header, &question)
             .ok_or(Ignore::Unsolicited)?;
-        let at = self
+        let retry = self
             .retries
-            .iter()
-            .position(|&r| r == (peer.ip(), interface, index))
+            .iter_mut()
+            .find(|r| waiting(r) && r.question == index)
             .ok_or(Ignore::Unsolicited)?;
         let response = decode(message)?;
-        self.retries.remove(at);
+        retry.answered = true;
         let provenance = Provenance {
             protocol: Protocol::Mdns,
             source: peer,
@@ -340,33 +376,127 @@ impl Engine {
     }
 }
 
-/// A list that never holds more than its limit.
+/// A result that says where it came from.
+pub(super) trait Sourced {
+    fn provenance(&self) -> Provenance;
+    fn set_provenance(&mut self, provenance: Provenance);
+}
+
+macro_rules! sourced {
+    ($($t:ty),+) => {$(
+        impl $crate::mdns::engine::Sourced for $t {
+            fn provenance(&self) -> $crate::mdns::Provenance {
+                self.provenance
+            }
+            fn set_provenance(&mut self, provenance: $crate::mdns::Provenance) {
+                self.provenance = provenance;
+            }
+        }
+    )+};
+}
+pub(super) use sourced;
+
+/// Who sent something: the address and the interface. The port is 5353 for every message taken in.
+fn sender(provenance: Provenance) -> (IpAddr, u32) {
+    (provenance.source.ip(), provenance.interface)
+}
+
+/// A list that never holds more than its limit, and that no one sender can keep the others out of.
+///
+/// An item is listed once, under the first sender of it. Later senders are remembered beside it: a goodbye takes back
+/// only what its own sender said (RFC 6762 10.1 has the owner of a record send it), and the item goes when no sender is
+/// left. A full list makes room for a sender that holds fewer items than another by dropping one of that other's.
 pub(super) struct Bounded<T> {
     pub(super) items: Vec<T>,
+    /// The other senders of each item, in step with `items`.
+    others: Vec<Vec<Provenance>>,
     limit: usize,
     pub(super) dropped: usize,
 }
 
-impl<T> Bounded<T> {
+impl<T: Sourced> Bounded<T> {
     pub(super) fn new(limit: usize) -> Self {
         Self {
             items: Vec::new(),
+            others: Vec::new(),
             limit,
             dropped: 0,
         }
     }
 
-    /// Add `item` unless `same` finds it there already; with `withdrawn` (a TTL of zero, RFC 6762 10.1) remove what
-    /// `same` finds instead.
+    /// Every sender of the item at `index`, the listed one first.
+    pub(super) fn senders(&self, index: usize) -> impl Iterator<Item = Provenance> + '_ {
+        let first = self.items.get(index).map(Sourced::provenance);
+        let others = self.others.get(index).into_iter().flatten().copied();
+        first.into_iter().chain(others)
+    }
+
+    /// Add `item` unless `same` finds it there already; with `withdrawn` (a TTL of zero, RFC 6762 10.1) take back
+    /// what the sender of `item` said of what `same` finds instead.
     pub(super) fn update(&mut self, item: T, withdrawn: bool, same: impl Fn(&T, &T) -> bool) {
+        let from = item.provenance();
         if withdrawn {
-            self.items.retain(|have| !same(have, &item));
-        } else if !self.items.iter().any(|have| same(have, &item)) {
-            if self.items.len() < self.limit {
-                self.items.push(item);
-            } else {
-                self.dropped = self.dropped.saturating_add(1);
+            self.withdraw(&item, same);
+        } else if let Some(at) = self.items.iter().position(|have| same(have, &item)) {
+            let known = self.senders(at).any(|p| sender(p) == sender(from));
+            if let Some(others) = self.others.get_mut(at) {
+                if !known && others.len() < MAX_OTHER_SENDERS {
+                    others.push(from);
+                }
             }
+        } else {
+            if self.items.len() >= self.limit {
+                self.dropped = self.dropped.saturating_add(1);
+                if !self.make_room(sender(from)) {
+                    return;
+                }
+            }
+            self.items.push(item);
+            self.others.push(Vec::new());
+        }
+    }
+
+    fn withdraw(&mut self, item: &T, same: impl Fn(&T, &T) -> bool) {
+        let from = sender(item.provenance());
+        let mut at = 0;
+        while let (Some(have), Some(others)) = (self.items.get_mut(at), self.others.get_mut(at)) {
+            if same(have, item) {
+                if sender(have.provenance()) != from {
+                    others.retain(|&p| sender(p) != from);
+                } else if others.is_empty() {
+                    self.items.remove(at);
+                    self.others.remove(at);
+                    continue;
+                } else {
+                    have.set_provenance(others.remove(0));
+                }
+            }
+            at += 1;
+        }
+    }
+
+    /// Drop one item of the sender that holds the most, when that leaves it no fewer than `newcomer` then has: of
+    /// those, one with the fewest other senders, the newest.
+    fn make_room(&mut self, newcomer: (IpAddr, u32)) -> bool {
+        let mut held: HashMap<(IpAddr, u32), usize> = HashMap::new();
+        for item in &self.items {
+            *held.entry(sender(item.provenance())).or_default() += 1;
+        }
+        let of = |item: &T| held.get(&sender(item.provenance())).copied().unwrap_or(0);
+        let victim = self
+            .items
+            .iter()
+            .zip(&self.others)
+            .enumerate()
+            .max_by_key(|&(at, (item, others))| (of(item), Reverse(others.len()), at));
+        let mine = held.get(&newcomer).copied().unwrap_or(0);
+        match victim {
+            Some((at, (item, _))) if of(item) > mine + 1 => {
+                self.items.remove(at);
+                self.others.remove(at);
+                true
+            }
+            _ => false,
         }
     }
 }
