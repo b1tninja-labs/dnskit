@@ -31,6 +31,7 @@ of the brief would assume:
 |---|---|---|
 | RFC 1034, RFC 1035 (STD 13) | the protocol | In primarysource, current, and **updated by about thirty later documents**. Sections 2.3.4, 3.2.2, 3.3.13, 3.3.14, 3.4.1, 4.1.1 to 4.1.4, 4.2, 4.2.1, 4.2.2 of 1035 and 4.3.2 of 1034 were read. Verified erratum 2130 on the TTL type; verified erratum 4740 on 1034 4.3.2 |
 | RFC 6891 | EDNS(0) | In primarysource, **Internet Standard (STD 75)**, obsoletes RFC 2671 and 2673. RFC 2671 and 2673 are obsolete: do not cite |
+| RFC 9471 | referrals and glue (rows `zone.delegation*`, `resp.referral`) | In primarysource, Proposed Standard, current, updates RFC 1034; sections read 2026-12-27 with those of RFC 2181, 4035 and 9499 listed in `docs/rfc-map.md` |
 | RFC 7766 | TCP | In primarysource; obsoletes RFC 5966; makes TCP a required part of a full implementation and of an authoritative server |
 | RFC 9619 | QDCOUNT | In primarysource; a 2024 update of RFC 1035 that a reader of RFC 1035 alone will miss |
 | RFC 9715, RFC 9267 | UDP size and parser anti-patterns | In primarysource, **Informational**: recommendations and a catalogue of failures, not requirements. The "pointer strictly earlier" rule is dnskit's design, justified by RFC 1035 4.1.4 ("prior occurance") and by the failures in RFC 9267 2 |

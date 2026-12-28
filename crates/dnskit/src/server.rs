@@ -22,6 +22,20 @@
 //! - **D9, TTL:** only 0 to 2147483647 is ever emitted (the zone loader refuses anything else).
 //! - **D10, wildcards:** opt-in per zone (see [`crate::zone`]); off by default. **D13:** zones come from the Rust API
 //!   or from [`crate::zone::text`].
+//! - **D21, delegation:** opt-in per zone (see [`crate::zone`]); off by default.
+//!
+//! # Referrals
+//!
+//! A name at or below a zone cut gets the cut's NS `RRset` in the authority section, AA clear and no answer, whatever
+//! the type, ANY included (RFC 1034 4.3.2 step 3b; RFC 2181 6.1). DS at the cut is the parent's and is answered with AA
+//! (RFC 4035 3.1.4.1). After a CNAME the reply keeps the CNAMEs and AA, which speaks for the first owner (RFC 9499 4).
+//! No DS is put in a referral: that is for security-aware servers (RFC 4035 3.1.4), and this one signs nothing.
+//!
+//! The additional section holds the name servers' A and AAAA records, each set from the authoritative data of a loaded
+//! zone where there is one and otherwise from the delegating zone. Glue for a name server at or below the cut is required
+//! (RFC 9471 3.1): if all of it does not fit, TC is set. Over UDP that includes the amplification cap, so a large
+//! delegation is a minimal reply with TC and the client retries over TCP. Glue for other name servers is optional
+//! (3.2): what does not fit is dropped with TC clear. Glue appears in no other reply.
 //!
 //! # Other rules recorded here
 //!
@@ -192,6 +206,8 @@ struct Body {
     aa: bool,
     answers: Vec<Vec<Record>>,
     authority: Vec<Vec<Record>>,
+    /// Additional `RRsets` without which the reply is incomplete (RFC 9471 3.1).
+    glue: Vec<Vec<Record>>,
     additional: Vec<Vec<Record>>,
 }
 
@@ -344,7 +360,7 @@ impl Responder {
         ) {
             return Body::rcode(Rcode::NOTIMP);
         }
-        if q.qtype == Type::ANY {
+        if q.qtype == Type::ANY && zone.delegation_for(&q.name).is_none() {
             return self.any_body(zone, &q.name);
         }
         self.chase(q)
@@ -416,6 +432,12 @@ impl Responder {
                     seen.push(target.clone());
                     owner = target.clone();
                 }
+                Lookup::Referral { zone, cut } => {
+                    // AA is about the first owner name (RFC 1035 4.1.1), which a CNAME before this was.
+                    body.aa = !body.answers.is_empty();
+                    self.referral(zone, cut, &mut body);
+                    return body;
+                }
                 Lookup::NoData(zone) => {
                     body.authority.push(vec![soa_record(zone)]);
                     return body;
@@ -431,8 +453,55 @@ impl Responder {
         body
     }
 
+    /// RFC 1034 4.3.2 step 3b: the delegation's NS `RRset` and whatever addresses are available for its name servers,
+    /// authoritative ones before glue. Those at or below the cut are required (RFC 9471 3.1).
+    fn referral(&self, zone: &Zone, cut: &Node, body: &mut Body) {
+        let Some(ns) = cut.rrset(Type::NS) else {
+            return;
+        };
+        body.authority.push(records(cut.name(), ns));
+        let mut done: BTreeSet<&Name> = BTreeSet::new();
+        for rd in ns.rdata() {
+            let Rdata::Ns(target) = rd else {
+                continue;
+            };
+            if !done.insert(target) || answered_by_rule(target) {
+                continue;
+            }
+            let authoritative = self.authoritative_node(target);
+            let held = zone.node(target);
+            // Below the cut, `delegation_for` finds this cut: it is the topmost on the way down.
+            let in_domain = zone
+                .delegation_for(target)
+                .is_some_and(|c| c.name() == cut.name());
+            let group = if in_domain {
+                &mut body.glue
+            } else {
+                &mut body.additional
+            };
+            for t in [Type::A, Type::AAAA] {
+                // Type by type, so that no glue is left out for want of an authoritative set of its type.
+                let set = authoritative
+                    .and_then(|n| n.rrset(t))
+                    .or_else(|| held.and_then(|n| n.rrset(t)));
+                if let Some(set) = set {
+                    group.push(records(target, set));
+                }
+            }
+        }
+    }
+
+    /// The node of `name` in the loaded zone that is authoritative for it: none for glue.
+    fn authoritative_node(&self, name: &Name) -> Option<&Node> {
+        let zone = self.zones.find_zone(name)?;
+        match zone.delegation_for(name) {
+            Some(_) => None,
+            None => zone.node(name),
+        }
+    }
+
     /// RFC 1034 4.3.2 step 6: A and AAAA of the targets of NS and MX answers, when they are loaded, and of SRV answers
-    /// (RFC 2782, "Target").
+    /// (RFC 2782, "Target"). Glue is not used: it is for referrals only (RFC 1034 4.2.1).
     fn additional_for(&self, rrset: &RrSet, body: &mut Body) {
         if !matches!(rrset.rtype(), Type::NS | Type::MX | Type::SRV) {
             return;
@@ -451,7 +520,7 @@ impl Responder {
             if !done.insert(target) || answered_by_rule(target) {
                 continue;
             }
-            let Some(node) = self.zones.find_zone(target).and_then(|z| z.node(target)) else {
+            let Some(node) = self.authoritative_node(target) else {
                 continue;
             };
             for t in [Type::A, Type::AAAA] {
@@ -475,6 +544,41 @@ impl Responder {
                 requested.min(usize::from(self.config.udp_cap))
             }
         }
+    }
+
+    /// Append to the additional section the longest prefix of `groups` with which the message still encodes within
+    /// `opts`, and give that encoding, or `None` when not even the first group fits.
+    ///
+    /// The sizes of prefixes only grow (compression refers backwards), so the prefix is found by bisection: O(log n)
+    /// encodes rather than one per group.
+    fn append_fitting(
+        &self,
+        frame: &Frame,
+        body: &mut Body,
+        mut groups: Vec<Vec<Record>>,
+        tc: bool,
+        opts: &EncodeOptions,
+    ) -> Option<Vec<u8>> {
+        let base = body.additional.len();
+        let mut bytes = None;
+        let mut fitting = 0usize;
+        let mut hi = groups.len();
+        while fitting < hi {
+            let mid = fitting + (hi - fitting).div_ceil(2);
+            body.additional.truncate(base);
+            body.additional.extend(groups.iter().take(mid).cloned());
+            match self.message(frame, body, tc).encode(opts) {
+                Ok(e) if e.complete => {
+                    fitting = mid;
+                    bytes = Some(e.bytes);
+                }
+                _ => hi = mid - 1,
+            }
+        }
+        body.additional.truncate(base);
+        groups.truncate(fitting);
+        body.additional.append(&mut groups);
+        bytes
     }
 
     fn message(&self, frame: &Frame, body: &Body, tc: bool) -> Message {
@@ -502,8 +606,9 @@ impl Responder {
         .to_record()
     }
 
-    /// Encode `body` within the size rules: whole `RRsets` only, TC when a required `RRset` was cut (RFC 2181 9), an
-    /// additional `RRset` that does not fit dropped without TC, and on UDP the amplification cap.
+    /// Encode `body` within the size rules: whole `RRsets` only, TC when a required `RRset` was cut (RFC 2181 9; RFC
+    /// 9471 3.1 for glue), an optional additional `RRset` that does not fit dropped without TC, and on UDP the
+    /// amplification cap.
     fn render(
         &self,
         frame: &Frame,
@@ -516,7 +621,8 @@ impl Responder {
             compress: true,
             max_size: Some(limit),
         };
-        let mut additional = std::mem::take(&mut body.additional);
+        let additional = std::mem::take(&mut body.additional);
+        let glue = std::mem::take(&mut body.glue);
         let mut tc = false;
         // Required part: answer, authority and the OPT. Shed whole RRsets from the end until it fits.
         let mut kept = loop {
@@ -531,6 +637,19 @@ impl Responder {
                 }
             }
         };
+        // Required glue, after what it serves. A reply already cut is to be asked again, so it goes without.
+        if !tc && !glue.is_empty() {
+            let wanted = glue.len();
+            if let Some(bytes) = self.append_fitting(frame, &mut body, glue, false, &opts) {
+                kept = bytes;
+            }
+            if body.additional.len() < wanted {
+                tc = true;
+                if let Ok(e) = self.message(frame, &body, tc).encode(&opts) {
+                    kept = e.bytes;
+                }
+            }
+        }
         // On UDP the amplification cap: so many times the request, on top of the smallest reply.
         let allowed = (ctx.transport == Transport::Udp).then(|| {
             req_len
@@ -544,23 +663,9 @@ impl Responder {
                 max_size: Some(allowed.map_or(limit, |a| a.min(limit))),
                 ..opts
             };
-            // The sizes of prefixes only grow (compression refers backwards), so the longest prefix of groups that
-            // fits is found by bisection: O(log n) encodes rather than one per group.
-            let mut fitting = 0usize;
-            let mut hi = additional.len();
-            while fitting < hi {
-                let mid = fitting + (hi - fitting).div_ceil(2);
-                body.additional = additional.iter().take(mid).cloned().collect();
-                match self.message(frame, &body, false).encode(&opts) {
-                    Ok(e) if e.complete => {
-                        fitting = mid;
-                        kept = e.bytes;
-                    }
-                    _ => hi = mid - 1,
-                }
+            if let Some(bytes) = self.append_fitting(frame, &mut body, additional, false, &opts) {
+                kept = bytes;
             }
-            additional.truncate(fitting);
-            body.additional = additional;
         }
         if allowed.is_some_and(|allowed| kept.len() > allowed) {
             return self.minimal(frame, &body, true);

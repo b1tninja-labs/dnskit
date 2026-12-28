@@ -1,8 +1,9 @@
 //! A subset of the RFC 1035 master-file format as zone input (row `zone.text`, owner decision D13).
 //!
 //! The text is turned into a [`Zone`] through [`Zone::builder`], so every rule of the model (apex SOA, CNAME
-//! exclusivity, TTL range, no delegation) is enforced by the same code as for the Rust API. This module only reads
-//! syntax, and refuses everything outside the subset with a line number.
+//! exclusivity, TTL range, what a delegation may hold) is enforced by the same code as for the Rust API. This module
+//! only reads syntax, and refuses everything outside the subset with a line number. Delegation is off unless
+//! [`parse_with`] switches it on; DS has no text of its own here and is written `TYPE43 \# ...`.
 //!
 //! # The subset
 //!
@@ -203,8 +204,9 @@ pub fn parse_with_origin(text: &[u8], origin: &Name) -> Result<Zone, TextError> 
 }
 
 /// Load a zone from master-file text into a builder the caller has configured, which is how text gets what only
-/// [`ZoneBuilder`] switches on: [`ZoneBuilder::enable_wildcards`], [`ZoneBuilder::allow_non_test_origin`]. `origin` is
-/// as for [`parse_with_origin`]; records `configure` adds are loaded with the text's.
+/// [`ZoneBuilder`] switches on: [`ZoneBuilder::enable_wildcards`], [`ZoneBuilder::enable_delegation`],
+/// [`ZoneBuilder::allow_non_test_origin`]. `origin` is as for [`parse_with_origin`]; records `configure` adds are loaded
+/// with the text's.
 ///
 /// ```
 /// use dnskit::zone::text::parse_with;

@@ -39,8 +39,11 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 ## What it is not
 
 The full table, with reasons, is in `PLAN.md`. In short, not built: recursion, forwarding and caching; DNSSEC;
-zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO in the library; DNS Cookies; delegation and referrals; an mDNS or LLMNR
+zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO in the library; DNS Cookies; an mDNS or LLMNR
 responder (querying is the `mdns` and `llmnr` features, off by default); dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
+
+A zone can delegate a subdomain to other name servers, which the responder then refers to with glue. Like wildcards it
+is off until asked for (`ZoneBuilder::enable_delegation`); see the `zone` module documentation.
 
 ## Usage
 

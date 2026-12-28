@@ -22,6 +22,7 @@ fn got(l: Lookup<'_>) -> Want {
         Lookup::NoData(_) => Want::NoData,
         Lookup::NxDomain(_) => Want::NxDomain,
         Lookup::OutOfZone => panic!("out of zone"),
+        Lookup::Referral { .. } => panic!("unexpected referral"),
     }
 }
 

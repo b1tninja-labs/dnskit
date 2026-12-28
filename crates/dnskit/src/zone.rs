@@ -1,5 +1,6 @@
 //! Static zones: the model, load-time validation and the pure lookup (rows `zone.model`, `zone.validate`,
-//! `zone.ttl.rrset`, `zone.ent`, `zone.wildcard`, `zone.lookup`, `zone.lab-domain`, `zone.ns-mx`).
+//! `zone.ttl.rrset`, `zone.ent`, `zone.wildcard`, `zone.lookup`, `zone.lab-domain`, `zone.ns-mx`,
+//! `zone.delegation`).
 //!
 //! A [`Zone`] is built once with a [`ZoneBuilder`] and is immutable afterwards. Owner names are held in an ordered map
 //! keyed on the ASCII case-folded wire form (RFC 4343) beside the name in the case it was loaded with, so a lookup
@@ -7,10 +8,34 @@
 //! ancestor of the query name (RFC 1034 4.3.2 step 2) and [`ZoneSet::lookup`] is a pure function from
 //! `(zones, QNAME, QTYPE, QCLASS)` to a [`Lookup`].
 //!
-//! Scope of v1: class IN only, one SOA at the apex, no delegation (an NS `RRset` below the apex is refused), and
-//! wildcard synthesis only on request (owner decision D10, row `zone.wildcard`, RFC 4592): without
-//! [`ZoneBuilder::enable_wildcards`] a `*` label is an ordinary label and earns a [`ZoneWarningKind::WildcardLabel`].
-//! Master-file text is parsed by [`text`] (a subset, owner decision D13); text turns wildcards on through [`text::parse_with`].
+//! Scope: class IN only, one SOA at the apex, delegation and wildcard synthesis only on request. Without
+//! [`ZoneBuilder::enable_wildcards`] a `*` label is an ordinary label and earns a [`ZoneWarningKind::WildcardLabel`]
+//! (owner decision D10, row `zone.wildcard`, RFC 4592). Master-file text is parsed by [`text`] (a subset, owner decision
+//! D13); text turns either switch on through [`text::parse_with`].
+//!
+//! # Delegation
+//!
+//! Without [`ZoneBuilder::enable_delegation`] an NS `RRset` below the apex is refused. With it (owner decision D21) such
+//! a set is a **zone cut** (RFC 1034 4.2.1, RFC 2181 6): the names at and below the cut belong to the child zone, and
+//! [`ZoneSet::lookup`] refers to its name servers ([`Lookup::Referral`]) instead of answering them. The exception is DS
+//! at the cut itself, which is the parent's (RFC 4035 3.1.4.1).
+//!
+//! What a delegating zone may hold, anything else being refused at load:
+//!
+//! | Where | Types | |
+//! |---|---|---|
+//! | at a cut | NS | the delegation |
+//! | at a cut | DS (type 43, as opaque RDATA) | authoritative in the parent (RFC 4035 2.6) |
+//! | at or below a cut | A, AAAA | glue: sent only in a referral, never as an answer (RFC 1034 4.2.1) |
+//!
+//! DS anywhere else is refused (RFC 4035 2.4: never at an apex, and it belongs to a delegation), as are NS below a cut
+//! (the child's own delegation) and, with wildcards on, NS at a wildcard owner (left undefined by RFC 4592 4.2). The
+//! strictness is RFC 1035 5.2: what lies outside the authoritative nodes should be glue, and a mistake suppresses the load.
+//!
+//! [`Zone::node`] and [`Zone::nodes`] show everything that was loaded, glue included; [`Zone::delegation_for`] says
+//! whether a name is the zone's own.
+//!
+//! # Lab names
 //!
 //! Lab names live under the reserved `.test` TLD (RFC 2606 2; RFC 6761 6.2). That is a convention enforced as a
 //! warning only: [`ZoneWarningKind::OriginOutsideTestTld`], silenced by [`ZoneBuilder::allow_non_test_origin`], which
@@ -51,6 +76,12 @@ pub const MAX_RRSET_WIRE_LEN: usize = 65535 - 2048;
 /// load limit can name far more through deep owners, and each node costs memory in the zone.
 pub const MAX_NODES: usize = 131_072;
 
+/// DS (RFC 4034 5). The codec has no structure for it: it is opaque RDATA.
+const DS: Type = Type(43);
+
+/// The most labels a name has, the root included (255 octets of one-octet labels and the root octet).
+const MAX_LABELS: usize = 128;
+
 /// Offsets in a folded wire name at which a label (or the root octet) starts.
 fn label_starts(wire: &[u8]) -> impl Iterator<Item = usize> + '_ {
     let mut pos = Some(0usize);
@@ -64,6 +95,16 @@ fn label_starts(wire: &[u8]) -> impl Iterator<Item = usize> + '_ {
         };
         Some(p)
     })
+}
+
+/// [`label_starts`] as a slice, so the suffixes can be walked from the shortest up.
+fn starts_of<'a>(wire: &[u8], buf: &'a mut [usize; MAX_LABELS]) -> &'a [usize] {
+    let mut len = 0;
+    for (slot, start) in buf.iter_mut().zip(label_starts(wire)) {
+        *slot = start;
+        len += 1;
+    }
+    buf.get(..len).unwrap_or_default()
 }
 
 /// Whether the folded name `wire` is `suffix` or lies below it, compared on label boundaries.
@@ -143,6 +184,7 @@ pub struct Zone {
     nodes: BTreeMap<Vec<u8>, Node>,
     warnings: Vec<ZoneWarning>,
     wildcards: bool,
+    delegation: bool,
 }
 
 impl Zone {
@@ -189,6 +231,44 @@ impl Zone {
         self.wildcards
     }
 
+    /// Whether delegation was switched on with [`ZoneBuilder::enable_delegation`].
+    #[must_use]
+    pub const fn delegation_enabled(&self) -> bool {
+        self.delegation
+    }
+
+    /// The zone cut that `name` is at or below: the node that holds the delegating NS `RRset`. When it is `Some`, this
+    /// zone is not authoritative for `name` (but for DS at the cut itself, RFC 4035 3.1.4.1). `None` when delegation is
+    /// off, when `name` is the zone's own, and when it is outside the zone.
+    #[must_use]
+    pub fn delegation_for(&self, name: &Name) -> Option<&Node> {
+        let mut buf = [0u8; MAX_NAME_LEN];
+        self.cut_above(fold(name, &mut buf))
+    }
+
+    /// [`Zone::delegation_for`] on a folded name.
+    fn cut_above(&self, folded: &[u8]) -> Option<&Node> {
+        if !self.delegation {
+            return None;
+        }
+        let mut obuf = [0u8; MAX_NAME_LEN];
+        let origin = fold(&self.origin, &mut obuf);
+        let mut sbuf = [0usize; MAX_LABELS];
+        let starts = starts_of(folded, &mut sbuf);
+        let apex = starts
+            .iter()
+            .position(|&p| folded.get(p..) == Some(origin))?;
+        // From just below the apex towards `name`, so the first cut met is the one that counts. Every ancestor of a
+        // loaded name has a node, so the walk ends at the first that has none.
+        for &p in starts.get(..apex)?.iter().rev() {
+            let node = self.nodes.get(folded.get(p..)?)?;
+            if node.sets.contains_key(&Type::NS) {
+                return Some(node);
+            }
+        }
+        None
+    }
+
     /// The closest encloser of `name` (RFC 4592 3.3.1): the existing node with the most labels in common with `name`,
     /// counted from the root, which is `name` itself when it exists. `None` when `name` is outside this zone. It may
     /// be an empty non-terminal or a wildcard owner itself.
@@ -201,10 +281,11 @@ impl Zone {
 
     /// The source of synthesis for a `name` that does not exist (RFC 4592 3.3.1): the node `*.<closest encloser>`,
     /// if it exists, possibly as an empty non-terminal (RFC 4592 4.9). There is no search for another wildcard. `None`
-    /// when wildcards are off, when `name` exists, or when the closest encloser has no `*` child.
+    /// when wildcards are off, when `name` exists, when the closest encloser has no `*` child, or when `name` is below a
+    /// zone cut and so is not this zone's to synthesise.
     #[must_use]
     pub fn source_of_synthesis(&self, name: &Name) -> Option<&Node> {
-        if !self.wildcards || self.node(name).is_some() {
+        if !self.wildcards || self.node(name).is_some() || self.delegation_for(name).is_some() {
             return None;
         }
         let encloser = self.closest_encloser(name)?;
@@ -247,8 +328,20 @@ pub enum ZoneErrorKind {
     MultipleCname,
     /// The owner is not at or below the origin.
     OutOfZone,
-    /// An NS `RRset` below the apex: delegation is not served in v1.
+    /// An NS `RRset` below the apex of a zone built without [`ZoneBuilder::enable_delegation`].
     DelegationNotSupported,
+    /// A type other than NS, DS, A and AAAA at a zone cut (RFC 2181 6.1; RFC 4035 2.6).
+    DataAtDelegation,
+    /// A type other than A and AAAA below a zone cut, where only glue belongs (RFC 1034 4.2.1; RFC 1035 5.2). A cut
+    /// below a cut is one: it is the child zone's delegation.
+    DataBelowDelegation,
+    /// A DS `RRset` that is not at a zone cut of a delegating zone (RFC 4035 2.4).
+    DsNotAtDelegation,
+    /// An NS `RRset` at a wildcard owner of a zone with wildcards and delegation (undefined, RFC 4592 4.2).
+    WildcardDelegation,
+    /// The referral for a zone cut, its NS `RRset` with the addresses of the name servers at or below the cut, exceeds
+    /// [`MAX_RRSET_WIRE_LEN`]. RFC 9471 3.1 has such a reply truncated, and over TCP there is no retry.
+    ReferralTooLarge,
     /// A TTL above 2147483647 (RFC 2181 8).
     TtlOutOfRange(u32),
     /// Two records of one `RRset` carry different TTLs (RFC 2181 5.2).
@@ -294,6 +387,19 @@ impl fmt::Display for ZoneErrorKind {
             Self::OutOfZone => f.write_str("the name is not in the zone"),
             Self::DelegationNotSupported => {
                 f.write_str("NS records below the zone origin (a delegation) are not supported")
+            }
+            Self::DataAtDelegation => {
+                f.write_str("a delegation point can only hold NS, DS and address records")
+            }
+            Self::DataBelowDelegation => {
+                f.write_str("only address records (glue) can be below a delegation point")
+            }
+            Self::DsNotAtDelegation => {
+                f.write_str("a DS record is only allowed at a delegation point")
+            }
+            Self::WildcardDelegation => f.write_str("a wildcard name cannot be a delegation point"),
+            Self::ReferralTooLarge => {
+                f.write_str("the referral with its glue does not fit in one TCP message")
             }
             Self::TtlOutOfRange(ttl) => write!(f, "the TTL {ttl} is above {}", Ttl::MAX),
             Self::TtlMismatch { existing, found } => write!(
@@ -365,6 +471,7 @@ pub struct ZoneBuilder {
     records: Vec<(Name, u32, Rdata)>,
     non_test_reason: Option<String>,
     wildcards: bool,
+    delegation: bool,
 }
 
 impl ZoneBuilder {
@@ -376,7 +483,17 @@ impl ZoneBuilder {
             records: Vec::new(),
             non_test_reason: None,
             wildcards: false,
+            delegation: false,
         }
+    }
+
+    /// Opt in to delegation (owner decision D21): an NS `RRset` below the apex is a zone cut, and address records at or
+    /// below it are glue. See [the module documentation](crate::zone#delegation) for what else may be there. Without
+    /// this call such an NS `RRset` is refused and DS is an opaque type like any other.
+    #[must_use]
+    pub const fn enable_delegation(mut self) -> Self {
+        self.delegation = true;
+        self
     }
 
     /// Opt in to wildcard synthesis (RFC 4592; owner decision D10). A name whose leftmost label is `*` becomes a
@@ -427,6 +544,7 @@ impl ZoneBuilder {
             records,
             non_test_reason,
             wildcards,
+            delegation,
         } = self;
         let mut obuf = [0u8; MAX_NAME_LEN];
         let origin_key = fold(&origin, &mut obuf).to_vec();
@@ -442,7 +560,7 @@ impl ZoneBuilder {
             check_rdata(&rdata).map_err(err)?;
             let mut kbuf = [0u8; MAX_NAME_LEN];
             let key = fold(&owner, &mut kbuf).to_vec();
-            if let Some(kind) = misplaced(&key, &origin_key, rtype) {
+            if let Some(kind) = misplaced(&key, &origin_key, rtype, delegation, wildcards) {
                 return Err(err(kind));
             }
             if !nodes.contains_key(&key) {
@@ -511,29 +629,115 @@ impl ZoneBuilder {
         }
         add_empty_non_terminals(&origin, &mut nodes).map_err(locate)?;
         let warnings = collect_warnings(&origin, owner_warnings, non_test_reason.is_some());
-        Ok(warn_about_targets(Zone {
+        let zone = Zone {
             origin,
             soa,
             soa_ttl,
             nodes,
             warnings,
             wildcards,
-        }))
+            delegation,
+        };
+        if delegation {
+            check_delegations(&zone).map_err(locate)?;
+        }
+        Ok(warn_about_targets(zone))
     }
 }
 
 /// Why a record of `rtype` cannot be at the folded owner `key` of a zone whose folded origin is `origin_key`.
-fn misplaced(key: &[u8], origin_key: &[u8], rtype: Type) -> Option<ZoneErrorKind> {
+fn misplaced(
+    key: &[u8],
+    origin_key: &[u8],
+    rtype: Type,
+    delegation: bool,
+    wildcards: bool,
+) -> Option<ZoneErrorKind> {
     let apex = key == origin_key;
     if !is_at_or_below(key, origin_key) {
         Some(ZoneErrorKind::OutOfZone)
     } else if rtype == Type::SOA && !apex {
         Some(ZoneErrorKind::SoaNotAtApex)
-    } else if rtype == Type::NS && !apex {
+    } else if rtype == Type::NS && !apex && !delegation {
         Some(ZoneErrorKind::DelegationNotSupported)
+    } else if rtype == Type::NS && !apex && wildcards && key.starts_with(b"\x01*") {
+        Some(ZoneErrorKind::WildcardDelegation)
     } else {
         None
     }
+}
+
+/// What a delegating zone holds at and below its cuts, and where its DS records are (see the module documentation).
+fn check_delegations(zone: &Zone) -> Result<(), ZoneError> {
+    for (key, node) in &zone.nodes {
+        let refuse = |rtype, kind| Err(ZoneError::new(node.name.clone(), rtype, kind));
+        let cut = zone.cut_above(key);
+        let at_cut = cut.is_some_and(|c| c.name == node.name);
+        for &rtype in node.sets.keys() {
+            let address = matches!(rtype, Type::A | Type::AAAA);
+            match cut {
+                Some(_) if at_cut && (address || rtype == Type::NS || rtype == DS) => {}
+                Some(_) if at_cut => return refuse(rtype, ZoneErrorKind::DataAtDelegation),
+                Some(_) if !address => return refuse(rtype, ZoneErrorKind::DataBelowDelegation),
+                None if rtype == DS => return refuse(rtype, ZoneErrorKind::DsNotAtDelegation),
+                Some(_) | None => {}
+            }
+        }
+        if at_cut && !referral_fits(zone, node) {
+            return refuse(Type::NS, ZoneErrorKind::ReferralTooLarge);
+        }
+    }
+    Ok(())
+}
+
+/// The name servers an NS `RRset` names, each once.
+fn name_servers(set: &RrSet) -> BTreeSet<&Name> {
+    set.rdata
+        .iter()
+        .filter_map(|rd| match rd {
+            Rdata::Ns(target) => Some(target),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the NS `RRset` of `cut` and the glue that must go with it (RFC 9471 3.1) fit one message.
+fn referral_fits(zone: &Zone, cut: &Node) -> bool {
+    let Some(ns) = cut.sets.get(&Type::NS) else {
+        return true;
+    };
+    let records = |owner: &Name, set: &RrSet| -> Vec<Record> {
+        set.rdata
+            .iter()
+            .map(|rd| Record {
+                name: owner.clone(),
+                class: Class::IN,
+                ttl: set.ttl,
+                rdata: rd.clone(),
+            })
+            .collect()
+    };
+    let mut cbuf = [0u8; MAX_NAME_LEN];
+    let cut_key = fold(&cut.name, &mut cbuf);
+    let mut glue = Vec::new();
+    for target in name_servers(ns) {
+        let mut tbuf = [0u8; MAX_NAME_LEN];
+        if !is_at_or_below(fold(target, &mut tbuf), cut_key) {
+            continue;
+        }
+        if let Some(node) = zone.node(target) {
+            for t in [Type::A, Type::AAAA] {
+                if let Some(set) = node.sets.get(&t) {
+                    glue.extend(records(target, set));
+                }
+            }
+        }
+    }
+    fits_in_a_message(&Message {
+        authority: records(&cut.name, ns),
+        additional: glue,
+        ..Message::default()
+    })
 }
 
 /// The coarse key of each record's RDATA in one `RRset`, to the positions in the set that share it.
@@ -605,6 +809,11 @@ fn fits_one_message(owner: &Name, set: &RrSet) -> bool {
             .collect(),
         ..Message::default()
     };
+    fits_in_a_message(&msg)
+}
+
+/// Whether `msg` encodes within [`MAX_RRSET_WIRE_LEN`].
+fn fits_in_a_message(msg: &Message) -> bool {
     [false, true].into_iter().any(|compress| {
         let opts = EncodeOptions {
             compress,
@@ -798,6 +1007,14 @@ fn warn_about_targets(mut zone: Zone) -> Zone {
                 {
                     continue;
                 }
+                // Below a cut the zone holds glue at most. It owes it for a delegation's own name servers (RFC 1035
+                // 5.2); for any other target the child zone knows and this one does not.
+                if zone
+                    .delegation_for(target)
+                    .is_some_and(|cut| set.rtype != Type::NS || cut.name != node.name)
+                {
+                    continue;
+                }
                 let found = zone
                     .node(target)
                     .or_else(|| zone.source_of_synthesis(target));
@@ -846,6 +1063,15 @@ impl std::error::Error for DuplicateOrigin {}
 pub enum Lookup<'a> {
     /// No loaded zone of this class holds the name.
     OutOfZone,
+    /// The name is at or below a zone cut of `zone`, which is not authoritative for it (RFC 1034 4.3.2 step 3b). DS at
+    /// the cut itself is not referred: it is [`Lookup::Answer`] or [`Lookup::NoData`].
+    Referral {
+        /// The delegating zone.
+        zone: &'a Zone,
+        /// The cut: its name, its NS `RRset` and, if the child is signed, its DS `RRset`. The addresses of the name
+        /// servers, glue or not, are under [`Zone::node`].
+        cut: &'a Node,
+    },
     /// The name does not exist in `zone`.
     NxDomain(&'a Zone),
     /// The name exists (possibly as an empty non-terminal) but has no `RRset` of the type and no CNAME.
@@ -923,13 +1149,50 @@ impl ZoneSet {
         self.zones.values().map(|zone| &**zone)
     }
 
-    /// The zone whose origin is the nearest ancestor of `name` (or the name itself).
+    /// The zone that answers for `name`: the one whose origin is the nearest ancestor of `name` (or the name itself),
+    /// except that a zone with delegation enabled keeps every name it has not delegated. A zone loaded below such a
+    /// zone is consulted only when its origin is at or below one of that zone's cuts; otherwise it is passed over.
+    ///
+    /// The cut may be above the origin, as when a grandparent and a grandchild are loaded and the zone between them is
+    /// not: the grandchild then answers, or its name servers would be referred back here for ever.
     #[must_use]
     pub fn find_zone(&self, name: &Name) -> Option<&Zone> {
         let mut buf = [0u8; MAX_NAME_LEN];
-        let folded = fold(name, &mut buf);
-        let zone = label_starts(folded).find_map(|p| self.zones.get(folded.get(p..)?));
-        zone.map(|zone| &**zone)
+        self.find_folded(fold(name, &mut buf))
+    }
+
+    /// [`ZoneSet::find_zone`] on a folded name.
+    fn find_folded(&self, folded: &[u8]) -> Option<&Zone> {
+        let mut sbuf = [0usize; MAX_LABELS];
+        let mut best: Option<&Zone> = None;
+        // From the root down, each zone judged by the one that would answer without it.
+        for &p in starts_of(folded, &mut sbuf).iter().rev() {
+            let origin = folded.get(p..)?;
+            let Some(zone) = self.zones.get(origin) else {
+                continue;
+            };
+            if best.is_some_and(|above| above.delegation && above.cut_above(origin).is_none()) {
+                continue;
+            }
+            best = Some(&**zone);
+        }
+        best
+    }
+
+    /// The zone that answers DS for the folded `name`, the origin of `child`. DS is on the parent's side of the cut
+    /// (RFC 4035 3.1.4.1), so a delegating zone above answers it; otherwise, as before delegation, the child does.
+    fn ds_zone<'a>(&'a self, folded: &[u8], child: &'a Zone) -> &'a Zone {
+        let mut obuf = [0u8; MAX_NAME_LEN];
+        if folded != fold(&child.origin, &mut obuf) {
+            return child;
+        }
+        folded
+            .first()
+            .filter(|&&len| len != 0)
+            .and_then(|&len| folded.get(1 + usize::from(len)..))
+            .and_then(|above| self.find_folded(above))
+            .filter(|above| above.delegation)
+            .unwrap_or(child)
     }
 
     /// RFC 1034 4.3.2 steps 2 and 3 for one name: no recursion, no CNAME following. Wildcards synthesise only in a
@@ -943,9 +1206,21 @@ impl ZoneSet {
         if qclass != Class::IN {
             return Lookup::OutOfZone;
         }
-        let Some(zone) = self.find_zone(qname) else {
+        let mut buf = [0u8; MAX_NAME_LEN];
+        let folded = fold(qname, &mut buf);
+        let Some(mut zone) = self.find_folded(folded) else {
             return Lookup::OutOfZone;
         };
+        if qtype == DS {
+            zone = self.ds_zone(folded, zone);
+        }
+        // RFC 1034 4.3.2 step 3b: a match that would leave the authoritative data is a referral.
+        if let Some(cut) = zone
+            .cut_above(folded)
+            .filter(|cut| !(qtype == DS && cut.name == *qname))
+        {
+            return Lookup::Referral { zone, cut };
+        }
         // RFC 1034 4.3.2 step 3c, RFC 4592 3.3: a name that does not exist is answered from its source of synthesis
         // when wildcards are on. The caller owns the owner name, which is always QNAME.
         let Some(node) = zone.node(qname).or_else(|| zone.source_of_synthesis(qname)) else {

@@ -236,6 +236,9 @@ The socket layer owns every item here; the example does only the ones marked.
   The example uses a thread per TCP connection and one UDP thread. There is no async runtime anywhere.
 - **Recursion, caching, zone transfer, dynamic update.** None. AXFR and IXFR are REFUSED.
 - **Reloading a zone.** `Responder` owns its `ZoneSet`; build a new `Responder` and swap it.
+- **Delegation.** Off unless a zone is built with `ZoneBuilder::enable_delegation`. A delegating zone decides which
+  zones loaded below it are consulted: only those a cut covers. Loading a zone for a name is not enough to serve it
+  under such a parent, and the parent's NS records do not have to name this server.
 
 ## Relation to DHCP option 6 (`int.dhcp-option6`)
 

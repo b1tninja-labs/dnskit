@@ -14,6 +14,16 @@ All notable changes to this project are recorded here. The format follows
   refuses a signature scheme that the key's type does not allow (`rsa_pss_rsae_*` with such a key).
 
 ### Added
+- Delegation below a zone's top, off unless asked for: `ZoneBuilder::enable_delegation`. An NS set below the apex is
+  then a zone cut, address records at or below it are glue, and the responder refers: AA clear, the NS set in
+  authority, glue in additional, TC when glue for a name server below the cut does not fit (RFC 9471). DS at a cut is
+  answered by the parent. `Zone::delegation_enabled` and `Zone::delegation_for` say what a zone does with a name.
+  Zone transfer, NOTIFY, UPDATE and signing are not built.
+- **Breaking:** `zone::Lookup` has a new variant, `Referral { zone, cut }`, and `zone::ZoneErrorKind` has
+  `DataAtDelegation`, `DataBelowDelegation`, `DsNotAtDelegation`, `WildcardDelegation` and `ReferralTooLarge`. A
+  `match` on either needs the new arms.
+- With delegation enabled on a zone, `ZoneSet::find_zone` and `lookup` consult a zone loaded below it only when one of
+  its cuts covers that zone's origin. Sets without delegation behave as before.
 - `ZoneSet::replace` and `ZoneSet::remove`, and `Responder::zones_mut`. A clone of a `ZoneSet` shares its zones, so
   swapping one zone in a copy of a `Responder` copies none of the others.
 - `zone::text::parse_with`, which loads text into a builder the caller configures, so a zone from text can have

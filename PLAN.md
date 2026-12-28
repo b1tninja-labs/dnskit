@@ -52,7 +52,8 @@ answer: it handles all of those cases.
   caches no responses, validates nothing and does not recurse.
 - **Static zone** (`dnskit::zone`): an in-memory set of zones built from a Rust API or, through `zone::text`, from a
   subset of the RFC 1035 master-file format, validated at load: one SOA at the apex, no CNAME beside other data, one TTL
-  per RRset, no data outside the zone, no delegation (zone cuts are rejected in v1), empty non-terminals understood.
+  per RRset, no data outside the zone, delegation only where the caller switches it on (zone cuts are otherwise
+  rejected), empty non-terminals understood.
 - **Responder** (`dnskit::server`): a pure function from `(transport facts, request bytes)` to a decision, `Reply(bytes)`
   or `Drop(reason)`, implementing the authoritative side of RFC 1034 4.3.2 for the loaded zones: positive answers, CNAME
   chains inside the zone, NXDOMAIN and NODATA with the SOA in the authority section, REFUSED for names outside every
@@ -139,7 +140,6 @@ dependency graph: the lenient decoding mDNS needs is chosen by the call, never b
 | **DoT, DoH, DSO in the library or the responder** (RFC 7858, RFC 8484, RFC 8490) | They need TLS or HTTP with TLS, which `pxekit` refuses on principle (`http.tls.refused`); firmware boot-time resolvers have no certificate store to anchor them. RFC 8490 DSO needs persistent stateful sessions this server does not keep | Never for the boot path. A *different* consumer justified a DoT and a DoH client for the stub resolver: they live in the unpublished `crates/dnskit-tls`, so the library keeps no TLS dependency |
 | **DNS Cookies** (RFC 7873, updated by RFC 9018) | Cookie support protects a server exposed to spoofed sources; the lab server is on a lab segment. The amplification stance below (small replies, TC to TCP) is cheaper | The server being reachable from an untrusted network (decision D4). The OPT parser keeps unknown options raw so cookies could be added without a wire change |
 | **Dynamic, signed or generated answers** (views, geo, round robin, SRV synthesis, wildcard expansion beyond RFC 4592 rules) | A static map is auditable | Per-guest answers (for example name resolves to the host the guest was told about) can be done by building a zone per boot profile in the caller |
-| **Delegation and referrals** (RFC 1034 4.3.2 step 3b, RFC 9471 glue and TC) | One flat lab domain needs no zone cut. Loading a zone with a non-apex NS is an error | A lab with a delegated subdomain. If built, RFC 9471 (glue that does not fit sets TC) comes with it |
 | **An mDNS or LLMNR responder** (probing, announcing, defending names, advertising services). Until 2026-12-27 this row excluded mDNS, LLMNR and DNS-SD altogether; the owner's request brought the querying side into scope | Answering on a link claims names and adds a listener that any host there can reach; the consumer (`lankit`) only looks | An owner request |
 | **IDN, punycode, name policy** | RFC 2181 11: the DNS itself restricts only label and name length; any binary label is legal. The codec keeps arbitrary label bytes; the zone loader may warn, and refuses nothing by default | None needed |
 

@@ -168,6 +168,20 @@ What did not hold as first drafted, from `lankit`'s plan:
 - "Discard replies not from on-link" is not a test of the source address alone: a reply sent to the mDNS group is deemed
   local whatever its source (11).
 
+## Delegation and referrals (rows `zone.delegation*`, `resp.referral`; read 2026-12-27)
+
+| Document | Sections read | What it decides here |
+|---|---|---|
+| RFC 1034 | 4.2.1, 4.3.2 (errata on 4.3.2: only 4740) | what a cut and glue are; glue is used only in a referral; step 3b is the referral |
+| RFC 1035 | 5.2 | a zone with errors is not loaded; what lies outside the authoritative nodes should be glue |
+| RFC 2181 | 6, 6.1, 6.2 (one rejected erratum on 6) | NS at a cut belongs to the child, so AA is clear; other data there is to be ignored (dnskit refuses it) |
+| RFC 4034 | 5 | DS is type 43 and appears on the parent's side only |
+| RFC 4035 | 2.4, 2.6, 3 (paragraph 5), 3.1.4, 3.1.4.1 | DS never at an apex; DS at a cut is the parent's; a server with only the child answers no data. DS in referrals is for security-aware servers, which dnskit is not |
+| RFC 4592 | 4.2, 4.6 | NS at a wildcard owner is undefined (refused with both switches on) |
+| RFC 9471 | 1, 2, 3 (no errata) | in-domain glue is all sent or TC is set; sibling glue may be dropped |
+| RFC 9499 (BCP 219) | 4 ("Referrals"), 7 (zone cut, glue, in-domain, sibling) | the vocabulary; AA is set on a CNAME followed by a referral |
+| RFC 5936 | 3.5 | occluded names arise from update, which is not built; data below a cut is refused at load instead |
+
 ## Documents checked for status and **not built** (see `PLAN.md`)
 
 | Document | Title | Status | Why listed |
@@ -181,7 +195,6 @@ What did not hold as first drafted, from `lankit`'s plan:
 | RFC 8490 | DNS Stateful Operations | Proposed Standard, current; updates RFC 1035, 7766 | not built; defines a new opcode |
 | RFC 7873 | DNS Cookies | Proposed Standard, current; updated by RFC 9018 | not built (decision D4); its section 5.2 was read to see what a server owes a cookie-bearing client |
 | RFC 9018 | Interoperable DNS Server Cookies | Proposed Standard, current; updates RFC 7873 | not built |
-| RFC 9471 | DNS Glue Requirements in Referral Responses | Proposed Standard, current; updates RFC 1034 | no delegations in v1 |
 | RFC 8767 | Serving Stale Data | Proposed Standard, current; updates RFC 1034, 1035, 2181 | no caching; its abstract matters for the TTL high-bit question (D9) |
 | RFC 8906 | A Common Operational Problem in DNS Servers: Failure to Communicate | Best Current Practice (BCP 231), current; 1 verified erratum (not read) | **read in part** (outline, 3.2.1, 7): the response-code selection and the test battery (`resp.rcode-select`, `conf.rfc8906`); the 8.1 and 8.2 test bodies read by a research subagent, 8.1.3.1 and 8.1.3.2 re-read 2026-12-13. It has no BCP 14 keywords; it is operational guidance |
 | RFC 9210 (BCP 235) | DNS Transport over TCP - Operational Requirements | Best Current Practice, current; updates RFC 1123, 1536 | normative sentences read by a research subagent: servers serve UDP and TCP, per-source limits and idle timeouts allowed (`int.limits`) |
