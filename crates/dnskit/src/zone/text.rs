@@ -48,6 +48,7 @@ use std::fmt;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
+use super::ZoneBuilder;
 use super::{Zone, ZoneError, refused_type};
 use crate::wire::{Error as WireError, Name, Rdata, Soa, Ttl, Type};
 
@@ -189,7 +190,7 @@ impl std::error::Error for TextError {}
 /// # Errors
 /// A [`TextError`] for the first problem found.
 pub fn parse(text: &[u8]) -> Result<Zone, TextError> {
-    load(text, None)
+    load(text, None, |builder| builder)
 }
 
 /// Load a zone from master-file text with a caller-supplied origin (RFC 1035 5.1: "an argument to the master file
@@ -198,7 +199,30 @@ pub fn parse(text: &[u8]) -> Result<Zone, TextError> {
 /// # Errors
 /// A [`TextError`] for the first problem found.
 pub fn parse_with_origin(text: &[u8], origin: &Name) -> Result<Zone, TextError> {
-    load(text, Some(origin.clone()))
+    load(text, Some(origin.clone()), |builder| builder)
+}
+
+/// Load a zone from master-file text into a builder the caller has configured, which is how text gets what only
+/// [`ZoneBuilder`] switches on: [`ZoneBuilder::enable_wildcards`], [`ZoneBuilder::allow_non_test_origin`]. `origin` is
+/// as for [`parse_with_origin`]; records `configure` adds are loaded with the text's.
+///
+/// ```
+/// use dnskit::zone::text::parse_with;
+///
+/// let text = b"$ORIGIN lab.test.\n@ 60 IN SOA ns admin 1 1 1 1 60\n*.hosts 60 IN A 192.0.2.1\n";
+/// let zone = parse_with(text, None, |builder| builder.enable_wildcards())?;
+/// assert!(zone.wildcards_enabled());
+/// # Ok::<(), dnskit::zone::text::TextError>(())
+/// ```
+///
+/// # Errors
+/// A [`TextError`] for the first problem found; its line is 0 for a record `configure` added.
+pub fn parse_with(
+    text: &[u8],
+    origin: Option<&Name>,
+    configure: impl FnOnce(ZoneBuilder) -> ZoneBuilder,
+) -> Result<Zone, TextError> {
+    load(text, origin.cloned(), configure)
 }
 
 struct Token {
@@ -230,7 +254,11 @@ const fn is_control(b: u8) -> bool {
     (b < 0x20 && b != b'\t') || b == 0x7f
 }
 
-fn load(text: &[u8], origin: Option<Name>) -> Result<Zone, TextError> {
+fn load(
+    text: &[u8],
+    origin: Option<Name>,
+    configure: impl FnOnce(ZoneBuilder) -> ZoneBuilder,
+) -> Result<Zone, TextError> {
     let err = |line, kind| TextError { line, kind };
     if text.len() > MAX_INPUT_LEN {
         return Err(err(0, TextErrorKind::InputTooLarge));
@@ -269,7 +297,7 @@ fn load(text: &[u8], origin: Option<Name>) -> Result<Zone, TextError> {
         let at = entry.as_ref().map_or(line_no, |e| e.line);
         return Err(err(at, TextErrorKind::UnterminatedParen));
     }
-    loader.finish()
+    loader.finish(configure)
 }
 
 /// Split one physical line into tokens, appending to the entry in progress (starting one when the first token or
@@ -674,7 +702,7 @@ impl Loader {
         Ok(rdata)
     }
 
-    fn finish(self) -> Result<Zone, TextError> {
+    fn finish(self, configure: impl FnOnce(ZoneBuilder) -> ZoneBuilder) -> Result<Zone, TextError> {
         let Self {
             zone_origin,
             records,
@@ -687,13 +715,16 @@ impl Loader {
                 kind: TextErrorKind::NoOrigin,
             });
         };
-        let mut builder = Zone::builder(origin);
+        let mut builder = configure(Zone::builder(origin));
+        let configured = builder.len();
         for (owner, ttl, rdata) in records {
             builder = builder.add(owner, ttl, rdata);
         }
         // The builder says which record it refused; `lines` is in the same order.
         builder.build_located().map_err(|(ze, at)| TextError {
-            line: at.and_then(|i| lines.get(i).copied()).unwrap_or(0),
+            line: at
+                .and_then(|i| lines.get(i.checked_sub(configured)?).copied())
+                .unwrap_or(0),
             kind: TextErrorKind::Zone(ze),
         })
     }

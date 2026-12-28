@@ -10,7 +10,7 @@
 //! Scope of v1: class IN only, one SOA at the apex, no delegation (an NS `RRset` below the apex is refused), and
 //! wildcard synthesis only on request (owner decision D10, row `zone.wildcard`, RFC 4592): without
 //! [`ZoneBuilder::enable_wildcards`] a `*` label is an ordinary label and earns a [`ZoneWarningKind::WildcardLabel`].
-//! Master-file text is parsed by [`text`] (a subset, owner decision D13); wildcards are reachable only from the builder.
+//! Master-file text is parsed by [`text`] (a subset, owner decision D13); text turns wildcards on through [`text::parse_with`].
 //!
 //! Lab names live under the reserved `.test` TLD (RFC 2606 2; RFC 6761 6.2). That is a convention enforced as a
 //! warning only: [`ZoneWarningKind::OriginOutsideTestTld`], silenced by [`ZoneBuilder::allow_non_test_origin`], which
@@ -19,6 +19,7 @@
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 pub mod text;
 
@@ -394,6 +395,11 @@ impl ZoneBuilder {
     pub fn add(mut self, owner: Name, ttl: u32, rdata: Rdata) -> Self {
         self.records.push((owner, ttl, rdata));
         self
+    }
+
+    /// How many records have been added.
+    pub(crate) fn len(&self) -> usize {
+        self.records.len()
     }
 
     /// Declare that this zone is deliberately outside `.test`, with the reason (kept in the builder only so the
@@ -819,7 +825,8 @@ fn warn_about_targets(mut zone: Zone) -> Zone {
 /// The loaded zones, keyed on the folded origin.
 #[derive(Debug, Clone, Default)]
 pub struct ZoneSet {
-    zones: BTreeMap<Vec<u8>, Zone>,
+    /// Shared, so a clone of the set does not copy any zone.
+    zones: BTreeMap<Vec<u8>, Arc<Zone>>,
 }
 
 /// Two zones with one origin.
@@ -876,10 +883,27 @@ impl ZoneSet {
         match self.zones.entry(key) {
             Entry::Occupied(_) => Err(DuplicateOrigin(zone.origin)),
             Entry::Vacant(v) => {
-                v.insert(zone);
+                v.insert(Arc::new(zone));
                 Ok(())
             }
         }
+    }
+
+    /// Put `zone` in the set, in place of the zone with the same origin (case-insensitively) if there is one, and give
+    /// that one back. The other zones are left as they are.
+    ///
+    /// To change a set while other threads answer from it, clone the [`crate::server::Responder`] that holds it (the
+    /// zones are shared, not copied), change the clone, and swap it in.
+    pub fn replace(&mut self, zone: Zone) -> Option<Arc<Zone>> {
+        let mut buf = [0u8; MAX_NAME_LEN];
+        let key = fold(zone.origin(), &mut buf).to_vec();
+        self.zones.insert(key, Arc::new(zone))
+    }
+
+    /// Take out the zone whose origin is `origin` (case-insensitively). A name below an origin removes nothing.
+    pub fn remove(&mut self, origin: &Name) -> Option<Arc<Zone>> {
+        let mut buf = [0u8; MAX_NAME_LEN];
+        self.zones.remove(fold(origin, &mut buf))
     }
 
     /// Number of zones.
@@ -896,7 +920,7 @@ impl ZoneSet {
 
     /// The loaded zones, in folded origin order.
     pub fn zones(&self) -> impl Iterator<Item = &Zone> {
-        self.zones.values()
+        self.zones.values().map(|zone| &**zone)
     }
 
     /// The zone whose origin is the nearest ancestor of `name` (or the name itself).
@@ -904,7 +928,8 @@ impl ZoneSet {
     pub fn find_zone(&self, name: &Name) -> Option<&Zone> {
         let mut buf = [0u8; MAX_NAME_LEN];
         let folded = fold(name, &mut buf);
-        label_starts(folded).find_map(|p| self.zones.get(folded.get(p..)?))
+        let zone = label_starts(folded).find_map(|p| self.zones.get(folded.get(p..)?));
+        zone.map(|zone| &**zone)
     }
 
     /// RFC 1034 4.3.2 steps 2 and 3 for one name: no recursion, no CNAME following. Wildcards synthesise only in a

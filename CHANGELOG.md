@@ -14,6 +14,10 @@ All notable changes to this project are recorded here. The format follows
   refuses a signature scheme that the key's type does not allow (`rsa_pss_rsae_*` with such a key).
 
 ### Added
+- `ZoneSet::replace` and `ZoneSet::remove`, and `Responder::zones_mut`. A clone of a `ZoneSet` shares its zones, so
+  swapping one zone in a copy of a `Responder` copies none of the others.
+- `zone::text::parse_with`, which loads text into a builder the caller configures, so a zone from text can have
+  wildcards.
 
 - `dnskit` has two cargo features, `mdns` and `llmnr`, both off by default. With `mdns`, `dnssd_txt` reads DNS-SD TXT
   strings as keys and values, and the crate has a lenient message decoding for the `mdns` code (a zero-length

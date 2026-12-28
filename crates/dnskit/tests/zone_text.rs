@@ -948,3 +948,28 @@ fn an_owner_with_master_file_specials_round_trips_through_display() {
         assert!(node.is_some(), "{owner} not in the zone");
     }
 }
+
+#[test]
+fn zone_text_configures_the_builder_it_loads_into() {
+    use dnskit::zone::text::parse_with;
+    let text = b"$ORIGIN example.org.\n@ 60 IN SOA ns admin 1 1 1 1 60\n@ 60 IN NS ns\n*.domain 60 IN TXT \"v=spf1 -all\"\n";
+    let plain = parse(text).unwrap();
+    assert!(!plain.wildcards_enabled());
+    assert!(plain.node(&n("x.domain.example.org")).is_none());
+    let zone = parse_with(text, None, |b| {
+        b.enable_wildcards()
+            .allow_non_test_origin("a documentation name")
+    })
+    .unwrap();
+    assert!(zone.wildcards_enabled());
+    assert!(
+        zone.source_of_synthesis(&n("x.domain.example.org"))
+            .is_some()
+    );
+    assert!(zone.warnings().len() < plain.warnings().len());
+    // A record the configuration adds does not move the line an error is reported at.
+    let bad = b"$ORIGIN lab.test.\n@ 60 IN SOA ns admin 1 1 1 1 60\nx.other. 60 IN A 192.0.2.1\n";
+    let extra =
+        |b: dnskit::zone::ZoneBuilder| b.add(n("e.lab.test"), 60, Rdata::A(Ipv4Addr::LOCALHOST));
+    assert_eq!(parse_with(bad, None, extra).unwrap_err().line, 3);
+}

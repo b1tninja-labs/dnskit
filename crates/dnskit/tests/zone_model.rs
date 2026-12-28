@@ -715,3 +715,48 @@ fn zone_warnings_follow_load_order_not_name_order() {
         .collect();
     assert_eq!(owners, ["z!.lab.test.", "a!.lab.test."]);
 }
+
+#[test]
+fn zone_set_replaces_and_removes_one_zone() {
+    let other = |host: u8| {
+        Zone::builder(n("other.test"))
+            .add(n("other.test"), 60, soa(60))
+            .add(n("h.other.test"), 60, a(host))
+            .build()
+            .unwrap()
+    };
+    let mut s = set();
+    assert!(s.replace(other(1)).is_none(), "a new origin is added");
+    let before = s.clone();
+    let old = s.replace(other(2)).expect("the zone it replaced");
+    let host = |z: &Zone| {
+        z.node(&n("h.other.test"))
+            .unwrap()
+            .rrset(Type::A)
+            .unwrap()
+            .rdata()[0]
+            .clone()
+    };
+    assert_eq!(host(&old), a(1));
+    assert_eq!(host(s.find_zone(&n("h.other.test")).unwrap()), a(2));
+    assert_eq!(
+        host(before.find_zone(&n("h.other.test")).unwrap()),
+        a(1),
+        "a clone is not changed"
+    );
+    assert_eq!(s.len(), 2);
+    // Removing matches the origin case-insensitively, and only the origin itself.
+    assert!(s.remove(&n("h.other.test")).is_none());
+    assert_eq!(host(&s.remove(&n("OTHER.test")).unwrap()), a(2));
+    assert!(s.find_zone(&n("h.other.test")).is_none());
+    assert!(s.find_zone(&n("lab.test")).is_some());
+    assert!(s.remove(&n("other.test")).is_none());
+}
+
+#[test]
+fn zone_set_of_a_responder_can_be_changed_in_place() {
+    use dnskit::server::{Config, Responder};
+    let mut responder = Responder::new(set(), Config::default());
+    responder.zones_mut().remove(&n("lab.test")).unwrap();
+    assert!(responder.zones().is_empty());
+}

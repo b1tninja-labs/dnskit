@@ -222,6 +222,12 @@ impl Responder {
         &self.zones
     }
 
+    /// The zones, to add, replace or remove one. A responder shared between threads is not changed in place: clone it
+    /// (the zones are shared, not copied), change the clone, and swap it in.
+    pub const fn zones_mut(&mut self) -> &mut ZoneSet {
+        &mut self.zones
+    }
+
     /// The effective configuration.
     #[must_use]
     pub const fn config(&self) -> &Config {
