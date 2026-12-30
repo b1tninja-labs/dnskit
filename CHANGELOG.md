@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- DNSSEC validation is now part of the library: the unpublished crate `dnskit-dnssec` is gone and its code is
+  `dnskit::dnssec`, behind the `dnssec` cargo feature, off by default (D22). Depend on `dnskit` with that feature and
+  write `dnskit::dnssec::` where you wrote `dnskit_dnssec::`. It takes `cryptokit` 0.2.0 from crates.io, an optional
+  dependency, in place of a git revision; without the feature `dnskit` has no dependency. The validator's behaviour is
+  unchanged. The `validate` example and the live interoperability test moved to `dnskit-tls`
+  (`cargo run -p dnskit-tls --features dnssec --example validate`). The entries below use the new name.
 - `dnskit-tls` (not published) takes `tlskit`, `tlskit-io` and `tlskit-pki` 0.2.0 from crates.io, up from 0.1.0. That
   release holds fixes to the TLS client: a server's repeated `HelloRequest` no longer makes it queue output without end,
   and an ALPN protocol that was not offered ends the handshake. It also reads RSASSA-PSS keys, so the pin check now
@@ -48,7 +54,7 @@ All notable changes to this project are recorded here. The format follows
   lists, address queries and TCP retries are shared out between senders. A record with more senders than are remembered is not removed by goodbyes, and what a list took in its first
   half is never evicted. `OneShot` follows CNAME records, and names
   that are not UTF-8 are not asked.
-- `dnskit-dnssec` (not published) has a registry check, `tests/iana_registry.rs`: algorithm, digest, record type, DNSKEY
+- `dnskit::dnssec` has a registry check, `tests/dnssec_iana_registry.rs`: algorithm, digest, record type, DNSKEY
   flag and NSEC3 numbers against IANA's files. It skips, saying so, where a file is absent; `DNSKIT_IANA_DIR` points
   it elsewhere. The comparison of the built-in root anchors with `root-anchors.xml` is ignored unless asked for.
 - A saved fuzz corpus with recorded verdicts for message decoding, TCP framing, the responder, the client parser, zone
@@ -57,7 +63,7 @@ All notable changes to this project are recorded here. The format follows
   unexpanded name is tried when the expanded one yields no Secure TLSA RRset; DANE does not apply only when no candidate
   does) and lists the preconditions and inherent limits: non-empty anchors, the clock, replay, Opt-Out, source checks
   and the UDP spoofing cost of a remembered Bogus.
-- `dnskit-dnssec`: `DenialConfig::name_error_needs_wildcard_proof` (on by default), `prove_denial_for_response` and
+- `dnskit::dnssec`: `DenialConfig::name_error_needs_wildcard_proof` (on by default), `prove_denial_for_response` and
   `ValidatorConfig::denial`. RFC 5155 section 8.4 has a validator of a name error verify the NSEC3 that covers the
   wildcard at the closest encloser; under an Opt-Out span the validator took a response without it as an Insecure no
   data answer whatever its response code. Now NXDOMAIN without the wildcard record is Bogus
@@ -72,14 +78,14 @@ All notable changes to this project are recorded here. The format follows
   ID put back; TTLs are untouched and the `Age` is in `Reply::age` (RFC 8484 section 5.1), with `Reply::reduce_ttls`
   for what `resolve` does. Failures are an `ExchangeError`. `Pin::observe` connects and returns the pin of the key the
   server proves it holds, for trust on first use at a command line.
-- `dnskit-dnssec`: the `validate` example and the live interoperability test carry the validator over
-  `dnskit_tls::DohClient::exchange`, a dev-dependency, in place of a transport of their own built on `httpkit` and
+- `dnskit::dnssec`: the `validate` example and the live interoperability test (in `dnskit-tls`) carry the validator over
+  `dnskit_tls::DohClient::exchange`, in place of a transport of their own built on `httpkit` and
   `tlskit`; `docs/dnssec-usage.md` has a section on running the validator over DoT or DoH.
-- `dnskit-dnssec`: `Policy::ignore_sha1_ds_when_stronger`, on by default. RFC 4509 section 3 has validators SHOULD ignore
+- `dnskit::dnssec`: `Policy::ignore_sha1_ds_when_stronger`, on by default. RFC 4509 section 3 has validators SHOULD ignore
   SHA-1 DS RRs if SHA-256 DS RRs are present in the DS RRset; the rule was already applied and now it is a setting, so a
   caller that wants a SHA-1 DS to authenticate a key whose own SHA-256 DS is absent (a zone with two KSKs) turns it off.
-- `dnskit-dnssec` tests: RSA signatures made with `cryptokit` and then tampered with (`tests/rsa_tamper.rs`), and the
-  audit's cases pinned (`tests/signed_audit.rs`): wildcard owners and the RRSIG Labels field, the NSEC3 iteration
+- `dnskit::dnssec` tests: RSA signatures made with `cryptokit` and then tampered with (`tests/dnssec_rsa_tamper.rs`), and the
+  audit's cases pinned (`tests/dnssec_signed_audit.rs`): wildcard owners and the RRSIG Labels field, the NSEC3 iteration
   count where a proof turns Insecure (above 50) and refused (above what the hash budget pays for), Opt-Out through the
   validator, anchors at the root and at a child, and a Unix clock that goes back over cached keys.
 - `client::stub::StubResolver::resolve_raw` starts a `RawResolution`, a sibling of `Resolution` for a caller that
@@ -90,13 +96,13 @@ All notable changes to this project are recorded here. The format follows
 - `wire::Name::canonical_cmp` compares in canonical DNS name order (RFC 4034 6.1), which the `Ord` of `Name` is not.
 - `client::Query::checking_disabled` sets CD in a query (RFC 4035 3.2.2, RFC 6840 5.9), for a caller that validates
   DNSSEC itself.
-- `dnskit-dnssec` (not published): typed `Rrsig`, `Dnskey`, `Ds`, `Nsec`, `Nsec3` and `Nsec3Param` parsed from opaque
+- `dnskit::dnssec`: typed `Rrsig`, `Dnskey`, `Ds`, `Nsec`, `Nsec3` and `Nsec3Param` parsed from opaque
   RDATA; key tags (RFC 4034 appendix B with verified erratum 4552), DS digests of types 1, 2 and 4; the RRSIG validity
   interval with serial number arithmetic and a caller-supplied Unix time; the canonical form of RFC 4034 section 6 with
   RFC 6840 section 5.1; and `verify_rrset` for algorithms 8, 10, 13, 14, 15 and 16, with 5 and 7 behind
   `Policy::allow_sha1_signatures` (RFC 9905 section 2) and `Limits` against hostile RRsets. Offline: it needs no
   resolver and no clock.
-- `dnskit-dnssec` (not published): the chain of trust and the validator. `TrustAnchors` (DS or DNSKEY form) and
+- `dnskit::dnssec`: the chain of trust and the validator. `TrustAnchors` (DS or DNSKEY form) and
   `root_anchors()`, the IANA root key signing keys 20326 and 38696 taken from `root-anchors.xml` on 2026-12-19 and
   replaceable; `validate_dnskey_set`, which authenticates a DNSKEY RRset by a DS set or an anchor, with every DS, every
   signature and colliding key tags tried within the limits; `ZoneStatus` and the typed `BogusReason`,
@@ -105,14 +111,14 @@ All notable changes to this project are recorded here. The format follows
   unsigned answers, checks wildcard expansions and CNAME chains (each link in its own zone, the weakest result), caches
   validated zones and delegations bounded and capped by TTL, budgets queries and verifications across the whole
   validation, and remembers failures for 5 seconds doubling to 5 minutes (RFC 9520). Negative answers, unsigned
-  answers under an insecure delegation and wildcard answers are proved with `dnskit-dnssec::denial` (below). A DNAME is
+  answers under an insecure delegation and wildcard answers are proved with `dnskit::dnssec::denial` (below). A DNAME is
   validated like any RRset in its zone; the CNAME synthesised from it is never signed and is accepted only if it is
   exactly what the DNAME implies (owner the queried name, target the name with the DNAME's target substituted, TTL
   zero or at most the DNAME's), else `BogusReason::DnameMismatch`. The owner of a DNAME is not redirected (RFC 6672 2.3);
   a substitution over 255 octets is `AnswerKind::YxDomain`, proved by the DNAME (RFC 6672 2.2); DNAME links count in the
   8-link limit and the result is the weakest link (RFC 6672 5.3.3). An ANY answer validates every RRset at the name
   and follows a DNAME above it (RFC 6840 4.2).
-- `dnskit-dnssec::denial`: the proof logic of authenticated denial of existence over NSEC and NSEC3 records the caller
+- `dnskit::dnssec::denial`: the proof logic of authenticated denial of existence over NSEC and NSEC3 records the caller
   has verified. `prove_denial` decides, from the records and not from the response code, a name error, no data (with the
   CNAME bit of RFC 6840 4.3), an empty non-terminal, a wildcard no data answer and compact denial (RFC 9824);
   `prove_no_ds` classifies a missing DS as an insecure delegation or no delegation (RFC 4035 5.2, RFC 6840 4.4);
@@ -129,7 +135,7 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit-tls` (not published) has a DNS over HTTPS client (RFC 8484), `DohClient` and the `dnskit-doh` binary: `POST`
   over HTTP/1.1 to a server authenticated by a pinned key, with the same padding, time limits and connection reuse as its
   DNS over TLS client, and TTLs reduced by the response's `Age`.
-- `client::Query::authentic_data` and `Query::dnssec_ok` set AD and DO in a query. `dnskit` itself validates nothing; DNSSEC validation is in `dnskit-dnssec` (not published).
+- `client::Query::authentic_data` and `Query::dnssec_ok` set AD and DO in a query. `dnskit` itself validates nothing; DNSSEC validation is in `dnskit::dnssec`.
 - `wire::Rdata::Srv` and `wire::Rdata::Tlsa`, `wire::Type::SRV` and `wire::Type::TLSA`, and their zone-text forms. This
   breaks an exhaustive match on `Rdata`. Records of types 33 and 52 are no longer `Rdata::Unknown`: code matching that
   variant for them stops matching, the builder refuses it (`InvalidType`), and a message holding a malformed SRV or a
@@ -151,22 +157,22 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- `dnskit-dnssec` docs: the Opt-Out rule for a name error (`name_error_needs_wildcard_proof`) is chosen by the
+- `dnskit::dnssec` docs: the Opt-Out rule for a name error (`name_error_needs_wildcard_proof`) is chosen by the
   unauthenticated response code, so it conforms an honest NXDOMAIN to RFC 5155 section 8.4 and stops no active
   resolver, which can answer NOERROR for the erratum 3441 reading (Insecure, never Secure). `VerifiedDenial::rcode_hint`
   is no longer described as never the basis of a decision. The default stays.
-- `dnskit-dnssec`: `Validated::ttl_cap` of an Insecure answer is also bounded by the proof that makes it Insecure (the
+- `dnskit::dnssec`: `Validated::ttl_cap` of an Insecure answer is also bounded by the proof that makes it Insecure (the
   DS answers on the way down from the anchor), not only by the TTLs of the unsigned records, which the resolver chooses.
   An unsigned `www` under a signed parent with a record TTL of 4000000 had a cap of 4000000.
-- `dnskit-dnssec` docs: `docs/dnssec-design.md` said an NSEC3 count above the local limit whose proof holds is Insecure;
+- `dnskit::dnssec` docs: `docs/dnssec-design.md` said an NSEC3 count above the local limit whose proof holds is Insecure;
   the code is Insecure only while the proof fits the hash budget (16384 SHA-1 calls), so a name error is Bogus from 5461
   iterations (three names at 5462 calls each) and a wildcard answer from 16384. The text and `DenialConfig::hash_budget`
   now say so (RFC 9276 section 3.2 allows SERVFAIL). The budget is unchanged: RFC 5155 section 10.3 caps a count at
   2500, and a budget that scaled with the count would let the zone's signer set the work.
-- `dnskit-dnssec` docs: a validation that stops at its own limit (queries, verifications, CNAME links) is remembered as a
+- `dnskit::dnssec` docs: a validation that stops at its own limit (queries, verifications, CNAME links) is remembered as a
   failure for 5 seconds, doubling to 300 (RFC 9520 sections 3.2 and 3.4), and a retry after that goes on from the keys the
-  failed attempt cached. This was how it behaved; it is now documented and pinned (`tests/signed_limit_memory.rs`).
-- `dnskit-dnssec` (not published): `Limits::min_rsa_bits` defaults to 1024 bits. RFC 5702 section 2.1 still allows 512, and a caller who validates such a zone sets the field to 512; the default is local policy for safety, kept in `Policy`.
+  failed attempt cached. This was how it behaved; it is now documented and pinned (`tests/dnssec_signed_limit_memory.rs`).
+- `dnskit::dnssec`: `Limits::min_rsa_bits` defaults to 1024 bits. RFC 5702 section 2.1 still allows 512, and a caller who validates such a zone sets the field to 512; the default is local policy for safety, kept in `Policy`.
 - `server::Config::udp_cap` is limited to `server::MAX_UDP_PAYLOAD` (65507, an IPv4 UDP datagram's 65535 octets less the
   UDP and IP headers). A larger value used to be advertised in the OPT and used as the limit, giving replies no socket
   can send.
@@ -199,9 +205,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
-- `dnskit-dnssec` (not published): a `Validated` with a `ttl_cap` of 0 (a record TTL of all ones with no trust anchor to
+- `dnskit::dnssec`: a `Validated` with a `ttl_cap` of 0 (a record TTL of all ones with no trust anchor to
   bound it) now has its record TTLs clamped to 0 as well; they were left above the cap.
-- `dnskit-dnssec`: a record the resolver repeats is returned once in `Validated::records`. The signature was already
+- `dnskit::dnssec`: a record the resolver repeats is returned once in `Validated::records`. The signature was already
   checked over one copy, but every copy came back. A repeated CNAME, DNAME or CNAME made from a DNAME no longer makes
   the answer `Bogus`.
 - `--help` works on every `dnskit` subcommand, and the README lists the type mnemonics. `examples/resolve` exits non-zero\
@@ -215,21 +221,21 @@ All notable changes to this project are recorded here. The format follows
 - Zone text that starts with a UTF-8 byte order mark loads; it was refused as `line 1: NoOrigin`.
 - `dnskit-tls`: `Pin::observe` refuses a `name:port` server name, as the clients do; it sent no SNI and could report the
   pin of another certificate.
-- `dnskit-dnssec`: what NSEC records prove no longer depends on the order they arrive in. Of two records that match or
+- `dnskit::dnssec`: what NSEC records prove no longer depends on the order they arrive in. Of two records that match or
   cover a name, such as a stale one replayed beside a current one, the first in a fixed order (owner, next name, type
   bits) is used, as already for NSEC3, instead of the first in the response. The fixed order does not prefer the current
   record.
 - `dnskit-tls`: `exchange` takes an error reply with no question section (REFUSED, SERVFAIL, FORMERR and the like),
   where DoT waited out the timeout and DoH reported that the response did not answer the query; and both transports
   refuse, before connecting, a query shorter than a header or longer than 65535 octets (DoH sent both).
-- `dnskit-dnssec`: the `ttl_cap` of an Insecure answer, NODATA or name error from a signed zone with no usable DS (an
+- `dnskit::dnssec`: the `ttl_cap` of an Insecure answer, NODATA or name error from a signed zone with no usable DS (an
   island of security, or only unsupported algorithms) is bounded by the DS RRset or the proof of its absence at the
   parent; it took the unverified TTLs of the response alone.
-- `dnskit-dnssec`: a CNAME in the answer to a DS question is judged in the parent's scope. An unsigned CNAME at the
+- `dnskit::dnssec`: a CNAME in the answer to a DS question is judged in the parent's scope. An unsigned CNAME at the
   question name of a DS question, put in front of the signed proof of an insecure delegation, was judged in the child's
   scope and turned a Secure no data answer into an Insecure one holding the CNAME (and a forged DS or a CNAME target's
   name error with it); it is Bogus now (RFC 4035 section 5.2, RFC 2181 section 10.1).
-- `dnskit-dnssec`: every enclosing signer of an RRset or DS is tried, at most `max_rrsigs` of them, and a fake RRSIG
+- `dnskit::dnssec`: every enclosing signer of an RRset or DS is tried, at most `max_rrsigs` of them, and a fake RRSIG
   naming an enclosing name whose zone cannot be established no longer decides the verdict ahead of the genuine one.
 - `docs/dnssec-usage.md` and `docs/dnssec-design.md`: what a direct DS question does over `max_nsec3_iterations`
   (Secure unless it is a delegation without a DS), that an honest wildcard answer in such a zone is Insecure and so
@@ -242,49 +248,49 @@ All notable changes to this project are recorded here. The format follows
 - `dnskit-tls`: a DoT connection is kept for the next query only when the reassembler holds no part of a frame and
   nothing is waiting on the socket (as DoH already did); a query too long to frame is refused before the kept
   connection is taken, so it no longer costs a healthy one.
-- `dnskit-dnssec`: the verification cost of a signed CNAME chain was quadratic in its length. `advance` walks the
+- `dnskit::dnssec`: the verification cost of a signed CNAME chain was quadratic in its length. `advance` walks the
   chain again after every response and each link's RRset was verified, and charged against `max_verifications`, once
   for every link after it, so 6 links were Bogus (`Limit(Verifications)`) at the default 32 and the documented 8 were
   out of reach. The verdict on an RRset is now kept for the validation (by owner, type and response), so the cost is the
   keys above the chain plus one verification per link (7, 8, 10, 12 and 14 for 1, 2, 4, 6 and 8 links in one zone, from
   8, 11, 20, 33 and 50). The budget is unchanged: every distinct RRset is still charged.
-- `dnskit-dnssec`: with a trust anchor below the root, a signer or proof zone above the deepest anchor at or above the
+- `dnskit::dnssec`: with a trust anchor below the root, a signer or proof zone above the deepest anchor at or above the
   name no longer downgrades forged data to Insecure. A signature, an SOA or an NSEC proof from `com.` over a name under
   an anchored `cloudflare.com.` is `BogusReason::SignerNotEnclosing` (RFC 4035 5.3.1), for answers, negative answers and
   the DS absence proof alike.
-- `dnskit-dnssec`: a DS RRset signed by the zone it describes is no longer accepted when the DS is asked for directly
+- `dnskit::dnssec`: a DS RRset signed by the zone it describes is no longer accepted when the DS is asked for directly
   (`validate_set`) or checked with `verify_rrset`; its signer must be the parent (RFC 4035 5.2).
-- `dnskit-dnssec`: cached zones and delegations are tied to Unix time as well as to the monotonic clock. A cached DNSKEY
+- `dnskit::dnssec`: cached zones and delegations are tied to Unix time as well as to the monotonic clock. A cached DNSKEY
   set is no longer used after the Unix time passes the signature that authenticated it (it was, when the Unix time
   jumped ahead of the monotonic clock), and an entry or remembered failure stored at a later monotonic time than the
   present one counts as expired. `now` must still advance with real time: a caller passing zero every time gets no
   expiry from it.
-- `dnskit-dnssec`: a zone rebuilt from a cached DS no longer takes the DS's original lifetime but what it has left, so
+- `dnskit::dnssec`: a zone rebuilt from a cached DS no longer takes the DS's original lifetime but what it has left, so
   it cannot outlive the DS signature (RFC 4035 5.3.3).
-- `dnskit-dnssec`: an Insecure zone status is cached for the TTL and signature lifetime of the DS RRset or the proof of
+- `dnskit::dnssec`: an Insecure zone status is cached for the TTL and signature lifetime of the DS RRset or the proof of
   its absence that made it so, not for a day (RFC 4035 5.3.3).
-- `dnskit-dnssec`: `usable_ds` drops SHA-1 DS records only for a SHA-256 or SHA-384 DS whose algorithm is supported, so
+- `dnskit::dnssec`: `usable_ds` drops SHA-1 DS records only for a SHA-256 or SHA-384 DS whose algorithm is supported, so
   `{alg 8 SHA-1, alg 12 SHA-256}` is no longer an empty set that made the zone Insecure (RFC 4509 3, RFC 6840 5.2).
-- `dnskit-dnssec`: an NSEC3 record over the iteration limit no longer makes any denial Insecure. The records are still
+- `dnskit::dnssec`: an NSEC3 record over the iteration limit no longer makes any denial Insecure. The records are still
   checked within the hash budget and only a proof that holds is `Nsec3Iterations`, so an unrelated signed record of a
   high-iteration zone cannot strip a secure delegation's DS; when one hash costs more than the budget, a DS absence is
   Bogus and other denials stay Insecure (RFC 9276 3.2, 4; RFC 5155 8).
-- `dnskit-dnssec`: a repeated record in a validly signed DNSKEY set counts once (RFC 4034 6.3) and is cached once. It was
+- `dnskit::dnssec`: a repeated record in a validly signed DNSKEY set counts once (RFC 4034 6.3) and is cached once. It was
   cached as received, so one such response made every later answer of the zone fail the key-tag limit until the entry
   expired.
-- `dnskit-dnssec`: a DS asked for directly at an insecure delegation (or at a name that is no delegation) is a no data
+- `dnskit::dnssec`: a DS asked for directly at an insecure delegation (or at a name that is no delegation) is a no data
   answer, Secure with an NSEC or NSEC3 proof and Insecure under an Opt-Out span. It was Bogus ("not of the kind asked
   for") (RFC 4035 3.1.4.1, RFC 5155 8.6, RFC 6840 4.4).
-- `dnskit-dnssec`: the limit of 8 DS records in a delegation's set is enforced (`Limits::max_ds`, `Bogus` with
+- `dnskit::dnssec`: the limit of 8 DS records in a delegation's set is enforced (`Limits::max_ds`, `Bogus` with
   `LimitKind::Rrset`); identical records count once.
-- `dnskit-dnssec::denial`: the verdict of NSEC3 records no longer depends on their order in the response. Records that
+- `dnskit::dnssec::denial`: the verdict of NSEC3 records no longer depends on their order in the response. Records that
   overlap and disagree on Opt-Out gave Secure in one order and Insecure in the other; the Opt-Out record now decides.
-- `dnskit-dnssec`: `Validator::new` refuses a zone whose trust anchors the policy cannot use at all (a DS anchor with an
+- `dnskit::dnssec`: `Validator::new` refuses a zone whose trust anchors the policy cannot use at all (a DS anchor with an
   unsupported algorithm or digest type, a DNSKEY anchor of an unsupported algorithm): `ValidatorError::UnusableAnchor`,
   with `TrustAnchors::unusable_zones` naming them. The zone was silently Insecure, which fails open.
-- `dnskit-dnssec`: docs: `Validated::response` is the resolver's unauthenticated message; the design no longer says
+- `dnskit::dnssec`: docs: `Validated::response` is the resolver's unauthenticated message; the design no longer says
   Ed25519 awaits a `cryptokit` release or that Ed448 is unsupported (both verify). The signed DNAME placeholder test is
-  an integration test (`tests/signed_answers.rs`) with the rewritten-CNAME and bad-signature cases.
+  an integration test (`tests/dnssec_signed_answers.rs`) with the rewritten-CNAME and bad-signature cases.
 - `dnskit decode` and `dnskit answer` print a name as `Name`'s `Display` does: `;`, `(`, `)` and `"` in a label are quoted
   with a backslash, as is a `$` that opens the name. `a;b.test.` used to print raw and, pasted as an owner into zone
   text, started a comment. The output differs from before only for names holding those octets.
@@ -326,30 +332,30 @@ All notable changes to this project are recorded here. The format follows
 - `ZoneBuilder` and the zone-text loader now refuse the same record types: 0 and 65535 (reserved), 41 (OPT) and 128 to 255
   (query and meta types, RFC 6895 section 3.1). The builder used to accept 0, 128 to 248 and 65535, and the loader 129 to
   248. A zone holding one of these types no longer loads.
-- `dnskit-dnssec`: a direct DS question answered by the zone whose apex the name is, with a signed no data proof, is
+- `dnskit::dnssec`: a direct DS question answered by the zone whose apex the name is, with a signed no data proof, is
   `BogusReason::DsFromChildSide` as the DS lookups of the chain already were. It was rejected only through the SOA bit
   of the apex NSEC or NSEC3 record, so a signed child-side proof without that bit was a Secure no data answer. The
   parent's NSEC record is the only proof that a DS does not exist (RFC 4035 5.2).
-- `dnskit-dnssec`: a DNSKEY with the REVOKE flag (RFC 5011 3, 7) is no longer used. It was matched by a DS or a DNSKEY
+- `dnskit::dnssec`: a DNSKEY with the REVOKE flag (RFC 5011 3, 7) is no longer used. It was matched by a DS or a DNSKEY
   anchor and verified RRSIGs, though a revoked key must not be used for anything but validating its own revocation
   (RFC 5011 2.1). `Dnskey::is_revoked` and `Dnskey::REVOKE` are new. A revoked key is not counted toward the key tag
   limit, and a zone whose only authenticating key is revoked is Bogus. Revocations are not tracked: this is not RFC 5011
   anchor management.
-- `dnskit-dnssec`: `Validated::ttl_cap` of a Secure negative answer is also limited by the SOA's MINIMUM field, so it is
+- `dnskit::dnssec`: `Validated::ttl_cap` of a Secure negative answer is also limited by the SOA's MINIMUM field, so it is
   the lesser of the MINIMUM, the SOA's TTL and the signature lifetimes, as for an Insecure one (RFC 2308 3 and 5,
   RFC 9077 3). Only the SOA's own TTL bounded it before.
-- `dnskit-dnssec`: NSEC3 records whose iteration count is more than the hash budget can pay for even once (16384 by
+- `dnskit::dnssec`: NSEC3 records whose iteration count is more than the hash budget can pay for even once (16384 by
   default) no longer stand for the denial of any name. A signed NSEC3 record of an ancestor zone, replayed as the
   negative answer for a name of a Secure child zone (or as the proof of a wildcard expansion), made the answer Insecure
   (`Nsec3Iterations`) and hid the child's Secure data. Such a count is now Insecure only for the zone's own apex, and
   Bogus below it (`InvalidProof::UnaffordableBelowApex`, new). RFC 9276 3.2 permits SERVFAIL for these counts.
-- `dnskit-dnssec`: a Unix time within a few seconds of `u64::MAX` no longer overflows (a panic in a debug build) when
+- `dnskit::dnssec`: a Unix time within a few seconds of `u64::MAX` no longer overflows (a panic in a debug build) when
   time passes inside a validation; the clock saturates.
-- `dnskit-dnssec`: `Validated::ttl_cap` counts from the end of the validation. The seconds a signature or a TTL had
+- `dnskit::dnssec`: `Validated::ttl_cap` counts from the end of the validation. The seconds a signature or a TTL had
   when it was checked were handed on as they were, so a result could be kept for as long again as the validation had
   taken (a DS signature with 52 s left at the end was reported as 64). The time the validation took is now taken off.
   A result that cannot be kept is `0`, as before.
-- `dnskit-dnssec`: a CNAME question at a name under a DNAME is answered by the DNAME and the CNAME made from it, with
+- `dnskit::dnssec`: a CNAME question at a name under a DNAME is answered by the DNAME and the CNAME made from it, with
   their security, and no longer goes on into the target's zone. It was a negative answer, Insecure when the target
   lies in an unsigned zone, so DANE could not learn the security of the first alias (RFC 7672 2.1.3 and 2.2.2; RFC 6672
   3.2). Questions of other types are unchanged: the security is the weakest link.

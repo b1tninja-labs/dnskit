@@ -11,32 +11,42 @@ directory under `crates/`.
 
 The members:
 
-- `crates/dnskit`: the library, published. No dependency on the other members, and no cryptography. The `mdns`
-  feature adds `src/mdns/`: `engine` (questions sent, message checks, bounded lists), `oneshot`, `continuous` (with `cache`), `fair` (who holds what of a bounded list), `sd`
-  and `negative` (the NSEC form of a negative answer).
+- `crates/dnskit`: the library, published. No dependency on the other members, and none at all without features. The
+  `mdns` feature adds `src/mdns/`: `engine` (questions sent, message checks, bounded lists), `oneshot`, `continuous`
+  (with `cache`), `fair` (who holds what of a bounded list), `sd` and `negative` (the NSEC form of a negative answer).
+  The `dnssec` feature adds `src/dnssec/`, described below.
 - `crates/dnskit-cli`: the `dnskit` command-line tool.
-- `crates/dnskit-tls`: the stub resolver over DNS over TLS and HTTPS. Not published.
-- `crates/dnskit-dnssec`: DNSSEC records, canonical form, RRset signature verification, the validator state machine
-  and the NSEC and NSEC3 denial proofs (stages 2 to 4 of `docs/dnssec-design.md`), sans-I/O. Not published. It
-  depends on `dnskit` and on the first-party `cryptokit`, pinned to a git revision in its `Cargo.toml` (crates.io has
-  0.1.0, which lacks Ed25519 and Ed448, and 0.2.0, which it has not moved to); no `cryptokit` type is in its public API. Its `canonical_name_cmp` is `dnskit`'s own `Name::canonical_cmp`.
-  Using it, and what each result means: `docs/dnssec-usage.md`.
+- `crates/dnskit-tls`: the stub resolver over DNS over TLS and HTTPS. Not published. Its `dnssec` feature builds the
+  `validate` example and the `live_interop` test, which carry the validator over DNS over HTTPS.
 
-  Its modules, in the order a validation uses them:
+## `dnskit::dnssec`
 
-  - `records`, `keys`, `canonical`, `verify`, `time`, `policy`, `algorithm`, `crypto`: stage 2, one RRset against its
-    RRSIGs and keys.
-  - `chain`: trust anchors, `ZoneStatus` and the typed reasons (`BogusReason`, `InsecureReason`), the per-validation
-    `Budget`, and `validate_dnskey_set`, which authenticates a DNSKEY RRset by a DS set or an anchor.
-  - `anchors`: the built-in root anchors, `root_anchors()`, with the date they were taken from IANA's file.
-  - `validator`: `Validator` (stub, anchors, caches) and `Validation` (one question), the step/receive state machine.
-    `cache` holds its TTL-capped caches and failure memory, `names` the name arithmetic it needs.
-  - `proofs`: the crate-internal `DenialProofs` trait the validator asks, and `DenialProofsImpl`, which answers it with
-    the `denial` module; `NoProofs` is a stand-in that proves nothing, for tests.
-  - `denial` (stage 4): the NSEC and NSEC3 proof logic as pure functions of records the caller has verified, in
-    `denial/mod.rs` (types, limits and entry points), `nsec.rs`, `nsec3.rs` (hash, base32hex, closest encloser,
-    Opt-Out), `wildcard.rs` (the next closer name of an expansion) and `names.rs` (label arithmetic). Its tests are
-    `tests/denial_*.rs` with the captured responses in `tests/fixtures/denial_*.hex`
-    (`tests/fixtures/fixtures-denial.md`).
-  - `validator_tests.rs` (unit tests, because they need the internal trait) and `tests/` (integration tests over the
-    captured responses in `tests/fixtures`, with a README that says what each is and when it was captured).
+`crates/dnskit/src/dnssec/`, behind the `dnssec` feature: DNSSEC records, canonical form, RRset signature verification,
+the validator state machine and the NSEC and NSEC3 denial proofs (stages 2 to 4 of `docs/dnssec-design.md`), sans-I/O
+and under the same lints as the rest of the crate. It depends on the first-party `cryptokit` from crates.io, optional;
+no `cryptokit` type is in its public API. Its `canonical_name_cmp` is `Name::canonical_cmp`. Using it, and what each
+result means: `docs/dnssec-usage.md`.
+
+Its tests are the `crates/dnskit/tests/dnssec_*.rs` files, each gated on the feature, with their helpers in
+`tests/dnssec_common` and `tests/dnssec_denial_support`, captured responses in `tests/dnssec_fixtures` and the saved
+fuzz corpus in `tests/dnssec_corpus`. `dnssec_common` and `dnssec_fixtures` are in the published package, because the
+unit tests use them.
+
+Its modules, in the order a validation uses them:
+
+- `records`, `keys`, `canonical`, `verify`, `time`, `policy`, `algorithm`, `crypto`: stage 2, one RRset against its
+  RRSIGs and keys.
+- `chain`: trust anchors, `ZoneStatus` and the typed reasons (`BogusReason`, `InsecureReason`), the per-validation
+  `Budget`, and `validate_dnskey_set`, which authenticates a DNSKEY RRset by a DS set or an anchor.
+- `anchors`: the built-in root anchors, `root_anchors()`, with the date they were taken from IANA's file.
+- `validator`: `Validator` (stub, anchors, caches) and `Validation` (one question), the step/receive state machine.
+  `cache` holds its TTL-capped caches and failure memory, `names` the name arithmetic it needs.
+- `proofs`: the crate-internal `DenialProofs` trait the validator asks, and `DenialProofsImpl`, which answers it with
+  the `denial` module; `NoProofs` is a stand-in that proves nothing, for tests.
+- `denial` (stage 4): the NSEC and NSEC3 proof logic as pure functions of records the caller has verified, in
+  `denial/mod.rs` (types, limits and entry points), `nsec.rs`, `nsec3.rs` (hash, base32hex, closest encloser,
+  Opt-Out), `wildcard.rs` (the next closer name of an expansion) and `names.rs` (label arithmetic). Its tests are
+  `tests/dnssec_denial_*.rs` with the captured responses in `tests/dnssec_fixtures/denial_*.hex`
+  (`tests/dnssec_fixtures/fixtures-denial.md`).
+- `validator_tests.rs` (unit tests, because they need the internal trait) and `tests/dnssec_*.rs` (integration tests over the
+  captured responses in `tests/dnssec_fixtures`, with a README that says what each is and when it was captured).

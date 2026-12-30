@@ -113,6 +113,11 @@ fn hostile_noio() {
         "no source files found under {}",
         src.display()
     );
+    // The feature-gated modules are read too, whatever features this test was built with.
+    assert!(
+        files.iter().any(|f| f.ends_with("dnssec/validator.rs")),
+        "the walk missed src/dnssec"
+    );
     let mut report = Vec::new();
     for file in &files {
         let text = fs::read_to_string(file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
@@ -155,4 +160,36 @@ fn lint_ignores_comments_and_respects_identifier_boundaries() {
     );
     assert_eq!(violations("#![forbid(unsafe_code)]"), Vec::new());
     assert_eq!(violations("// c\nunsafe { }"), vec![(2, "unsafe")]);
+}
+
+/// A build without features has no dependency: every entry of `[dependencies]` is optional, no feature is on by
+/// default, and only `dnssec` enables one.
+#[test]
+fn features_off_has_no_dependency() {
+    let manifest = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"))
+        .expect("Cargo.toml");
+    let mut table = "";
+    let mut dependencies = Vec::new();
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            table = line;
+            // `[dependencies.x]` and `[target.*.dependencies]` would get past the check below.
+            let other = line.contains("dependencies") && line != "[dependencies]";
+            assert!(
+                !other || line == "[dev-dependencies]",
+                "unexpected table {line}"
+            );
+        } else if line.is_empty() || line.starts_with('#') {
+        } else if table == "[dependencies]" {
+            assert!(line.contains("optional = true"), "not optional: {line}");
+            dependencies.push(line.split_whitespace().next().unwrap_or_default());
+        } else if table == "[features]" {
+            assert!(!line.starts_with("default"), "a default feature: {line}");
+            assert!(
+                !line.contains("dep:") || line.starts_with("dnssec "),
+                "only `dnssec` enables a dependency: {line}"
+            );
+        }
+    }
+    assert_eq!(dependencies, ["cryptokit"]);
 }

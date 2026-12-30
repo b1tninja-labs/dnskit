@@ -42,7 +42,7 @@ the client interoperates, not that any of them was the server it claimed to be.
 
 `DotClient::exchange` and `DohClient::exchange` take a whole DNS message the caller made and give back the reply as it
 came, over the same connection, pins, deadline and reuse as `resolve`. They exist for a validator
-(`dnskit_dnssec::Validator`), which builds its own queries (`ValStep::Send`) and checks the replies itself
+(`dnskit::dnssec::Validator`), which builds its own queries (`ValStep::Send`) and checks the replies itself
 (`Validation::receive`), so `dnskit-tls` does not depend on it:
 
     let reply = client.exchange(&message, timeout)?;   // Reply { message, age }

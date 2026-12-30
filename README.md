@@ -39,7 +39,7 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 ## What it is not
 
 The full table, with reasons, is in `PLAN.md`. In short, not built: recursion, forwarding and the caching of DNS
-responses (the one record cache is the mDNS continuous watch's); DNSSEC in the `dnskit` library;
+responses (the one record cache is the mDNS continuous watch's); DNSSEC signing (validation is the `dnssec` feature);
 zone transfer, NOTIFY and UPDATE; DoT, DoH and DSO in the library; DNS Cookies; an mDNS or LLMNR
 responder (querying is the `mdns` and `llmnr` features, off by default); dynamic or generated answers. It is not a recursive resolver and not an I/O framework: the library never opens a socket.
 
@@ -88,13 +88,17 @@ responder over a zone file: `dnskit answer --zone lab.zone boot.lab.test A`.
 `crates/dnskit-tls` (not published) carries the stub resolver over DNS over TLS or HTTPS, with the server's key pinned; its
 TLS dependencies stay out of the library. See its `README.md`.
 
-`crates/dnskit-dnssec` (not published) holds the offline half of DNSSEC validation and its state machine: the record
-types, key tags and DS digests, the canonical form, RRset signature verification with limits, trust anchors (the
-built-in root DS records come from IANA's file, dated), the chain of trust from a DS or an anchor to a signed answer, and
-`Validator`, which drives `StubResolver::resolve_raw` to say Secure, Insecure or Bogus for an answer (positive answers,
-wildcard expansion, CNAME chains, unsigned answers under an insecure delegation, and negative answers proved by NSEC or
-NSEC3, Opt-Out included). DNAME is validated, with its synthesised CNAME checked (`docs/dnssec-design.md`).
-How to use it, and what each result means: `docs/dnssec-usage.md`; try it with `cargo run -p dnskit-dnssec --example validate`.
+## DNSSEC validation (`dnssec` feature)
+
+Off by default: `dnskit = { version = "...", features = ["dnssec"] }` (not yet in a published release). It is the only
+feature with a dependency, the first-party `cryptokit`. `dnskit::dnssec` holds the offline half of DNSSEC validation and
+its state machine: the record types, key tags and DS digests, the canonical form, RRset signature verification with
+limits, trust anchors (the built-in root DS records come from IANA's file, dated), the chain of trust from a DS or an
+anchor to a signed answer, and `Validator`, which drives `StubResolver::resolve_raw` to say Secure, Insecure or Bogus for
+an answer (positive answers, wildcard expansion, CNAME chains, unsigned answers under an insecure delegation, and
+negative answers proved by NSEC or NSEC3, Opt-Out included). DNAME is validated, with its synthesised CNAME checked
+(`docs/dnssec-design.md`). How to use it, and what each result means: `docs/dnssec-usage.md`; try it with
+`cargo run -p dnskit-tls --features dnssec --example validate`.
 
 ## Link-local discovery (`mdns` feature)
 

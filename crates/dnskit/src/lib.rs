@@ -4,6 +4,10 @@
 //! With the `mdns` feature (off by default), the `mdns` module asks multicast DNS and DNS-SD questions on the local
 //! link.
 //!
+//! With the `dnssec` feature (off by default), the `dnssec` module validates DNSSEC: records, signatures, the chain of
+//! trust and denial of existence. It is the only feature that brings a dependency (`cryptokit`); it adds a module and
+//! changes nothing about how the rest of the crate decodes or answers.
+//!
 //! See `PLAN.md` and `ROADMAP.md` in the repository root for scope, rows and the hostile-input stance.
 
 //!
@@ -46,6 +50,8 @@
 pub mod client;
 #[cfg(feature = "mdns")]
 pub mod dnssd_txt;
+#[cfg(feature = "dnssec")]
+pub mod dnssec;
 #[cfg(feature = "llmnr")]
 pub mod llmnr;
 #[cfg(feature = "mdns")]
@@ -54,6 +60,10 @@ pub mod server;
 pub mod stream;
 pub mod wire;
 pub mod zone;
+
+// The helpers in `tests/dnssec_common` are compiled into the unit tests too, and name the crate as `dnskit`.
+#[cfg(all(test, feature = "dnssec"))]
+extern crate self as dnskit;
 
 /// The name of this crate, as Cargo knows it.
 #[must_use]

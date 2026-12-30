@@ -20,6 +20,20 @@ name = "dnskit-doh"
 path = "src/bin/dnskit-doh.rs"
 doc = false
 
+[features]
+# Only for the `validate` example and the live interoperability test, which carry the validator of `dnskit::dnssec`
+# over DNS over HTTPS. A feature here, not a dev-dependency feature, so that a default workspace build keeps
+# `dnskit` without it.
+dnssec = ["dnskit/dnssec"]
+
+[[example]]
+name = "validate"
+required-features = ["dnssec"]
+
+[[test]]
+name = "live_interop"
+required-features = ["dnssec"]
+
 [dependencies]
 dnskit = { version = "0.1.1", path = "../dnskit" }
 # The sans-I/O HTTP/1.1 client that DNS over HTTPS is framed by. Not on crates.io, so pinned to a revision.

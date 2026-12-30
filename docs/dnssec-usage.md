@@ -1,25 +1,25 @@
 # Using the DNSSEC validator
 
-How to run `dnskit_dnssec::Validator` on real I/O, read what it says and know what it does not do. The reasons for
-the shape are in `docs/dnssec-design.md`; this is the user's side. The crate is `crates/dnskit-dnssec`, sans-I/O and
-not published.
+How to run `dnskit::dnssec::Validator` on real I/O, read what it says and know what it does not do. The reasons for
+the shape are in `docs/dnssec-design.md`; this is the user's side. It is the module `dnskit::dnssec`, sans-I/O, behind
+the `dnssec` cargo feature, off by default (`features = ["dnssec"]`; not yet in a published release).
 
 ## Try it
 
-    cargo run -p dnskit-dnssec --example validate -- cloudflare.com A --doh https://1.1.1.1/dns-query
-    cargo run -p dnskit-dnssec --example validate -- isc.org NS --server 9.9.9.9 --udp
+    cargo run -p dnskit-tls --features dnssec --example validate -- cloudflare.com A --doh https://1.1.1.1/dns-query
+    cargo run -p dnskit-tls --features dnssec --example validate -- isc.org NS --server 9.9.9.9 --udp
 
 `--server IP[:PORT]` asks a recursive resolver over TCP (with `--udp`, over UDP and then TCP when truncated), `--doh URL`
 uses DNS over HTTPS, for networks that block port 53. It prints each query, the key pin of the DoH server, the verdict and
 the records. The exit status is 0 for an answer (Secure or Insecure) and 2 for Bogus or Indeterminate.
 
-The DoH transport of the example is `dnskit_tls::DohClient::exchange` (see "Over DoT or DoH" below), a dev-dependency
-of the crate. The example trusts the first key it sees (`Pin::observe`) unless `--pin BASE64` is given, and checks the
+The DoH transport of the example is `dnskit_tls::DohClient::exchange` (see "Over DoT or DoH" below), so the example lives in
+`crates/dnskit-tls`. The example trusts the first key it sees (`Pin::observe`) unless `--pin BASE64` is given, and checks the
 handshake signature either way. That is fit for a test tool and not for a program: pin the key. The helper in
-`tests/live_support/mod.rs` only reads the URL and keeps the tape of messages. It also backs `tests/live_interop.rs`, which validates nine real names and is ignored because
+`crates/dnskit-tls/tests/live_support/mod.rs` only reads the URL and keeps the tape of messages. It also backs `crates/dnskit-tls/tests/live_interop.rs`, which validates nine real names and is ignored because
 it needs the network and the answers move:
 
-    cargo test -p dnskit-dnssec --test live_interop -- --ignored --nocapture
+    cargo test -p dnskit-tls --features dnssec --test live_interop -- --ignored --nocapture
 
 ## Building a validator
 
@@ -86,7 +86,7 @@ A `Validation` is one question; there is no clock and no socket, so the caller s
 
 ## Over DoT or DoH
 
-`dnskit-tls` (not published, depends on `dnskit` and not on this crate) carries the validator's bytes with its pinned
+`dnskit-tls` (not published; its library depends on `dnskit` without the `dnssec` feature) carries the validator's bytes with its pinned
 connection: `DotClient::exchange(&query, timeout)` and `DohClient::exchange(&query, timeout)` return a
 `Reply { message, age }`, over the one connection the client keeps and replaces when the server closes it. The server is
 authenticated by the pin of its public key, or nothing is sent.
@@ -275,5 +275,5 @@ response can cost that many hashes, and sizing `Limits` for it.
   not choose among resolvers beyond what the stub's policy does.
 - It validates; it does not sign, recurse, store or fetch anchors, or speak DoT or DoH itself (`dnskit-tls` does, by
   `exchange`).
-- Not published, and the design records that it is not to be relied on for DANE before the hostile-zone and live
+- Not yet in a published release, and the design records that it is not to be relied on for DANE before the hostile-zone and live
   interoperability stage is finished. The live test is a check against today's public zones, not a proof.

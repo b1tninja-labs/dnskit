@@ -1,6 +1,6 @@
 # Fuzzing
 
-dnskit has no dependency, so it carries no `cargo fuzz` / `libfuzzer-sys` target (the crate would be a third-party
+`dnskit` takes no third-party dependency, so it carries no `cargo fuzz` / `libfuzzer-sys` target (the crate would be a third-party
 dependency). Std-only tests and a harness stand in for it.
 
 ## What runs in every `cargo test`
@@ -26,11 +26,11 @@ library says about a saved input fails the run, as does a panic or a broken inva
   `tests/fuzz_replay.rs` through the invariants of `examples/fuzz_stdin.rs` below (`responder` over UDP and TCP). The
   verdict of a message or a reply is its response code (with the OPT record's bits), its AA and TC flags and the number
   of records in each section; a reply over TCP that differs from the one over UDP is recorded too.
-- `crates/dnskit-dnssec/tests/corpus/*.case`, replayed by `tests/hostile_fuzz.rs`: responses mutated from the captured
+- `crates/dnskit/tests/dnssec_corpus/*.case`, replayed by `tests/dnssec_hostile_fuzz.rs` (with the `dnssec` feature): responses mutated from the captured
   ones, the scenario they replace a response in, and the verdict (for an answer its security, kind, number of records,
   TTL cap and query count; for a failure the whole error; both with the questions asked and messages sent). The replay
   also applies the oracle of the fuzzer and runs every DNSSEC RDATA parser over the responses. It runs at the capture
-  time, so what depends on a signature running out before a TTL does is pinned by `tests/signed_cache.rs`, not here.
+  time, so what depends on a signature running out before a TTL does is pinned by `tests/dnssec_signed_cache.rs`, not here.
 
 Each corpus has a `MANIFEST` of its files (for `.case` files, with the number of responses in each), and the replay
 fails unless the two agree.
@@ -40,7 +40,7 @@ before (`<kind>/*.bin`, or `*.case` at the top of the validator's corpus), never
 `MANIFEST`. Read the differences before committing them: it records whatever the library says now.
 
     DNSKIT_FUZZ_SAVE=$PWD/crates/dnskit/tests/corpus cargo test --release -p dnskit --test fuzz_replay regenerate_corpus -- --ignored
-    DNSKIT_FUZZ_SAVE=$PWD/crates/dnskit-dnssec/tests/corpus cargo test --release -p dnskit-dnssec --test hostile_fuzz regenerate_corpus -- --ignored
+    DNSKIT_FUZZ_SAVE=$PWD/crates/dnskit/tests/dnssec_corpus cargo test --release -p dnskit --features dnssec --test dnssec_hostile_fuzz regenerate_corpus -- --ignored
 
 An input that once crashed is added by hand after the fix, under `by-hand/`: `by-hand/<kind>/<verdict>--<n>.bin`, or
 `by-hand/<name>.case`, with its line in `MANIFEST` (the failing replay prints what is missing, and the verdict it got).
@@ -58,7 +58,7 @@ reports them. `DNSKIT_FUZZ_THREADS` defaults to at most 8 and `DNSKIT_FUZZ_SEED`
         cargo test --release -p dnskit --test fuzz_replay long_seeded_run -- --ignored --nocapture
 
     # the validator: mutated responses, judged against the unmutated answer
-    DNSKIT_FUZZ_SECS=1500 cargo test --release -p dnskit-dnssec --test hostile_fuzz mutated -- --nocapture
+    DNSKIT_FUZZ_SECS=1500 cargo test --release -p dnskit --features dnssec --test dnssec_hostile_fuzz mutated -- --nocapture
 
 The first writes an input that panics, or that runs for more than 30 seconds, to `DNSKIT_FUZZ_OUT` and fails; replay one
 with the harness (`fuzz_stdin MODE FILE`). Which inputs a run reaches depends on how fast each thread goes, so the saved

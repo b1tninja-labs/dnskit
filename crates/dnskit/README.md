@@ -32,12 +32,19 @@ but is opt-in from the builder (`ZoneBuilder::enable_wildcards`). The API may st
 ## What it is not
 
 Not a resolver and not an I/O framework. Not built: recursion, forwarding and the caching of DNS responses (the one
-record cache is the mDNS continuous watch's); DNSSEC validation or signing in this crate; zone transfer, NOTIFY and
+record cache is the mDNS continuous watch's); DNSSEC signing (validation is the `dnssec` feature); zone transfer, NOTIFY and
 UPDATE; DoT, DoH and DSO; DNS Cookies; an mDNS or LLMNR responder (querying is the `mdns` and `llmnr` features, off by
 default); dynamic answers. The reasons are in `PLAN.md` in the repository.
 
 A zone can delegate a subdomain to other name servers, which the responder then refers to with glue. It is off until
 asked for (`ZoneBuilder::enable_delegation`).
+
+## DNSSEC validation (`dnssec` feature)
+
+Off by default: `dnskit = { version = "...", features = ["dnssec"] }` (not yet in a published release). `dnskit::dnssec`
+validates answers from a recursive resolver against trust anchors (the root by default), sans-I/O: `Validator` says
+Secure, Insecure or Bogus. It does not sign. It is the only feature with a dependency, the first-party `cryptokit`. What
+each result means and what it does not do: `docs/dnssec-usage.md` in the repository.
 
 ## Link-local discovery (`mdns` feature)
 

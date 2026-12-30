@@ -4,7 +4,7 @@ Status: proposal, 2026-12-13; stages 1 to 4 built 2026-12-19 and after. Stage 1 
 (records, canonical form, RRset verification), stage 3 (the chain of trust, the `Validator`, DS-based insecurity proofs,
 positive answers with wildcard expansion and CNAME chains, the caches and failure memory) and stage 4 (the NSEC and
 NSEC3 proofs of nonexistence, Opt-Out included, wired into the validator through the crate-internal `DenialProofs`
-trait) are in `crates/dnskit-dnssec`. DNAME and ANY are validated. Stages 5 to 7 are not built. Sizes and
+trait) are in `dnskit::dnssec` (`crates/dnskit/src/dnssec`, behind the `dnssec` feature). DNAME and ANY are validated. Stages 5 to 7 are not built. Sizes and
 limits are estimates, and the owner decisions at the end are open.
 
 ## Scope and placement
@@ -13,16 +13,22 @@ A validator checks answers from a recursive resolver against caller-supplied DS 
 default). It does not rely on the resolver's AD bit, and does no signing, recursion, anchor storage or RFC 5011
 rollover.
 
-It is a separate crate, `crates/dnskit-dnssec` (not published yet), depending on the first-party `cryptokit`, so that
-`dnskit` keeps no dependency.
+It is the module `dnskit::dnssec`, behind the `dnssec` cargo feature, off by default (D22 in `ROADMAP.md`). The
+feature takes the first-party `cryptokit` from crates.io as an optional dependency, so a build without it keeps no
+dependency (`tests/lint.rs` `features_off_has_no_dependency`, and `cargo tree` in CI). It only adds the module: since
+features unify across a build, nothing about ordinary DNS decoding or behaviour may depend on it.
 
-| | Cargo feature in `dnskit` | Separate crate |
+It was first a separate, unpublished crate, because `cryptokit` was then a git dependency, which a published crate
+cannot carry. The trade-off as weighed:
+
+| | Cargo feature in `dnskit` (chosen 2026-12-29) | Separate crate (until then) |
 |---|---|---|
 | `tests/lint.rs` | Covered (it scans all of `src/`) | Needs its own copy |
 | CI and release | Extra all-features runs beside the default ones | CI picks up the member; `release.yml` needs a publish job and trusted publishing |
 | Dependency | Optional in the published library | `dnskit` has none |
 
-A feature can also be switched on by another workspace member, which hides breakage without it.
+A feature can also be switched on by another workspace member, which hides breakage without it: so `dnskit-tls`
+enables it only through its own `dnssec` feature, and CI checks `dnskit` with `dnssec` alone.
 
 Additive changes to `dnskit` that it needs:
 
@@ -48,7 +54,7 @@ It refuses `TcpUse::Never` and a query without OPT.
   its own limits (queries, verifications, CNAME links) is a Bogus failure and is remembered the same way: the first
   time for `failure_first` (5 seconds), doubling on each repeat up to `failure_max` (300). When the entry expires the
   question is asked again, and the keys and delegations the failed attempt validated are still in the caches, so a retry
-  can finish within the same budget where the first attempt ran out (`tests/signed_limit_memory.rs`).
+  can finish within the same budget where the first attempt ran out (`tests/dnssec_signed_limit_memory.rs`).
 
 The library has no wall clock: `resolve` takes the monotonic `Duration` it takes today and a Unix time. Inception and
 expiry compare with serial arithmetic (RFC 4034 section 3.1.5). No clock-skew allowance by default.
@@ -71,13 +77,13 @@ expiry compare with serial arithmetic (RFC 4034 section 3.1.5). No clock-skew al
 
 ## Algorithms
 
-The IANA registry is the authority (RFC 9904); `crates/dnskit-dnssec/tests/iana_registry.rs` checks the numbers against
+The IANA registry is the authority (RFC 9904); `crates/dnskit/tests/dnssec_iana_registry.rs` checks the numbers against
 IANA's files where they are present.
 
 | Numbers | Plan |
 |---|---|
-| 8, 10, 13, 14 | `cryptokit` (git revision pinned in `Cargo.toml`) |
-| 15 (Ed25519), 16 (Ed448) | Supported: verified through the same `cryptokit` revision (RFC 8080), tested by `tests/signed_algorithms.rs` |
+| 8, 10, 13, 14 | `cryptokit` 0.2.0 from crates.io |
+| 15 (Ed25519), 16 (Ed448) | Supported: verified through the same `cryptokit` release (RFC 8080), tested by `tests/dnssec_signed_algorithms.rs` |
 | 5, 7 (SHA-1) | Implemented, off by default (RFC 9905 section 2) |
 | 1, 3, 6, 12 | Never |
 | 17, 18, 19, 23 | Unsupported |
@@ -103,7 +109,7 @@ the limit the records are still checked, within the NSEC3 hash budget, and only 
 (`Nsec3Iterations`). For a DS question that applies only to a proof of a delegation without a DS (a matching record with the NS
 bit, or an Opt-Out span): a proof that the name is no delegation (a matching record with no NS bit, a name error, an empty
 non-terminal, a wildcard no data) stays a proof of that, so data without signatures below it is Bogus at any count, not
-Insecure (RFC 6840 section 4.4, RFC 4035 section 5; `tests/signed_nsec3_stripped.rs`). An NSEC3 record that has nothing to do with the name proves nothing and is Bogus, or any signed
+Insecure (RFC 6840 section 4.4, RFC 4035 section 5; `tests/dnssec_signed_nsec3_stripped.rs`). An NSEC3 record that has nothing to do with the name proves nothing and is Bogus, or any signed
 record of a high-iteration zone could stand for the absence of a DS and turn a secure delegation Insecure (RFC 5155
 section 8, RFC 9276 section 4). When one hash at the count costs more than the budget, nothing can be checked: a denial
 of data at the zone's own apex is Insecure as RFC 9276 section 3.2 allows. Below the apex it is Bogus, as is the absence
@@ -136,13 +142,13 @@ name exists is not taken as one, so a wildcard TLSA or address record there swit
 A CNAME in the answer to a DS question is judged in the parent's scope, as the DS is: the name is where the DS would be,
 on the parent side of a cut, and a CNAME cannot sit beside the NS of a cut (RFC 2181 section 10.1). Unsigned, it is Bogus;
 judged in the child's scope it would have walked down to the proven-absent DS of an insecure delegation and made the
-answer Insecure with the CNAME's content (`tests/signed_ds_cname.rs`). When an RRset has RRSIGs from several enclosing
+answer Insecure with the CNAME's content (`tests/dnssec_signed_ds_cname.rs`). When an RRset has RRSIGs from several enclosing
 signers, every signer is tried (at most `max_rrsigs`), the first that verifies decides, and a signer whose zone cannot be
-established is a failure among the others, not the verdict (RFC 4035 section 5.3.3; `tests/signed_ds_signers.rs`).
+established is a failure among the others, not the verdict (RFC 4035 section 5.3.3; `tests/dnssec_signed_ds_signers.rs`).
 
 Signer scope is a known limit. RFC 4035 section 5.3.1 says the Signer's Name of an RRSIG is the zone that contains the
 RRset. The validator accepts any enclosing zone that is Secure and whose keys verify the signature, so a parent that signs a
-name inside one of its own Secure children is believed (`tests/signed_signer_scope.rs` pins this). Only the parent can do
+name inside one of its own Secure children is believed (`tests/dnssec_signed_signer_scope.rs` pins this). Only the parent can do
 it, and the parent already says which DS the child has, so it gains nothing it could not do by replacing the DS. A caller who
 cannot accept a parent that speaks for its child's names has to check the zone cut itself.
 
@@ -177,7 +183,7 @@ errors, never "no such domain". It needs validated negative answers for TLSA and
 | 4. NXDOMAIN, NODATA, wildcard, DNAME | about 1500 | A complete validator |
 | 5. Hostile zones, fuzz corpus, registry check, live interoperability, docs | about 1000 | Publishable |
 | 6. `smtpkit` integration | about 300 | DANE without a trusted resolver |
-| 7. Ed25519 | about 100 | Done with stage 2: Ed25519 and Ed448 verify with the pinned `cryptokit` revision |
+| 7. Ed25519 | about 100 | Done with stage 2: Ed25519 and Ed448 verify with `cryptokit` |
 
 Do not publish it, or rely on it for DANE, before stage 5.
 
@@ -185,7 +191,7 @@ Do not publish it, or rely on it for DANE, before stage 5.
 
 RFC 4034 section 6.1 (ordering) and 5.4 (DS); RFC 4509 section 2.3; RFC 4035 appendices A to C (algorithm 5, clock
 set inside April and May 2004; appendix A also runs end to end through `Validator` with `allow_sha1_signatures` on, and
-its anchor is refused with it off, since no RSA key can be generated for a signed zone with the pinned `cryptokit`); RFC 5155 appendices A and B (their keys appear to be 512-bit, which `cryptokit`
+its anchor is refused with it off, since no RSA key can be generated for a signed zone with `cryptokit`); RFC 5155 appendices A and B (their keys appear to be 512-bit, which `cryptokit`
 refuses, so test denial logic apart from signatures); RFC 5702 section 6 (the SHA-512 example only; the SHA-256 one is
 a negative test); RFC 6605 section 6; RFC 8080 section 6 with verified erratum 4935. Hostile and wildcard cases need
 zones signed in the tests.
@@ -194,10 +200,10 @@ zones signed in the tests.
 
 | Decision | Recommendation |
 |---|---|
-| Placement | A separate crate, published only after the owner's release decision (`publish = false` for now) |
+| Placement | Decided 2026-12-29: the `dnssec` feature of `dnskit` (D22), in place of a separate unpublished crate. Releasing it is still the owner's decision (D20) |
 | SHA-1 signatures | Off by default; turning them on is reported as a departure |
 | NSEC3 iterations | Compute up to 50, Insecure above for a proof that holds and fits the hash budget (Bogus for a name error from 5461, see Limits). Zero follows RFC 9276 more strictly and loses DANE on zones that do not comply |
 | Root anchor | Ship one the caller can replace, checked at each release against IANA's file (RFC 9718) |
-| Ed25519, Ed448 | Supported through the pinned `cryptokit` revision; they were Insecure while `cryptokit` lacked them |
+| Ed25519, Ed448 | Supported through `cryptokit`; they were Insecure while `cryptokit` lacked them |
 | Clock skew | Zero by default, with a setting |
 | `smtpkit` | Keep the upstream-AD mode; local validation is opt-in |

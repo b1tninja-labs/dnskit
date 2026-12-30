@@ -40,7 +40,7 @@ are as the tool reported them; the verified ones that touch a row are listed in 
 | RFC 6698 | The DNS-Based Authentication of Named Entities (DANE) TLS Protocol: TLSA | Proposed Standard, current; updated by RFC 7218, 7671, 8749 | 2012-08 | 0 verified (1 rejected) | TLSA wire and presentation forms (2.1, 2.2) for `dns.rdata.mail`; read 2026-12-13 |
 | RFC 9499 (BCP 219) | DNS Terminology | Best Current Practice, current; obsoletes RFC 8499; updates RFC 2308 | 2024-03 | 0 verified (1 on file) | status only; the vocabulary |
 
-## DNSSEC records and signatures (`crates/dnskit-dnssec`)
+## DNSSEC records and signatures (`dnskit::dnssec`)
 
 Read through the `rfc_*` tools and the `iana_*` tools on 2026-12-19; no number, section or wording here is from memory.
 "Applied" means the verified erratum changes the code or a test.
@@ -60,7 +60,7 @@ Read through the `rfc_*` tools and the `iana_*` tools on 2026-12-19; no number, 
 | RFC 9905 | Proposed Standard, current; updates RFC 4034, 5155 | none | SHA-1 signature algorithms: still validated, treated as unsupported by default (2) |
 | RFC 1982 | Proposed Standard, current | none | serial number comparison (3.2) for RRSIG times |
 | RFC 4033 | Proposed Standard, current; obsoletes RFC 2535 and others; updated by RFC 6014, 6840 | 1 verified, 3043 (the Updates line, drops RFC 3007); not applied | only as the source of the "indeterminate" meaning that RFC 7672 2.1.1 names (5, "no trust anchor that would indicate that a specific portion of the tree is secure"); no other section read |
-| RFC 7672 | Proposed Standard, current | 1 verified, 5395 on 2.1.1 (the "indeterminate" status in the sense of RFC 4033, not RFC 4035, is classified "insecure"): applied, a name with no trust anchor at or above it is `Insecure(NoTrustAnchor)` (`chain.rs` `InsecureReason::NoTrustAnchor`, `validator.rs`, `validator_tests.rs`, `docs/dnssec-design.md` Results); 1 held, 6283 on 3.2.2 (not used) | DANE for SMTP: 2.1.1 (Secure, Insecure, Bogus and Indeterminate and what an application does with each), 2.1.3 (a DNAME alias is handled as the CNAME it synthesises; the first insecure CNAME makes the rest insecure), 2.2.2 (the security of the first alias is what DANE needs; `tests/signed_dname_cname.rs`) |
+| RFC 7672 | Proposed Standard, current | 1 verified, 5395 on 2.1.1 (the "indeterminate" status in the sense of RFC 4033, not RFC 4035, is classified "insecure"): applied, a name with no trust anchor at or above it is `Insecure(NoTrustAnchor)` (`chain.rs` `InsecureReason::NoTrustAnchor`, `validator.rs`, `validator_tests.rs`, `docs/dnssec-design.md` Results); 1 held, 6283 on 3.2.2 (not used) | DANE for SMTP: 2.1.1 (Secure, Insecure, Bogus and Indeterminate and what an application does with each), 2.1.3 (a DNAME alias is handled as the CNAME it synthesises; the first insecure CNAME makes the rest insecure), 2.2.2 (the security of the first alias is what DANE needs; `tests/dnssec_signed_dname_cname.rs`) |
 | RFC 4035 (5.3.1, 5.3.3) | as above | 2 verified elsewhere, none on 5.3.1 or 5.3.3 | read 2026-12-20: the signer must be the zone that contains the RRset (5.3.1; the validator accepts any enclosing Secure zone, a known limit in `docs/dnssec-design.md`), and every record's TTL in an authenticated RRset is at most the least of the received TTLs, the Original TTL and the signature's time left (5.3.3; applied to `Validated::records`) |
 | RFC 9077 | Proposed Standard, current; updates RFC 4034, 4035, 5155, 8198 | none | an NSEC or NSEC3 TTL is the lesser of the SOA MINIMUM and the SOA TTL (3.1 to 3.3) for `Validated::ttl_cap`; 3.4 (replaces RFC 8198 5.4) read; the cap on aggressive use is not built |
 | RFC 2308 | Proposed Standard, current; see the spine | 3 verified, all editorial (461, 4489, 8188); 4 held, editorial | the negative TTL is the lesser of the SOA TTL and MINIMUM (3, 5) for `ttl_cap`, with RFC 9077 3; the spine row has the rest |
@@ -74,7 +74,7 @@ Read through the `rfc_*` tools and the `iana_*` tools on 2026-12-19; no number, 
 | IANA `dns-sec-alg-numbers` | file updated 2026-12-03 | | algorithms 1, 3, 6 and 12 MUST NOT be used to validate; 5 and 7 are RECOMMENDED for validation there, while RFC 9905 2 says to treat them as unsupported: the policy switch |
 | IANA `ds-rr-types` | file updated 2026-01-13 | | digest types 1 (SHA-1), 2 (SHA-256), 4 (SHA-384) |
 
-## Denial of existence (`crates/dnskit-dnssec`, `denial`)
+## Denial of existence (`dnskit::dnssec::denial`)
 
 Read through the `rfc_*` tools on 2026-12-19; no number, section or wording here is from memory. "Applied" means the
 verified erratum changes the code or a test.
@@ -102,7 +102,7 @@ above which a zone is treated as insecure to the same count at which they begin 
 between the two is open to an attacker in the middle as if the zone were unsigned. Section 3.2 also says a validator
 answering insecure or SERVFAIL for such a parameter, after validating it, SHOULD send Extended DNS Error 27.
 
-**What dnskit does** (`crates/dnskit-dnssec`, default `DenialConfig`). Two separate limits decide, so the two points
+**What dnskit does** (`dnskit::dnssec`, default `DenialConfig`). Two separate limits decide, so the two points
 differ:
 
 - `max_nsec3_iterations` (50): above it a proof that holds is `Insecure(Nsec3Iterations)`. A direct DS question is the
@@ -186,7 +186,7 @@ What did not hold as first drafted, from `lankit`'s plan:
 
 | Document | Title | Status | Why listed |
 |---|---|---|---|
-| RFC 4035 | Protocol Modifications for DNSSEC | Proposed Standard, current; obsoletes RFC 2535 and others; updated by RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824 | `dnskit` itself does not validate: DO is parsed only (the validator is `crates/dnskit-dnssec`, see the section above). RFC 9715 Appendix A quotes it for the 1220-octet minimum |
+| RFC 4035 | Protocol Modifications for DNSSEC | Proposed Standard, current; obsoletes RFC 2535 and others; updated by RFC 4470, 6014, 6840, 8198, 9077, 9520, 9824 | The server and stub do not validate: DO is parsed only (the validator is `dnskit::dnssec`, behind the `dnssec` feature, see the section above). RFC 9715 Appendix A quotes it for the 1220-octet minimum |
 | RFC 5936 | DNS Zone Transfer Protocol (AXFR) | Proposed Standard, current; updates RFC 1034, 1035; updated by RFC 9103 | AXFR is REFUSED |
 | RFC 1996 | DNS NOTIFY | Proposed Standard, current; updates RFC 1035 | NOTIFY opcode is NOTIMP |
 | RFC 2136 | DNS UPDATE | Proposed Standard, current; updates RFC 1035; updated by RFC 3007, 4033 to 4035 | UPDATE opcode is NOTIMP |
@@ -238,10 +238,10 @@ What did not hold as first drafted, from `lankit`'s plan:
 ## Not in the RFC series
 
 The IANA registries are not RFCs. The protocol numbers the code takes from them are pinned to literal values and compared
-with the registries by `tests/iana_registry.rs` in `crates/dnskit` (`src.iana`), by `tests/iana_registry.rs`,
-`tests/iana_canonical_types.rs` and the `iana_*` unit tests of `crates/dnskit-dnssec`, and by the `iana_*` unit test and
+with the registries by `tests/iana_registry.rs` in `crates/dnskit` (`src.iana`), by `tests/dnssec_iana_registry.rs`,
+`tests/dnssec_iana_canonical_types.rs` and the `iana_*` unit tests of `dnskit::dnssec`, and by the `iana_*` unit test and
 `tests/iana_registry.rs` of `crates/dnskit-tls`. The pins run everywhere. The comparisons with the XML files are skipped,
-and pass, where a file is absent (`iana_root_anchors` is ignored instead); `dnskit-tls` and `tests/iana_canonical_types.rs` read no file and hold a dated snapshot.
+and pass, where a file is absent (`iana_root_anchors` is ignored instead); `dnskit-tls` and `tests/dnssec_iana_canonical_types.rs` read no file and hold a dated snapshot.
 The release workflow fetches and compares only `dns-parameters.xml`, for the published `dnskit`. The built-in root anchors
 are compared with `root-anchors.xml` only by that ignored test, run by hand where the file is supplied. UEFI 2.11 is on disk but not served by a tool; see [sources.md](sources.md). DNS cookie and
 zone-transfer behaviours are listed above for status only, as are DoT and DoH for the library and the responder.

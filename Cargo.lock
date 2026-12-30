@@ -16,27 +16,22 @@ checksum = "205376fa61e9ffa0d7efa4720f45e0613192733aff098e3afe26f741f631819e"
 
 [[package]]
 name = "cryptokit"
-version = "0.1.0"
-source = "git+https://github.com/b1tninja-labs/cryptokit.git?rev=7af179e4dd7460fdaf505148581708e5308fa56d#7af179e4dd7460fdaf505148581708e5308fa56d"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62a0a01f46a32b255cff19e17c1d4f582a1920a5e11e84fa870d7b6397fbca52"
 
 [[package]]
 name = "dnskit"
 version = "0.1.1"
+dependencies = [
+ "cryptokit 0.2.0",
+]
 
 [[package]]
 name = "dnskit-cli"
 version = "0.1.1"
 dependencies = [
  "dnskit",
-]
-
-[[package]]
-name = "dnskit-dnssec"
-version = "0.1.1"
-dependencies = [
- "cryptokit 0.1.0 (git+https://github.com/b1tninja-labs/cryptokit.git?rev=7af179e4dd7460fdaf505148581708e5308fa56d)",
- "dnskit",
- "dnskit-tls",
 ]
 
 [[package]]
@@ -70,7 +65,7 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "24a46dfc94480874c59bbcf0202796740b3e68555daa1c9d06b519963d1f8c41"
 dependencies = [
- "cryptokit 0.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+ "cryptokit 0.1.0",
  "x509kit",
 ]
 

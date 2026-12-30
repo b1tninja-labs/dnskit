@@ -28,6 +28,12 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+      # The optional features ship in the published crate: `dnssec` is only tested with them on, and `cargo publish`
+      # verifies the default features only.
+      - run: test "$(cargo tree -p dnskit -e normal --prefix none | wc -l)" -eq 1
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: cargo test --all-features
+      - run: cargo package -p dnskit --all-features
       - name: Recheck the IANA DNS registry
         # `cargo test` above skips the registry tests here: this is the step that runs them, on a fresh copy.
         shell: bash # pipefail, so that `tee` does not hide a test failure

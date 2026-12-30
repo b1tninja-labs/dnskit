@@ -243,3 +243,8 @@ reported it here.
   server should ignore it); a zone loaded below a delegating zone is passed over unless a cut covers its origin; a cut
   above the origin counts, so a grandchild is served when the zone between is not loaded; a referral carries no DS; glue
   is never used outside a referral, the apex's own NS answer included; `dnskit answer` has no switch for it.
+- **D22, DNSSEC validation in the library. Decided 2026-12-29:** the unpublished crate `dnskit-dnssec` is folded into
+  `dnskit` as the `dnssec` feature (module `dnskit::dnssec`), off by default, on the condition that a released
+  `cryptokit` works: 0.2.0 does (every validator test passed against it on 1.85 and stable). No git or path dependency
+  in the published crate; without features `dnskit` still has no dependency. This adds validation only, not signing.
+  D20 stands: no release is made by this.

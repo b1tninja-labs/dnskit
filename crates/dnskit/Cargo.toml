@@ -9,11 +9,23 @@ repository = "https://github.com/b1tninja-labs/dnskit"
 readme = "README.md"
 keywords = ["dns", "sans-io", "codec", "nameserver", "protocol"]
 categories = ["network-programming", "parser-implementations"]
-include = ["src/**", "README.md", "LICENSE", "Cargo.toml"]
+# The `dnssec` unit tests in `src/` use the test signer, scripted network and captured responses, so those go along.
+include = ["src/**", "tests/dnssec_common/**", "tests/dnssec_fixtures/**", "README.md", "LICENSE", "Cargo.toml"]
 
 [features]
 mdns = []
 llmnr = []
+# DNSSEC validation (`dnskit::dnssec`). The only feature with a dependency.
+dnssec = ["dep:cryptokit"]
+
+# Optional, so that a build without `dnssec` has no dependency at all. `dnssec` needs signature verification and digests,
+# which `dnskit` does not implement itself. Only the features the DNSSEC algorithms need: SHA-1 (RSASHA1, DS digest 1
+# and NSEC3), SHA-2, RSA, ECDSA P-256 and P-384, Ed25519 and Ed448.
+[dependencies]
+cryptokit = { version = "0.2.0", default-features = false, features = ["sha1", "sha2", "rsa", "ecc", "ed25519", "ed448"], optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
 
 [lints]
 workspace = true

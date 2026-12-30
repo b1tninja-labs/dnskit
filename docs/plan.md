@@ -17,8 +17,9 @@ projects already link the library (see "Consumed by").
 
 ## Depends on
 
-- **No other project in the workspace, for the library.** It is standalone and sans-I/O, and takes no dependency beyond
-  `std` in v1 (an addition would need its reason in the commit message, `AGENTS.md`). The unpublished `dnskit-tls` crate
+- **No other project in the workspace, for the library.** It is standalone and sans-I/O, and without features takes no
+  dependency beyond `std` (an addition needs its reason in the commit message, `AGENTS.md`). The `dnssec` feature takes
+  the first-party `cryptokit` (D22). The unpublished `dnskit-tls` crate
   depends on the `tlskit` crates.
 - **The IANA DNS registries** (`src.iana`, first-read from `D:\reference\iana\dns-parameters.xml`) for rows that need an RCODE, opcode or flag value outside the RFC 1035
   tables (`edns.version`, `resp.opcodes`, `dns.header.codes`). Wire-codec rows that only use RFC 1035, 2181, 3596, 3597 and

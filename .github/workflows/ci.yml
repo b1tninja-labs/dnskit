@@ -19,7 +19,12 @@ jobs:
       - run: cargo doc --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
-      # The steps above are the default features; these are the optional ones (mdns, llmnr).
+      # Without features `dnskit` depends on nothing: `cargo tree` prints the crate and no other line.
+      - run: test "$(cargo tree -p dnskit -e normal --prefix none | wc -l)" -eq 1
+      # The steps above are the default features; these are the optional ones (mdns, llmnr, dnssec).
+      # `dnssec` alone first, so that it cannot lean on another feature.
+      - run: cargo clippy -p dnskit --features dnssec --all-targets -- -D warnings
+      - run: cargo test -p dnskit --features dnssec
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features
       - run: cargo doc --no-deps --all-features
